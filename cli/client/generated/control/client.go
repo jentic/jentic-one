@@ -4235,10 +4235,10 @@ type CredentialBindingListResponse struct {
 // CredentialBindingPatchRequest Request body for renewing a credential binding: re-certify it, and change its limits.
 //
 // Every renewal restarts the binding's idle clock. Each limit sent is set, and
-// null clears it; an absent field is never read as clearing. An end date left
-// out runs the binding again for as long as it was granted for, capped at the
-// org's maximum; any other limit left out stays as it is. An empty body
-// re-certifies ("still needed").
+// null clears it; an absent field is never read as clearing. A limit left out
+// stays as it is; a kept end date or idle limit is capped at the org's
+// maximum. An empty body re-certifies: it restarts the idle clock and
+// restores the uses, and leaves the end date alone.
 //
 // Examples: {"after_expiry":"refuse","expires_at":"2026-12-31T23:59:00Z","idle_warning":true,"max_idle_period":"P14D","max_quota":1}
 type CredentialBindingPatchRequest struct {
@@ -4247,7 +4247,7 @@ type CredentialBindingPatchRequest struct {
 	// Examples: refuse
 	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
 
-	// ExpiresAt When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it by setting a later time or null. Send null to clear the end date. Left out, the binding runs again for as long as it was granted for (its end date less when it was granted or last renewed), capped at the org's maximum; one with no end date takes the maximum, or keeps none without one.
+	// ExpiresAt When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it by setting a later time or null. Send null to clear the end date. Left out, the binding keeps its end date, capped at the org's maximum from now; one with no end date takes the maximum, or keeps none without one. One that has passed must be replaced (422 grant_end_date_passed).
 	//
 	// Examples: 2026-12-31T23:59:00Z
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
@@ -5637,8 +5637,13 @@ type ExistingCredentialConfirmSessionRequestKind string
 // them first (“needs_vendor_consent“), which widens the access of every
 // agent in “other_bound_agents“ too.
 //
-// Examples: {"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}
+// Examples: {"agent_binding":{"expired":false,"expires_at":"2026-12-31T23:59:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":1,"suspended":false},"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}
 type ExistingCredentialResponse struct {
+	// AgentBinding The session agent's own binding to this credential, when it already has one: confirming with it binds nothing new, so the binding keeps these limits.
+	//
+	// Examples: {"expired":false,"expires_at":"2026-12-31T23:59:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":1,"suspended":false}
+	AgentBinding *SessionAgentBindingResponse `json:"agent_binding,omitempty"`
+
 	// CanBind Whether this viewer may use it: its grant covers the request, or the missing scopes can be consented and the viewer may widen it.
 	//
 	// Examples: true
@@ -5731,11 +5736,13 @@ type GrantPolicyLimitsResponse struct {
 	SingleUseByDefault bool `json:"single_use_by_default"`
 }
 
-// GrantRenewalRequest Re-grant access for an ended binding.
+// GrantRenewalRequest Re-grant access for an ended binding, as the binding's renew endpoint does.
 //
-// Every field left out sets no such limit, except the end date: left out, the
-// binding runs again for as long as it was granted for, capped at the org's
-// maximum (“null“ sets no end date).
+// Each limit sent is set, and null clears it; a limit left out stays as it
+// is, a kept end date or idle limit capped at the org's maximum. An empty
+// renewal re-certifies: it restarts the idle clock and restores the uses. A
+// binding whose end date has passed must be given a new one (422
+// “grant_end_date_passed“ otherwise).
 //
 // Examples: {"after_expiry":"hold","expires_at":"2026-02-15T09:30:00Z","idle_warning":false,"max_idle_period":"P14D","max_quota":1}
 type GrantRenewalRequest struct {
@@ -5744,22 +5751,22 @@ type GrantRenewalRequest struct {
 	// Examples: hold
 	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
 
-	// ExpiresAt New end date (RFC 3339, in the future); null for no end date. Left out, the binding runs again for as long as it was granted for, capped at the org's maximum.
+	// ExpiresAt New end date (RFC 3339, in the future); null for no end date. Left out, the binding keeps its end date, capped at the org's maximum from now (one with none takes the maximum, or keeps none without one); refused when that date has passed.
 	//
 	// Examples: 2026-02-15T09:30:00Z
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 
-	// IdleWarning Warn the agent's owner before the binding ends (its end date or idle limit).
+	// IdleWarning Warn the agent's owner before the binding ends (its end date or idle limit). Left out, it stays as it is.
 	//
 	// Examples: false
 	IdleWarning *bool `json:"idle_warning,omitempty"`
 
-	// MaxIdlePeriod New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D); null for none.
+	// MaxIdlePeriod New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D); null for none. Left out, the binding keeps its own, capped at the org's maximum.
 	//
 	// Examples: P14D
 	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
 
-	// MaxQuota New use count (1 is single use); null for unlimited calls.
+	// MaxQuota New use count (1 is single use); null for unlimited calls. Left out, the binding keeps its count (every renewal restores the uses left).
 	//
 	// Examples: 1
 	MaxQuota *int `json:"max_quota,omitempty"`
@@ -9354,7 +9361,7 @@ type ReviewScopeResponse struct {
 // ReviewScopeResponseClassification Examples: write
 type ReviewScopeResponseClassification string
 
-// ReviewSessionResponse Examples: {"agent":{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","name":"Issue triage bot","owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","status":"active"},"api_reference":{"name":"stripe","vendor":"stripe.com","version":"2024-04-10"},"can_confirm":true,"digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","edit":{"binding":{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","credential_id":"cred_6968b39855d91a3561684b32"},"conflicts":[{"kind":"missing_rule","rule_id":"apr_1"}],"current":{"granted_scopes":["gmail.readonly"],"rule_set":{"created_by":"usr_6968b3987ee4c3ec0b4ee3b9","curated":false,"id":"prs_6968b3987c22b63e87e79f05","name":"Stripe read-only","rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}]},"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"suspended":false},"needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"result":{"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"scopes":["gmail.readonly","gmail.send"],"suspended":false,"target":"binding"},"revision":{"id":"csr_6968b3983b8b91c75627bee6","number":2},"widens_access":true},"existing_credentials":[{"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}],"last_rejected_at":"2026-01-10T16:45:00Z","pinned_hosts":["api.github.com"],"provenance":{"catalog_api_id":"stripe.com","origin":"catalog","revision_id":"3f2b8c1e-7d4a-4e9b-a6c5-1d2e3f4a5b6c","source_url":"https://raw.githubusercontent.com/stripe/openapi/master/spec3.json","submitted_by":"usr_6968b3987ee4c3ec0b4ee3b9"},"reason":"Needs read access to triage issues in the platform repo.","requested_by_actor_id":"agnt_6968b3984d1c238dbe7e2e29","requested_expires_in":"P7D","requested_max_idle_period":"P14D","requested_permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"requested_scopes":["repo","read:user"],"resolved_flow":"authorization_code","revision":{"id":"csr_6968b3983b8b91c75627bee6","number":2},"scheme":{"authorization_url":"https://github.com/login/oauth/authorize","field_name":"Authorization","location":"header","token_url":"https://github.com/login/oauth/access_token","type":"oauth2"},"scopes":[{"classification":"write","default":false,"description":"Full control of private repositories","name":"repo","requested":true}],"session_id":"cs_6968b3983b8b91c75627bee5","stale":false,"state":"created","target_kind":"vendor","vendor_display_name":"GitHub","vendor_key":"github"}
+// ReviewSessionResponse Examples: {"agent":{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","name":"Issue triage bot","owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","status":"active"},"api_reference":{"name":"stripe","vendor":"stripe.com","version":"2024-04-10"},"can_confirm":true,"digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","edit":{"binding":{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","credential_id":"cred_6968b39855d91a3561684b32"},"conflicts":[{"kind":"missing_rule","rule_id":"apr_1"}],"current":{"granted_scopes":["gmail.readonly"],"rule_set":{"created_by":"usr_6968b3987ee4c3ec0b4ee3b9","curated":false,"id":"prs_6968b3987c22b63e87e79f05","name":"Stripe read-only","rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}]},"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"suspended":false},"needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"result":{"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"scopes":["gmail.readonly","gmail.send"],"suspended":false,"target":"binding"},"revision":{"id":"csr_6968b3983b8b91c75627bee6","number":2},"widens_access":true},"existing_credentials":[{"agent_binding":{"expired":false,"expires_at":"2026-12-31T23:59:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":1,"suspended":false},"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}],"last_rejected_at":"2026-01-10T16:45:00Z","pinned_hosts":["api.github.com"],"provenance":{"catalog_api_id":"stripe.com","origin":"catalog","revision_id":"3f2b8c1e-7d4a-4e9b-a6c5-1d2e3f4a5b6c","source_url":"https://raw.githubusercontent.com/stripe/openapi/master/spec3.json","submitted_by":"usr_6968b3987ee4c3ec0b4ee3b9"},"reason":"Needs read access to triage issues in the platform repo.","requested_by_actor_id":"agnt_6968b3984d1c238dbe7e2e29","requested_expires_in":"P7D","requested_max_idle_period":"P14D","requested_permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"requested_scopes":["repo","read:user"],"resolved_flow":"authorization_code","revision":{"id":"csr_6968b3983b8b91c75627bee6","number":2},"scheme":{"authorization_url":"https://github.com/login/oauth/authorize","field_name":"Authorization","location":"header","token_url":"https://github.com/login/oauth/access_token","type":"oauth2"},"scopes":[{"classification":"write","default":false,"description":"Full control of private repositories","name":"repo","requested":true}],"session_id":"cs_6968b3983b8b91c75627bee5","stale":false,"state":"created","target_kind":"vendor","vendor_display_name":"GitHub","vendor_key":"github"}
 type ReviewSessionResponse struct {
 	// Agent Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","name":"Issue triage bot","owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","status":"active"}
 	Agent *ReviewAgentResponse `json:"agent,omitempty"`
@@ -9381,7 +9388,7 @@ type ReviewSessionResponse struct {
 	// Edit Examples: {"binding":{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","credential_id":"cred_6968b39855d91a3561684b32"},"conflicts":[{"kind":"missing_rule","rule_id":"apr_1"}],"current":{"granted_scopes":["gmail.readonly"],"rule_set":{"created_by":"usr_6968b3987ee4c3ec0b4ee3b9","curated":false,"id":"prs_6968b3987c22b63e87e79f05","name":"Stripe read-only","rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}]},"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"suspended":false},"needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"result":{"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"scopes":["gmail.readonly","gmail.send"],"suspended":false,"target":"binding"},"revision":{"id":"csr_6968b3983b8b91c75627bee6","number":2},"widens_access":true}
 	Edit *ReviewEditResponse `json:"edit,omitempty"`
 
-	// ExistingCredentials Examples: [{"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}]
+	// ExistingCredentials Examples: [{"agent_binding":{"expired":false,"expires_at":"2026-12-31T23:59:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":1,"suspended":false},"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}]
 	ExistingCredentials *[]ExistingCredentialResponse `json:"existing_credentials,omitempty"`
 
 	// LastRejectedAt When a human last rejected this agent's request for the same target (or, for an edit, the same binding), within the last 30 days; null when none. Lets the reviewer see that a request repeats one already rejected.
@@ -9877,6 +9884,44 @@ type ServedApiRef struct {
 	//
 	// Examples: 2024-04-10
 	ApiVersion *string `json:"api_version,omitempty"`
+}
+
+// SessionAgentBindingResponse The session agent's own binding to a credential it already holds.
+//
+// Binding that credential again creates nothing: the binding keeps these
+// limits, and the limits chosen on the review do not apply to it.
+//
+// Examples: {"expired":false,"expires_at":"2026-12-31T23:59:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":1,"suspended":false}
+type SessionAgentBindingResponse struct {
+	// Expired Whether one of its limits has been reached.
+	//
+	// Examples: false
+	Expired bool `json:"expired"`
+
+	// ExpiresAt When the binding stops authorizing calls (RFC 3339); null never expires.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// MaxIdlePeriod Its idle limit as an ISO 8601 duration; null without one.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota Its use count (1 is single use); null without one.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
+	// QuotaRemaining The uses it has left; null without a use count.
+	//
+	// Examples: 1
+	QuotaRemaining *int `json:"quota_remaining,omitempty"`
+
+	// Suspended Whether the binding is suspended.
+	//
+	// Examples: false
+	Suspended bool `json:"suspended"`
 }
 
 // SessionApiReferenceResponse Where the vendor's OpenAPI lives in the registry, as a connect session sees it.
@@ -13572,9 +13617,11 @@ type ClientInterface interface {
 	// Re-certify a binding: restart its idle clock, and set, extend or clear its limits.
 	//
 	// `expires_at` (future only, otherwise 422) sets or moves the end date; null
-	// clears it. Left out, the binding runs again for as long as it was granted
-	// for, capped at the org's maximum (one with no end date takes the maximum,
-	// or keeps none without one). `max_idle_period` (an ISO 8601 duration, P1D to P999D)
+	// clears it. Left out, the binding keeps its end date, capped at the org's
+	// maximum from now (one with no end date takes the maximum, or keeps none
+	// without one); one that has passed is refused (422
+	// `grant_end_date_passed`), since keeping it would leave the binding ended.
+	// `max_idle_period` (an ISO 8601 duration, P1D to P999D)
 	// sets the idle limit; null removes it. Left out, the binding keeps its own,
 	// capped at the org's maximum idle limit (one with none takes the org's
 	// default, or the maximum). Any other field left out stays as it is, and
@@ -13598,9 +13645,11 @@ type ClientInterface interface {
 	// Re-certify a binding: restart its idle clock, and set, extend or clear its limits.
 	//
 	// `expires_at` (future only, otherwise 422) sets or moves the end date; null
-	// clears it. Left out, the binding runs again for as long as it was granted
-	// for, capped at the org's maximum (one with no end date takes the maximum,
-	// or keeps none without one). `max_idle_period` (an ISO 8601 duration, P1D to P999D)
+	// clears it. Left out, the binding keeps its end date, capped at the org's
+	// maximum from now (one with no end date takes the maximum, or keeps none
+	// without one); one that has passed is refused (422
+	// `grant_end_date_passed`), since keeping it would leave the binding ended.
+	// `max_idle_period` (an ISO 8601 duration, P1D to P999D)
 	// sets the idle limit; null removes it. Left out, the binding keeps its own,
 	// capped at the org's maximum idle limit (one with none takes the org's
 	// default, or the maximum). Any other field left out stays as it is, and
@@ -17126,9 +17175,11 @@ func (c *Client) UnbindAgentCredential(ctx context.Context, agentId string, cred
 // Re-certify a binding: restart its idle clock, and set, extend or clear its limits.
 //
 // `expires_at` (future only, otherwise 422) sets or moves the end date; null
-// clears it. Left out, the binding runs again for as long as it was granted
-// for, capped at the org's maximum (one with no end date takes the maximum,
-// or keeps none without one). `max_idle_period` (an ISO 8601 duration, P1D to P999D)
+// clears it. Left out, the binding keeps its end date, capped at the org's
+// maximum from now (one with no end date takes the maximum, or keeps none
+// without one); one that has passed is refused (422
+// `grant_end_date_passed`), since keeping it would leave the binding ended.
+// `max_idle_period` (an ISO 8601 duration, P1D to P999D)
 // sets the idle limit; null removes it. Left out, the binding keeps its own,
 // capped at the org's maximum idle limit (one with none takes the org's
 // default, or the maximum). Any other field left out stays as it is, and
@@ -17162,9 +17213,11 @@ func (c *Client) RenewAgentCredentialBindingWithBody(ctx context.Context, agentI
 // Re-certify a binding: restart its idle clock, and set, extend or clear its limits.
 //
 // `expires_at` (future only, otherwise 422) sets or moves the end date; null
-// clears it. Left out, the binding runs again for as long as it was granted
-// for, capped at the org's maximum (one with no end date takes the maximum,
-// or keeps none without one). `max_idle_period` (an ISO 8601 duration, P1D to P999D)
+// clears it. Left out, the binding keeps its end date, capped at the org's
+// maximum from now (one with no end date takes the maximum, or keeps none
+// without one); one that has passed is refused (422
+// `grant_end_date_passed`), since keeping it would leave the binding ended.
+// `max_idle_period` (an ISO 8601 duration, P1D to P999D)
 // sets the idle limit; null removes it. Left out, the binding keeps its own,
 // capped at the org's maximum idle limit (one with none takes the org's
 // default, or the maximum). Any other field left out stays as it is, and
@@ -31446,9 +31499,11 @@ type ClientWithResponsesInterface interface {
 	// Re-certify a binding: restart its idle clock, and set, extend or clear its limits.
 	//
 	// `expires_at` (future only, otherwise 422) sets or moves the end date; null
-	// clears it. Left out, the binding runs again for as long as it was granted
-	// for, capped at the org's maximum (one with no end date takes the maximum,
-	// or keeps none without one). `max_idle_period` (an ISO 8601 duration, P1D to P999D)
+	// clears it. Left out, the binding keeps its end date, capped at the org's
+	// maximum from now (one with no end date takes the maximum, or keeps none
+	// without one); one that has passed is refused (422
+	// `grant_end_date_passed`), since keeping it would leave the binding ended.
+	// `max_idle_period` (an ISO 8601 duration, P1D to P999D)
 	// sets the idle limit; null removes it. Left out, the binding keeps its own,
 	// capped at the org's maximum idle limit (one with none takes the org's
 	// default, or the maximum). Any other field left out stays as it is, and
@@ -31472,9 +31527,11 @@ type ClientWithResponsesInterface interface {
 	// Re-certify a binding: restart its idle clock, and set, extend or clear its limits.
 	//
 	// `expires_at` (future only, otherwise 422) sets or moves the end date; null
-	// clears it. Left out, the binding runs again for as long as it was granted
-	// for, capped at the org's maximum (one with no end date takes the maximum,
-	// or keeps none without one). `max_idle_period` (an ISO 8601 duration, P1D to P999D)
+	// clears it. Left out, the binding keeps its end date, capped at the org's
+	// maximum from now (one with no end date takes the maximum, or keeps none
+	// without one); one that has passed is refused (422
+	// `grant_end_date_passed`), since keeping it would leave the binding ended.
+	// `max_idle_period` (an ISO 8601 duration, P1D to P999D)
 	// sets the idle limit; null removes it. Left out, the binding keeps its own,
 	// capped at the org's maximum idle limit (one with none takes the org's
 	// default, or the maximum). Any other field left out stays as it is, and
@@ -51341,9 +51398,11 @@ func (c *ClientWithResponses) UnbindAgentCredentialWithResponse(ctx context.Cont
 // Re-certify a binding: restart its idle clock, and set, extend or clear its limits.
 //
 // `expires_at` (future only, otherwise 422) sets or moves the end date; null
-// clears it. Left out, the binding runs again for as long as it was granted
-// for, capped at the org's maximum (one with no end date takes the maximum,
-// or keeps none without one). `max_idle_period` (an ISO 8601 duration, P1D to P999D)
+// clears it. Left out, the binding keeps its end date, capped at the org's
+// maximum from now (one with no end date takes the maximum, or keeps none
+// without one); one that has passed is refused (422
+// `grant_end_date_passed`), since keeping it would leave the binding ended.
+// `max_idle_period` (an ISO 8601 duration, P1D to P999D)
 // sets the idle limit; null removes it. Left out, the binding keeps its own,
 // capped at the org's maximum idle limit (one with none takes the org's
 // default, or the maximum). Any other field left out stays as it is, and
@@ -51373,9 +51432,11 @@ func (c *ClientWithResponses) RenewAgentCredentialBindingWithBodyWithResponse(ct
 // Re-certify a binding: restart its idle clock, and set, extend or clear its limits.
 //
 // `expires_at` (future only, otherwise 422) sets or moves the end date; null
-// clears it. Left out, the binding runs again for as long as it was granted
-// for, capped at the org's maximum (one with no end date takes the maximum,
-// or keeps none without one). `max_idle_period` (an ISO 8601 duration, P1D to P999D)
+// clears it. Left out, the binding keeps its end date, capped at the org's
+// maximum from now (one with no end date takes the maximum, or keeps none
+// without one); one that has passed is refused (422
+// `grant_end_date_passed`), since keeping it would leave the binding ended.
+// `max_idle_period` (an ISO 8601 duration, P1D to P999D)
 // sets the idle limit; null removes it. Left out, the binding keeps its own,
 // capped at the org's maximum idle limit (one with none takes the org's
 // default, or the maximum). Any other field left out stays as it is, and
