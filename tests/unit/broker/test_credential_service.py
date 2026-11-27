@@ -39,6 +39,7 @@ from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.execution import ErrorOrigin
 from jentic_one.shared.broker.protocols import ConnectableRegistration
 from jentic_one.shared.config import (
+    ConfigError,
     VendorAuthConfig,
     VendorDeviceAuthorizationFlowConfig,
     VendorIdentityProbeConfig,
@@ -575,8 +576,10 @@ async def test_successful_inject_emits_one_audit_event(monkeypatch: pytest.Monke
     _patch_resolved(monkeypatch, _resolved())
     monkeypatch.setattr(
         "jentic_one.broker.services.credentials.orchestrator.inject_auth",
-        lambda resolved, *, ctx, access_token=None: MagicMock(
-            headers={"Authorization": "injected"}, query_params={}, cookies={}
+        AsyncMock(
+            return_value=MagicMock(
+                headers={"Authorization": "injected"}, query_params={}, cookies={}
+            )
         ),
     )
     audit = AsyncMock(return_value="evt_1")
@@ -630,8 +633,10 @@ async def test_inject_with_invalid_trace_id_emits_uncorrelated_audit_event(
     _patch_resolved(monkeypatch, _resolved())
     monkeypatch.setattr(
         "jentic_one.broker.services.credentials.orchestrator.inject_auth",
-        lambda resolved, *, ctx, access_token=None: MagicMock(
-            headers={"Authorization": "injected"}, query_params={}, cookies={}
+        AsyncMock(
+            return_value=MagicMock(
+                headers={"Authorization": "injected"}, query_params={}, cookies={}
+            )
         ),
     )
     audit = AsyncMock(return_value="evt_1")
@@ -824,9 +829,7 @@ async def test_access_event_names_the_credential_owner(
     _patch_resolved(monkeypatch, _owned(_resolved(), owner))
     monkeypatch.setattr(
         "jentic_one.broker.services.credentials.orchestrator.inject_auth",
-        lambda resolved, *, ctx, access_token=None: MagicMock(
-            headers={}, query_params={}, cookies={}
-        ),
+        AsyncMock(return_value=MagicMock(headers={}, query_params={}, cookies={})),
     )
     audit = AsyncMock(return_value="evt_1")
     monkeypatch.setattr(
@@ -921,3 +924,64 @@ async def test_not_provisioned_event_names_the_caller(monkeypatch: pytest.Monkey
     assert kwargs["type"] == "credential.not_provisioned"
     assert kwargs["actor_id"] == "agent_42"
     assert kwargs["created_by"] == "agent_42"
+
+
+@pytest.mark.asyncio
+async def test_no_auth_injection_never_reads_the_encryption_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A no-auth credential works on a deployment that has no encryption keyset."""
+    _patch_resolved(
+        monkeypatch,
+        ResolvedCredential(
+            credential_id="cred_open",
+            name="open",
+            wire_type=CredentialType.NO_AUTH,
+            stored_type=StoredCredentialType.NO_AUTH,
+            provider="open",
+        ),
+    )
+    monkeypatch.setattr(
+        "jentic_one.broker.services.credentials.orchestrator.emit_credential_access",
+        AsyncMock(return_value="evt_1"),
+    )
+    ctx = _ctx()
+    type(ctx).encryption = property(  # no keyset: building the backend fails
+        lambda self: (_ for _ in ()).throw(ConfigError("entries must not be empty"))
+    )
+
+    result = await _service(ctx).inject(
+        api_vendor="open", api_name="api", api_version="v1", identity=_IDENTITY
+    )
+
+    assert result.headers == {}
+    assert result.credential_id == "cred_open"
+
+
+@pytest.mark.asyncio
+async def test_a_missing_keyset_never_leaves_an_unawaited_injection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Building the backend fails before the injection call is created."""
+    _patch_resolved(monkeypatch, _resolved())
+    created: list[object] = []
+
+    async def _inject(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("must not run")
+
+    def _record(*args: Any, **kwargs: Any) -> Any:
+        coro = _inject(*args, **kwargs)
+        created.append(coro)
+        return coro
+
+    monkeypatch.setattr("jentic_one.broker.services.credentials.orchestrator.inject_auth", _record)
+    ctx = _ctx()
+    type(ctx).encryption = property(
+        lambda self: (_ for _ in ()).throw(ConfigError("entries must not be empty"))
+    )
+
+    with pytest.raises(ConfigError):
+        await _service(ctx).inject(
+            api_vendor="stripe", api_name="charges", api_version="v1", identity=_IDENTITY
+        )
+    assert created == []
