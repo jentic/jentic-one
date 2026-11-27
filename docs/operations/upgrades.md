@@ -289,18 +289,32 @@ job polling, revision inspection, and host-change promotion requirements.
      worker replica and allow any in-flight transient token or pending
      approval write window to drain so no process still encrypts with the old
      key.
-  3. Run `rotate_encrypted_storage` with `dry_run=True` to inventory remaining
-     ciphertexts by key ID and storage family across `control_db`
-     (`customer_api_keys`, `token_value_credentials` /
-     `bearer_token_credentials`, `basic_credentials` /
-     `basic_auth_credentials`, `sigv4_credentials`,
-     `device_authorization_credentials`, `oauth_client_credentials`,
-     `authorization_code_app_registration_details` / `oauth_app_registrations`,
-     `oauth_tokens`) and `admin_db` (`provider_configs`, async `jobs`
-     encrypted cookies, and `held_executions` encrypted payloads), then run
-     `rotate_encrypted_storage` with `dry_run=False` to re-encrypt all
-     persisted values in bounded, resumable batches.
-  4. Run `verify_key_retired` (or `assert_only_active_key`) and remove the
-     retired entry from `credentials.encryption.entries` only after this
-     completion check passes with zero remaining ciphertexts on the old key.
+  3. Preview what remains on the old key. This writes nothing:
+
+     ```sh
+     jentic_one rotate-encryption-keys --dry-run
+     ```
+
+     It inventories every encrypted value by key id and storage family across
+     the control database (credential secrets, OAuth app registrations and
+     tokens) and the admin database (provider configs, async job cookies and
+     held-execution payloads).
+  4. Re-encrypt everything with the new key, then confirm the old key is no
+     longer referenced:
+
+     ```sh
+     jentic_one rotate-encryption-keys --retire <old-key-id> --report rotation.json
+     ```
+
+     The command rewrites values in batches (`--batch-size`, default 100),
+     each committed separately, so it is safe to interrupt and re-run: values
+     already on the new key are skipped. `--max-batches N` stops after N
+     batches for a throttled rollout. After rewriting, it scans storage again
+     and exits `0` only when no value references `<old-key-id>` and nothing
+     failed to decrypt. It exits `1` otherwise, with the reasons in the
+     report and on stderr. Without `--retire`, it checks that every value is
+     on its current write key.
+  5. Remove the old entry from `credentials.encryption.entries` only after
+     step 4 passes. Keep a copy of the old key for as long as any retained
+     database backup was taken before the rotation.
 - It never migrates *down*. `--check` before, snapshot always.

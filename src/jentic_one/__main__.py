@@ -39,6 +39,8 @@ from jentic_one.shared.config import (
     resolved_auth_base_url,
 )
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto.errors import EncryptionBackendError
+from jentic_one.shared.crypto.rotation_run import outcome_as_dict, run_key_rotation
 from jentic_one.shared.logging import configure_logging
 from jentic_one.shared.metrics import configure_metrics
 from jentic_one.shared.models.credential_identity_repair import IdentityRepairBackupError
@@ -115,6 +117,7 @@ def _build_context(config: AppConfig, apps: list[str]) -> Context:
     return Context(
         config,
         allowed_dbs=_expand_allowed_dbs(apps, config),
+        surfaces=frozenset(apps),
         refresh_providers_on_boot=not PROVIDER_REGISTRY_SURFACES.isdisjoint(apps),
     )
 
@@ -356,7 +359,7 @@ async def _create_admin(
         )
         return 2
 
-    async with Context(config, allowed_dbs={"admin"}) as ctx:
+    async with Context(config, allowed_dbs={"admin"}, start_encryption=False) as ctx:
         auth_svc = AuthService(ctx)
         try:
             await auth_svc.bootstrap_admin(
@@ -418,7 +421,7 @@ async def _reset_password(
         )
         return 2
 
-    async with Context(config, allowed_dbs={"admin"}) as ctx:
+    async with Context(config, allowed_dbs={"admin"}, start_encryption=False) as ctx:
         auth_svc = AuthService(ctx)
         try:
             await auth_svc.reset_password(email=email, temporary_password=password)
@@ -465,7 +468,7 @@ async def _flatten_toolkits(
     config = load_config()
     configure_logging(config)
 
-    async with Context(config, allowed_dbs={"admin", "control"}) as ctx:
+    async with Context(config, allowed_dbs={"admin", "control"}, start_encryption=False) as ctx:
         svc = ToolkitFlatteningService(ctx)
         if verify:
             result = await svc.verify(acknowledge=acknowledge)
@@ -525,7 +528,9 @@ async def _rewrite_rule_base_paths(*, diff_only: bool, report_path: str | None) 
     config = load_config()
     configure_logging(config)
 
-    async with Context(config, allowed_dbs={"admin", "control", "registry"}) as ctx:
+    async with Context(
+        config, allowed_dbs={"admin", "control", "registry"}, start_encryption=False
+    ) as ctx:
         svc = RuleBasePathRewriteService(ctx, shapes=RegistryApiPathShapeReader(ctx))
         run = await svc.run(diff_only=diff_only)
     lines = [json.dumps(f.as_dict()) for f in run.findings]
@@ -552,7 +557,7 @@ async def _export_toolkits(*, out_path: str | None, import_path: str | None) -> 
     config = load_config()
     configure_logging(config)
 
-    async with Context(config, allowed_dbs={"admin", "control"}) as ctx:
+    async with Context(config, allowed_dbs={"admin", "control"}, start_encryption=False) as ctx:
         svc = ToolkitExportService(ctx)
         if import_path is not None:
             try:
@@ -604,7 +609,10 @@ async def _repair_credential_identities(
     configure_logging(config)
 
     async with Context(
-        config, allowed_dbs={"admin", "control", "registry"}, refresh_providers_on_boot=False
+        config,
+        allowed_dbs={"admin", "control", "registry"},
+        refresh_providers_on_boot=False,
+        start_encryption=False,
     ) as ctx:
         svc = CredentialIdentityRepairService(ctx)
         if restore_path is not None:
@@ -661,6 +669,86 @@ async def _repair_credential_identities(
         flush=True,
     )
     return 1 if (run.failed_closed or run.unresolvable_count > 0) else 0
+
+
+async def _rotate_encryption_keys(
+    *,
+    dry_run: bool,
+    retire_key_id: str | None,
+    batch_size: int,
+    max_batches: int | None,
+    report_path: str | None,
+) -> int:
+    """Re-encrypt every stored credential value with the active key, then verify.
+
+    Run after adding a key to ``credentials.encryption.entries``, pointing
+    ``active_id`` at it, and restarting every process. Resumable and
+    idempotent: values already on their write key are skipped.
+    """
+    config = load_config()
+    configure_logging(config)
+
+    try:
+        async with Context(
+            config, allowed_dbs={"admin", "control"}, refresh_providers_on_boot=False
+        ) as ctx:
+            if not ctx.encryption_enabled:
+                print(
+                    "error: no encryption keyset is configured (credentials.encryption.entries)",
+                    file=sys.stderr,
+                )
+                return 2
+            outcome = await run_key_rotation(
+                ctx.encryption,
+                control_db=ctx.control_db,
+                admin_db=ctx.admin_db,
+                dry_run=dry_run,
+                retire_key_id=retire_key_id,
+                batch_size=batch_size,
+                max_batches=max_batches,
+            )
+    except EncryptionBackendError as exc:
+        # The backend failed outside a single value (startup check, or a write key
+        # for a rewrite). Batches already committed stay rewritten; a re-run resumes.
+        print(
+            f"error: encryption backend {exc.backend!r} failed ({exc.code}): {exc}. "
+            "Batches already written are kept; run the command again to continue.",
+            file=sys.stderr,
+        )
+        return 1
+
+    document = outcome_as_dict(outcome)
+    if report_path is None:
+        print(json.dumps(document), flush=True)
+    else:
+        with open(report_path, "w", encoding="utf-8") as fh:
+            json.dump(document, fh, indent=2)
+            fh.write("\n")
+
+    if outcome.rotation is not None:
+        rotation = outcome.rotation
+        print(
+            f"==> rewrote {rotation.rotated_values} value(s) in {rotation.rotated_rows} row(s) "
+            f"to key '{rotation.active_key_id}' ({rotation.batches_executed} batch(es), "
+            f"{len(rotation.failures)} failure(s)).",
+            file=sys.stderr,
+            flush=True,
+        )
+    if outcome.inventory is not None:
+        inventory = outcome.inventory
+        counts = ", ".join(
+            f"{key}={count}" for key, count in sorted(inventory.counts_by_key_after.items())
+        )
+        print(
+            f"==> {inventory.scanned_values} stored value(s) by key: {counts or 'none'}; "
+            f"{inventory.remaining_non_active_values} still to rewrite, "
+            f"{len(inventory.failures)} failure(s).",
+            file=sys.stderr,
+            flush=True,
+        )
+    status = "PASSED" if outcome.verified else ("PARTIAL" if outcome.partial else "FAILED")
+    print(f"==> {status}: {outcome.detail}", file=sys.stderr, flush=True)
+    return 0 if outcome.verified else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -796,6 +884,45 @@ def main(argv: list[str] | None = None) -> int:
         help="Roll back a prior repair run from its backup JSON file.",
     )
 
+    rotate_keys = sub.add_parser(
+        "rotate-encryption-keys",
+        help=(
+            "Re-encrypt every stored credential value with the active encryption key, "
+            "then verify (resumable, idempotent). Exits 1 until verification passes."
+        ),
+    )
+    rotate_keys.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Inventory stored values by key and verify, without rewriting anything.",
+    )
+    rotate_keys.add_argument(
+        "--retire",
+        dest="retire_key_id",
+        metavar="KEY_ID",
+        help=(
+            "Verify that no stored value still references KEY_ID, so it can be "
+            "removed from the keyset (default: verify every value is on its write key)."
+        ),
+    )
+    rotate_keys.add_argument(
+        "--batch-size",
+        type=int,
+        default=100,
+        help="Rows per page and per write transaction (default: 100).",
+    )
+    rotate_keys.add_argument(
+        "--max-batches",
+        type=int,
+        metavar="N",
+        help="Stop after N write batches; run again to continue.",
+    )
+    rotate_keys.add_argument(
+        "--report",
+        metavar="PATH",
+        help="Write the JSON report here instead of stdout.",
+    )
+
     args = parser.parse_args(argv)
 
     if args.command == "create-admin":
@@ -845,6 +972,23 @@ def main(argv: list[str] | None = None) -> int:
                 report_path=args.report,
                 backup_out=args.backup_out,
                 restore_path=args.restore_path,
+            )
+        )
+
+    if args.command == "rotate-encryption-keys":
+        if args.batch_size < 1:
+            rotate_keys.error("--batch-size must be at least 1")
+        if args.max_batches is not None and args.max_batches < 1:
+            rotate_keys.error("--max-batches must be at least 1")
+        if args.dry_run and args.max_batches is not None:
+            rotate_keys.error("--max-batches has no effect with --dry-run")
+        return asyncio.run(
+            _rotate_encryption_keys(
+                dry_run=args.dry_run,
+                retire_key_id=args.retire_key_id,
+                batch_size=args.batch_size,
+                max_batches=args.max_batches,
+                report_path=args.report,
             )
         )
 
