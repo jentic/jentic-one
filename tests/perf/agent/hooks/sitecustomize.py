@@ -28,6 +28,14 @@ renamed function from one that never ran. The host-side analysers live in
 The hook must never break the broker: every listener swallows its own errors
 and counts them in a ``hook_stats`` event, as does a full event queue.
 
+A second, independent feature serves the encryption-backend perf cases (O4):
+when ``PERF_ENCRYPTION_LATENCY_MS`` or ``PERF_ENCRYPTION_FAIL`` is set, the
+hook registers ``jentic_one.testing.FakeEncryptionBackend`` as ``test-fake``,
+with that latency on every operation, or failing ``decrypt`` only
+(``unavailable`` or ``denied``) so the startup check still passes. Compose
+selects it through ``PERF_ENCRYPTION_BACKEND``. It wraps the local keyset, so
+credentials the app writes stay readable.
+
 Imports: stdlib only at module level; everything else via
 ``importlib.import_module`` (``tests/arch/test_no_inline_imports.py`` scans this file).
 """
@@ -55,6 +63,8 @@ from types import FrameType, ModuleType
 from typing import Any
 
 TRACE = {t.strip() for t in os.environ.get("PERF_TRACE", "").split(",") if t.strip()}
+ENCRYPTION_LATENCY_MS = os.environ.get("PERF_ENCRYPTION_LATENCY_MS", "")
+ENCRYPTION_FAIL = os.environ.get("PERF_ENCRYPTION_FAIL", "")
 OUT_DIR = os.environ.get("PERF_TRACE_OUT", "/out/trace")
 TRACE_PARAMS = os.environ.get("PERF_TRACE_PARAMS", "") == "1"
 #: Longest bind parameter recorded verbatim; longer ones are marked truncated.
@@ -610,4 +620,32 @@ def _install() -> None:
         sys.stderr.write(f"perf-hooks: tracing {sorted(TRACE)} -> {OUT_DIR}\n")
 
 
+#: The fake encryption backend's behaviour, once registered (read by the unit test).
+FAKE_ENCRYPTION: Any = None
+
+
+def _register_fake_encryption() -> None:
+    """Register the latency- or failure-injecting fake backend when asked to."""
+    global FAKE_ENCRYPTION
+    if not ENCRYPTION_LATENCY_MS and not ENCRYPTION_FAIL:
+        return
+    testing = importlib.import_module("jentic_one.testing.encryption")
+    errors = importlib.import_module("jentic_one.shared.crypto.errors")
+    behaviour = testing.FakeBackendBehaviour(latency_s=float(ENCRYPTION_LATENCY_MS or 0) / 1000)
+    if ENCRYPTION_FAIL:
+        error = {
+            "unavailable": errors.EncryptionUnavailableError,
+            "denied": errors.EncryptionAccessDeniedError,
+        }[ENCRYPTION_FAIL]
+        behaviour.fail_with = lambda: error("perf: injected failure", backend=testing.FAKE_BACKEND)
+        behaviour.fail_on = frozenset({"decrypt"})
+    testing.register_fake_encryption_backend(behaviour)
+    FAKE_ENCRYPTION = behaviour
+    sys.stderr.write(
+        f"perf-hooks: fake encryption backend {testing.FAKE_BACKEND!r} "
+        f"latency={behaviour.latency_s * 1000:g}ms fail={ENCRYPTION_FAIL or 'none'}\n"
+    )
+
+
 _install()
+_register_fake_encryption()
