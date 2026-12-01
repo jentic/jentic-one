@@ -46,9 +46,9 @@ from jentic_one.shared.crypto.contexts import (
     FIELD_REFRESH_TOKEN,
     oauth_access_token_context,
     oauth_refresh_token_context,
-    oauth_token_scope,
 )
-from jentic_one.shared.crypto.service import backend_name
+from jentic_one.shared.crypto.oauth_tokens import prepare_oauth_token_write
+from jentic_one.shared.crypto.service import PreparedWrite, backend_name
 from jentic_one.shared.deadline import (
     RequestDeadlineExpiredError,
     deadline_expired,
@@ -335,9 +335,7 @@ class TokenRefresher:
         # Acquire the write key before the vendor call: a backend failure here
         # must not follow an irreversible refresh-token rotation.
         async with AsyncExitStack() as stack:
-            prepared = await self._prepare_write_within_deadline(
-                stack, oauth_token_scope(resolved.credential_id)
-            )
+            prepared = await self._prepare_write_within_deadline(stack, resolved.credential_id)
             fresh_token = await self._do_refresh(resolved, caller)
             encrypted_access = prepared.seal(fresh_token.access_token, field=FIELD_ACCESS_TOKEN)
             encrypted_refresh = (
@@ -363,15 +361,16 @@ class TokenRefresher:
         return fresh_token.access_token
 
     async def _prepare_write_within_deadline(
-        self, stack: AsyncExitStack[bool | None], scope: Any
-    ) -> Any:
+        self, stack: AsyncExitStack[bool | None], credential_id: str
+    ) -> PreparedWrite:
         """Acquire the write key, but not past the request's deadline.
 
         Only the key preparation is bounded. Once the vendor has been called the
         refresh runs to completion and seals locally (sealing does no I/O), so a
-        rotated refresh token is never lost to a timeout.
+        rotated refresh token is never lost to a timeout. Both token writes (access
+        and refresh, separate purposes) are prepared here.
         """
-        manager = self._ctx.encryption.prepare_write(scope)
+        manager = prepare_oauth_token_write(self._ctx.encryption, credential_id)
         return await within_encryption_deadline(
             stack.enter_async_context(manager), backend=backend_name(self._ctx.encryption)
         )

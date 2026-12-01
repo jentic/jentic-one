@@ -47,8 +47,8 @@ from jentic_one.shared.context import Context
 from jentic_one.shared.crypto.contexts import (
     FIELD_ACCESS_TOKEN,
     FIELD_REFRESH_TOKEN,
-    oauth_token_scope,
 )
+from jentic_one.shared.crypto.oauth_tokens import prepare_oauth_token_write
 from jentic_one.shared.events import emit_event_best_effort
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.events import EventSeverity, EventType
@@ -252,7 +252,7 @@ class ConnectService:
             write = (
                 nullcontext(None)
                 if provider.mints_from_account_ref
-                else self._ctx.encryption.prepare_write(oauth_token_scope(state.credential_id))
+                else prepare_oauth_token_write(self._ctx.encryption, state.credential_id)
             )
             async with write as token_write:
                 result = await provider.complete_connect(self._ctx, state=state, callback=callback)

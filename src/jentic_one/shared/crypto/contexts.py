@@ -8,7 +8,10 @@ ciphertext.
 Every row below is ``purpose`` → owner type and id.
 
 - Bearer, API key, Basic and SigV4 secrets: ``credential.secret`` → ``credential``.
-- ``oauth_tokens`` access and refresh tokens: ``credential.oauth_token`` → ``credential``.
+- ``oauth_tokens`` access token: ``credential.oauth_token`` → ``credential``.
+- ``oauth_tokens`` refresh token: ``credential.oauth_refresh_token`` → ``credential``. A
+  separate purpose, so a backend gives refresh tokens their own data key and
+  reading an access token never opens one.
 - ``oauth_client_credentials`` client secret: ``oauth.client_secret`` → ``credential``.
 - App registration client secret: ``oauth.client_secret`` → ``oauth_app_registration``.
 - ``device_authorization_credentials`` device code: ``connect.device_code`` → ``credential``.
@@ -57,8 +60,17 @@ def credential_secret_context(credential_id: str, field: str) -> EncryptionConte
 
 
 def oauth_token_scope(credential_id: str) -> EncryptionScope:
-    """Scope of the OAuth access and refresh tokens stored for *credential_id*."""
+    """Scope of the OAuth access token stored for *credential_id*.
+
+    The refresh token has its own scope (:func:`oauth_refresh_token_scope`);
+    write both with :func:`~jentic_one.shared.crypto.oauth_tokens.prepare_oauth_token_write`.
+    """
     return EncryptionScope(Purpose.OAUTH_TOKEN, OWNER_CREDENTIAL, credential_id)
+
+
+def oauth_refresh_token_scope(credential_id: str) -> EncryptionScope:
+    """Scope of the OAuth refresh token stored for *credential_id*."""
+    return EncryptionScope(Purpose.OAUTH_REFRESH_TOKEN, OWNER_CREDENTIAL, credential_id)
 
 
 def oauth_access_token_context(credential_id: str) -> EncryptionContext:
@@ -68,7 +80,7 @@ def oauth_access_token_context(credential_id: str) -> EncryptionContext:
 
 def oauth_refresh_token_context(credential_id: str) -> EncryptionContext:
     """Context of the stored OAuth refresh token of *credential_id*."""
-    return oauth_token_scope(credential_id).field(FIELD_REFRESH_TOKEN)
+    return oauth_refresh_token_scope(credential_id).field(FIELD_REFRESH_TOKEN)
 
 
 def credential_client_secret_context(credential_id: str) -> EncryptionContext:

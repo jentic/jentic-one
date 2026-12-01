@@ -215,6 +215,7 @@ from jentic_one.shared.crypto import (
     oauth_token_scope,
 )
 from jentic_one.shared.crypto.contexts import FIELD_ACCESS_TOKEN, FIELD_REFRESH_TOKEN
+from jentic_one.shared.crypto.oauth_tokens import prepare_oauth_token_write
 from jentic_one.shared.db.errors import DatabaseIntegrityError
 from jentic_one.shared.db.ids import generate_ksuid
 from jentic_one.shared.db.locks import lock_credential_identity_repair
@@ -764,7 +765,7 @@ class _TokenWriteBeforePoll:
     async def prepare(self) -> None:
         if self.prepared is None:
             self.prepared = await self._stack.enter_async_context(
-                self._encryption.prepare_write(oauth_token_scope(self._credential_id))
+                prepare_oauth_token_write(self._encryption, self._credential_id)
             )
 
 
@@ -6149,7 +6150,7 @@ class ConnectSessionService:
         async with AsyncExitStack() as stack:
             if prepared is None:
                 prepared = await stack.enter_async_context(
-                    self._ctx.encryption.prepare_write(oauth_token_scope(credential_id))
+                    prepare_oauth_token_write(self._ctx.encryption, credential_id)
                 )
             if prepared.scope != oauth_token_scope(credential_id):
                 raise ValueError("prepared token write belongs to another credential")
@@ -6764,8 +6765,8 @@ class ConnectSessionService:
                 )
 
         try:
-            async with self._ctx.encryption.prepare_write(
-                oauth_token_scope(row.credential_id)
+            async with prepare_oauth_token_write(
+                self._ctx.encryption, row.credential_id
             ) as prepared:
                 try:
                     tokens = await handler.complete_from_callback(row, code=code)

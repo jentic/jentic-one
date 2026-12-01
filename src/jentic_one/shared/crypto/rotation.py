@@ -12,7 +12,8 @@ consumer in the control and admin databases:
   - ``oauth_client_credentials`` (``encrypted_client_secret``)
   - ``authorization_code_app_registration_details`` / ``oauth_app_registrations``
     (``encrypted_client_secret``)
-  - ``oauth_tokens`` (``encrypted_access_token``, ``encrypted_refresh_token``)
+  - ``oauth_tokens`` (``encrypted_access_token``; ``encrypted_refresh_token`` under its
+    own purpose, ``credential.oauth_refresh_token``)
 - ``admin_db``:
   - ``provider_configs`` (``config_json["client_secret"]``)
   - ``jobs`` (async execution ``payload["inbound_cookie_enc"]``)
@@ -33,12 +34,14 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from jentic_one.shared.crypto.contexts import (
     FIELD_PROVIDER_CLIENT_SECRET,
+    FIELD_REFRESH_TOKEN,
     app_registration_client_secret_context,
     cookie_context,
     credential_client_secret_context,
     credential_secret_context,
     device_code_context,
     held_payload_context,
+    oauth_refresh_token_scope,
     oauth_token_scope,
     provider_config_secret_context,
 )
@@ -75,6 +78,9 @@ _FAMILY_ALIASES: dict[str, str] = {
 
 
 def _oauth_token_context(credential_id: str, column: str) -> EncryptionContext:
+    """Each token column under its own purpose: the refresh token has its own scope."""
+    if column == FIELD_REFRESH_TOKEN:
+        return oauth_refresh_token_scope(credential_id).field(column)
     return oauth_token_scope(credential_id).field(column)
 
 

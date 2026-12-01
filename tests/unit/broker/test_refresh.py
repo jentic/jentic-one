@@ -1262,7 +1262,8 @@ async def test_refresh_prepares_the_write_before_the_vendor_call(sqlite_ctx: Mag
     token = await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
 
     assert token == "new-access"
-    assert fake.behaviour.calls == ["prepare_write", "decrypt"]
+    # Access-token and refresh-token writes (separate purposes), both before the vendor call.
+    assert fake.behaviour.calls == ["prepare_write", "prepare_write", "decrypt"]
     row = await _get_token_row(sqlite_ctx)
     assert row is not None and row.encrypted_refresh_token is not None
     assert (

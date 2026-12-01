@@ -6,10 +6,19 @@ import json
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
+
 from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.control.core.schema.customer_api_keys import CustomerAPIKey
+from jentic_one.control.core.schema.oauth_tokens import OAuthToken
 from jentic_one.shared.config import EncryptionConfig, EncryptionKey
-from jentic_one.shared.crypto import LocalEncryptionService
+from jentic_one.shared.crypto import (
+    LocalEncryptionService,
+    oauth_access_token_context,
+    oauth_refresh_token_context,
+    oauth_refresh_token_scope,
+    oauth_token_scope,
+)
 from jentic_one.shared.crypto.errors import EncryptionAccessDeniedError
 from jentic_one.shared.crypto.rotation_run import outcome_as_dict, run_key_rotation
 from jentic_one.testing.encryption import FakeBackendBehaviour, FakeEncryptionBackend
@@ -252,6 +261,51 @@ async def test_an_unreadable_value_is_a_classified_failure_and_the_run_goes_on(
         document = outcome_as_dict(outcome)
         assert document["rotation"]["failures_by_kind"] == {"undecryptable": 1}
         assert document["rotation"]["failures"][0]["kind"] == "undecryptable"
+    finally:
+        await control_db.close()
+        await admin_db.close()
+
+
+class _ScopeRecorder(LocalEncryptionService):
+    """A local service that records the scope of every prepared write."""
+
+    def __init__(self, config: EncryptionConfig) -> None:
+        super().__init__(config)
+        self.scopes: list[Any] = []
+
+    def prepare_write(self, scope: Any) -> Any:
+        self.scopes.append(scope)
+        return super().prepare_write(scope)
+
+
+async def test_oauth_tokens_rotate_under_their_own_scopes(tmp_path: Path) -> None:
+    old_key, new_key = _make_key("v1"), _make_key("v2")
+    control_db, admin_db = await _make_sqlite_dbs(tmp_path)
+    try:
+        v1 = LocalEncryptionService(EncryptionConfig(active_id="v1", entries=[old_key]))
+        await _seed_all_encrypted_families(control_db, admin_db, v1)
+        v2 = _ScopeRecorder(EncryptionConfig(active_id="v2", entries=[old_key, new_key]))
+
+        outcome = await run_key_rotation(v2, control_db=control_db, admin_db=admin_db)
+
+        assert outcome.verified
+        assert oauth_token_scope("cred_oauth_tok") in v2.scopes
+        assert oauth_refresh_token_scope("cred_oauth_tok") in v2.scopes
+        async with control_db.session() as session:
+            row = (await session.execute(select(OAuthToken))).scalar_one()
+        assert (
+            await v2.decrypt(
+                row.encrypted_access_token, context=oauth_access_token_context("cred_oauth_tok")
+            )
+            == "oauth-access-token"
+        )
+        assert row.encrypted_refresh_token is not None
+        assert (
+            await v2.decrypt(
+                row.encrypted_refresh_token, context=oauth_refresh_token_context("cred_oauth_tok")
+            )
+            == "oauth-refresh-token"
+        )
     finally:
         await control_db.close()
         await admin_db.close()
