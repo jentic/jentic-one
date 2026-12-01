@@ -329,12 +329,15 @@ class FakeBackendBehaviour:
         latency_s: Delay added before every encrypt, decrypt, reencrypt and prepare.
         fail_with: Exception factory raised by the next ``fail_times`` operations.
         fail_times: How many operations raise; ``None`` means every operation.
+        fail_on: Only these operations raise (for example ``{"decrypt"}``, so the
+            startup check passes); ``None`` means every operation.
         calls: Names of operations performed, in order.
     """
 
     latency_s: float = 0.0
     fail_with: Callable[[], Exception] | None = None
     fail_times: int | None = None
+    fail_on: frozenset[str] | None = None
     calls: list[str] = field(default_factory=list)
 
 
@@ -361,6 +364,8 @@ class FakeEncryptionBackend:
             await asyncio.sleep(self.behaviour.latency_s)
         factory = self.behaviour.fail_with
         if factory is None:
+            return
+        if self.behaviour.fail_on is not None and op not in self.behaviour.fail_on:
             return
         remaining = self.behaviour.fail_times
         if remaining is not None:

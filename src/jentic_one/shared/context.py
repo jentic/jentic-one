@@ -61,6 +61,7 @@ class Context:
         surfaces: frozenset[str] | None = None,
         refresh_providers_on_boot: bool = True,
         start_encryption: bool = True,
+        require_encryption_ready: bool = False,
     ) -> None:
         self._config = config if config is not None else load_config()
         # False opens a DB-only context (migrations, ledger work, DB-only CLI
@@ -68,6 +69,9 @@ class Context:
         # so a remote backend's availability cannot block them, and
         # ``encryption`` raises if anything reaches for it.
         self._start_encryption = start_encryption
+        # True for operator commands: the backend's check() must fail startup
+        # unless every key it serves is ready (see EncryptionBuildContext).
+        self._require_encryption_ready = require_encryption_ready
         self._surfaces = frozenset(self._config.apps) if surfaces is None else surfaces
         # Whether startup() merges the DB-backed provider configs into the
         # provider registry. Only processes that resolve providers (control,
@@ -441,6 +445,7 @@ class Context:
             self._config,
             surfaces=self._surfaces,
             report_access_denied=self.report_access_denied,
+            require_ready=self._require_encryption_ready,
         )
         try:
             await service.check()

@@ -59,6 +59,10 @@ class EncryptionBuildContext:
             operation. Synchronous and cheap: ``Context`` deduplicates and turns
             the first of each kind per window into a ``requires_action`` event.
             Never pass it key material.
+        require_ready: True for operator commands (``keys``): ``check()`` must
+            raise unless every key the backend serves passed its health check,
+            so a command stops before it scans. Serving processes leave it False
+            and may start with an unavailable key (they answer 503 for it).
     """
 
     config: EncryptionConfig
@@ -66,6 +70,7 @@ class EncryptionBuildContext:
     surfaces: frozenset[str]
     build_local: BuildLocalEncryptionService
     report_access_denied: Callable[[EncryptionAccessDeniedError], None] = lambda exc: None
+    require_ready: bool = False
 
 
 EncryptionBackendBuilder = Callable[[EncryptionBuildContext], Awaitable[EncryptionService]]
@@ -175,6 +180,7 @@ async def build_encryption_service(
     *,
     surfaces: frozenset[str],
     report_access_denied: Callable[[EncryptionAccessDeniedError], None] | None = None,
+    require_ready: bool = False,
 ) -> EncryptionService:
     """Build the backend ``credentials.encryption.backend`` names.
 
@@ -209,6 +215,7 @@ async def build_encryption_service(
             app_config=app_config,
             surfaces=surfaces,
             build_local=build_local,
+            require_ready=require_ready,
             **({"report_access_denied": report_access_denied} if report_access_denied else {}),
         )
     )
