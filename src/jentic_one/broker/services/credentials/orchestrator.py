@@ -248,7 +248,11 @@ class CredentialService:
                 raise self._encryption_unavailable(resolved, api, exc) from None
             except EncryptionAccessDeniedError as exc:
                 # The backend refused the key: only an operator can restore
-                # access. Name the backend, never key material.
+                # access. Name the backend, never key material. This records the
+                # failure against the credential but is not an inbox item: one
+                # denied grant fails every request that needs it, and the
+                # backend reports it once per window as encryption.access_denied
+                # (Context.report_access_denied), which is.
                 await self._emit_credential_failure(
                     type=EventType.CREDENTIAL_UNDECRYPTABLE,
                     summary=(
@@ -258,7 +262,7 @@ class CredentialService:
                     ),
                     identity=identity,
                     credential_owner=resolved.created_by,
-                    requires_action=True,
+                    requires_action=False,
                     data={
                         "credential_id": resolved.credential_id,
                         "api_vendor": api.vendor,

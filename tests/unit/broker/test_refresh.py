@@ -1366,7 +1366,9 @@ async def test_encryption_access_denied_maps_to_prompt_human_503(
     assert err.directive is not None
     assert err.directive.strategy == "prompt_human"
     assert len(emitted) == 1
-    assert emitted[0]["requires_action"] is True
+    # A record against the credential, not an inbox item: the deduplicated
+    # encryption.access_denied event is the operator's signal.
+    assert emitted[0]["requires_action"] is False
     assert emitted[0]["data"]["backend"] == "fake"
     assert "k1" not in str(emitted[0])
     assert "old-access" not in err.detail

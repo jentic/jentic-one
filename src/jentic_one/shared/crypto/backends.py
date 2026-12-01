@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 
 from jentic_one.shared.config import ConfigError, EncryptionConfig
 from jentic_one.shared.crypto.encryption import LOCAL_BACKEND, LocalEncryptionService
+from jentic_one.shared.crypto.errors import EncryptionAccessDeniedError
 from jentic_one.shared.crypto.service import EncryptionService
 
 if TYPE_CHECKING:
@@ -53,12 +54,18 @@ class EncryptionBuildContext:
         surfaces: The surfaces this process serves (for example ``{"broker"}``).
         build_local: Builds a local keyset service over ``config.entries``, with an
             optional write-key override, for reading values written by ``local``.
+        report_access_denied: Call with every :class:`EncryptionAccessDeniedError`
+            the backend raises, filled with its key label, purpose and
+            operation. Synchronous and cheap: ``Context`` deduplicates and turns
+            the first of each kind per window into a ``requires_action`` event.
+            Never pass it key material.
     """
 
     config: EncryptionConfig
     app_config: AppConfig
     surfaces: frozenset[str]
     build_local: BuildLocalEncryptionService
+    report_access_denied: Callable[[EncryptionAccessDeniedError], None] = lambda exc: None
 
 
 EncryptionBackendBuilder = Callable[[EncryptionBuildContext], Awaitable[EncryptionService]]
@@ -164,7 +171,10 @@ def build_local_encryption_service(
 
 
 async def build_encryption_service(
-    app_config: AppConfig, *, surfaces: frozenset[str]
+    app_config: AppConfig,
+    *,
+    surfaces: frozenset[str],
+    report_access_denied: Callable[[EncryptionAccessDeniedError], None] | None = None,
 ) -> EncryptionService:
     """Build the backend ``credentials.encryption.backend`` names.
 
@@ -195,7 +205,11 @@ async def build_encryption_service(
 
     service = await builder(
         EncryptionBuildContext(
-            config=cfg, app_config=app_config, surfaces=surfaces, build_local=build_local
+            config=cfg,
+            app_config=app_config,
+            surfaces=surfaces,
+            build_local=build_local,
+            **({"report_access_denied": report_access_denied} if report_access_denied else {}),
         )
     )
     if not isinstance(service, EncryptionService):

@@ -33,6 +33,7 @@ from pydantic import SecretStr
 from jentic_one.shared.config import EncryptionConfig, EncryptionKey
 from jentic_one.shared.crypto import (
     DecryptionError,
+    EncryptionAccessDeniedError,
     EncryptionBuildContext,
     EncryptionContext,
     EncryptionScope,
@@ -346,10 +347,12 @@ class FakeEncryptionBackend:
         behaviour: FakeBackendBehaviour | None = None,
         *,
         name: str = FAKE_BACKEND,
+        report_access_denied: Callable[[EncryptionAccessDeniedError], None] | None = None,
     ) -> None:
         self._inner = inner
         self.behaviour = behaviour or FakeBackendBehaviour()
         self._name = name
+        self._report_access_denied = report_access_denied
         self.closed = False
 
     async def _before(self, op: str) -> None:
@@ -364,7 +367,11 @@ class FakeEncryptionBackend:
             if remaining <= 0:
                 return
             self.behaviour.fail_times = remaining - 1
-        raise factory()
+        exc = factory()
+        if isinstance(exc, EncryptionAccessDeniedError) and self._report_access_denied:
+            # As a real backend must: every denial goes to the context's reporter.
+            self._report_access_denied(exc)
+        raise exc
 
     @property
     def backend(self) -> str:
@@ -433,7 +440,9 @@ def register_fake_encryption_backend(
     shared = behaviour or FakeBackendBehaviour()
 
     async def build(ctx: EncryptionBuildContext) -> EncryptionService:
-        backend = FakeEncryptionBackend(ctx.build_local(), shared, name=name)
+        backend = FakeEncryptionBackend(
+            ctx.build_local(), shared, name=name, report_access_denied=ctx.report_access_denied
+        )
         built.append(backend)
         return backend
 

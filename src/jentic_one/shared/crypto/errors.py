@@ -63,6 +63,30 @@ class EncryptionUnavailableError(EncryptionBackendError):
 
 
 class EncryptionAccessDeniedError(EncryptionBackendError):
-    """The backend refused the operation; an operator must restore access."""
+    """The backend refused the operation; an operator must restore access.
+
+    Attributes:
+        purpose: The :class:`~jentic_one.shared.crypto.service.Purpose` value
+            the operation was for, when known.
+        operation: ``encrypt``, ``decrypt`` or ``prepare``, when known.
+
+    With ``backend`` and ``key_id`` (the key label) these say which grant is
+    missing, so an operator can act on one log line or event. None of them
+    is secret; opaque owner ids may accompany them, ciphertext and key
+    material never do.
+    """
 
     code = "encryption_access_denied"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        backend: str,
+        key_id: str | None = None,
+        purpose: str | None = None,
+        operation: str | None = None,
+    ) -> None:
+        super().__init__(message, backend=backend, key_id=key_id)
+        self.purpose = purpose
+        self.operation = operation

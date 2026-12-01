@@ -17,7 +17,11 @@ from jentic_one.shared.crypto import (
     check_backend_config_sections,
     provider_config_secret_context,
 )
+from jentic_one.shared.crypto.denials import AccessDenial, AccessDeniedReporter
+from jentic_one.shared.crypto.errors import EncryptionAccessDeniedError
 from jentic_one.shared.db import DatabaseSession
+from jentic_one.shared.events import emit_event
+from jentic_one.shared.models.events import EventSeverity, EventType
 from jentic_one.shared.provider_config_store import load_provider_configs
 from jentic_one.shared.release_check import ReleaseChecker
 from jentic_one.shared.state import SharedStateBackend, build_state_backend
@@ -94,6 +98,12 @@ class Context:
         # sweeps) spawned against this Context so shutdown cancels and drains them
         # before disposing database engines.
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        # One requires_action event per kind of encryption access denial per
+        # window, not one per denied request (see report_access_denied).
+        self._access_denials = AccessDeniedReporter(
+            self._raise_access_denied_event,
+            surface=",".join(sorted(self._surfaces)) or "unknown",
+        )
 
     def _is_allowed(self, name: str) -> bool:
         return self._allowed_dbs is None or name in self._allowed_dbs
@@ -427,7 +437,11 @@ class Context:
             if cfg.entries:
                 _ = self.encryption
             return
-        service = await build_encryption_service(self._config, surfaces=self._surfaces)
+        service = await build_encryption_service(
+            self._config,
+            surfaces=self._surfaces,
+            report_access_denied=self.report_access_denied,
+        )
         try:
             await service.check()
         except BaseException:
@@ -440,6 +454,43 @@ class Context:
         service, self._encryption = self._encryption, None
         if service is not None:
             await _aclose_quietly(service, backend=self._config.credentials.encryption.backend)
+
+    def report_access_denied(self, exc: EncryptionAccessDeniedError) -> None:
+        """Surface an encryption access denial to operators, once per kind per window.
+
+        Backends call this (through ``EncryptionBuildContext``) with every denial.
+        The first of each ``(backend, key label, purpose, surface, operation)``
+        in a window becomes a ``requires_action`` ``encryption.access_denied``
+        event, owned by no user, so it reaches org admins; repeats are dropped.
+        Never blocks: the event is written by a background task, and a process
+        without the admin database writes none.
+        """
+        self._access_denials(exc)
+
+    def _raise_access_denied_event(self, denial: AccessDenial) -> None:
+        if not self._is_allowed("admin"):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - backends run on the event loop
+            return
+        self.register_background_task(loop.create_task(self._emit_access_denied(denial)))
+
+    async def _emit_access_denied(self, denial: AccessDenial) -> None:
+        try:
+            async with self.admin_db.transaction() as session:
+                await emit_event(
+                    session,
+                    type=EventType.ENCRYPTION_ACCESS_DENIED,
+                    severity=EventSeverity.ERROR,
+                    summary=denial.summary(),
+                    created_by=None,
+                    requires_action=True,
+                    data=denial.as_data(),
+                )
+        except Exception:
+            # Best effort: the denied request already failed with its own 503.
+            logger.warning("encryption_access_denied_event_failed", **denial.as_data())
 
     def register_background_task(self, task: asyncio.Task[Any]) -> None:
         """Track a detached background task so shutdown drains it before closing DBs."""
