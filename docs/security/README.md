@@ -146,7 +146,7 @@ warrants:
 9. **Rotate the encryption keyset** on a schedule (the keyset supports multiple
    versioned entries with an `active_id`; rotation is **additive** — add a new
    entry, flip `active_id`, then move stored data over with
-   `jentic_one rotate-encryption-keys`, per the
+   `jentic_one keys rotate` and confirm with `keys verify-retired`, per the
    [key-rotation contract](../operations/upgrades.md#what-an-upgrade-never-does)).
 
 ### Choosing an encryption backend
@@ -168,8 +168,9 @@ A transient outage returns `503 encryption_unavailable`. For
 `503 encryption_access_denied`, an operator must restore key access. A
 `424 credential_undecryptable` means the stored value could not be decrypted
 with the configured keys. Keep the local key entries needed for existing
-values and retained backups. `jentic_one rotate-encryption-keys` re-encrypts
-stored values with the active key and verifies when an old key can be removed.
+values and retained backups. `jentic_one keys rotate` re-encrypts stored
+values with the active key, and `keys verify-retired` certifies when an old key
+can be removed.
 
 ### Feeding the encryption key with `material_file` — two worked patterns
 

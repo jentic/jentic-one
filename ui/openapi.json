@@ -4035,7 +4035,8 @@
           "oauth_client",
           "oauth_grant",
           "held_execution",
-          "oauth_app_registration"
+          "oauth_app_registration",
+          "encryption_key"
         ],
         "type": "string"
       },
