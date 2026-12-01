@@ -13606,7 +13606,7 @@ type ClientInterface interface {
 	// `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
 	// With `purge=true` the binding and its inline permission rules are deleted
 	// outright, so a later re-bind starts from deny-all. An agent may suspend
-	// its own binding but not purge it. Both modes are audited. Returns 204; a
+	// its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
 	// missing binding returns 404.
 	//
 	// Corresponds with DELETE /agents/{agent_id}/credentials/{credential_id} (the `UnbindAgentCredential` operationId).
@@ -17154,7 +17154,7 @@ func (c *Client) BindAgentCredential(ctx context.Context, agentId string, body B
 // `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
 // With `purge=true` the binding and its inline permission rules are deleted
 // outright, so a later re-bind starts from deny-all. An agent may suspend
-// its own binding but not purge it. Both modes are audited. Returns 204; a
+// its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
 // missing binding returns 404.
 //
 // Corresponds with DELETE /agents/{agent_id}/credentials/{credential_id} (the `UnbindAgentCredential` operationId).
@@ -31486,7 +31486,7 @@ type ClientWithResponsesInterface interface {
 	// `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
 	// With `purge=true` the binding and its inline permission rules are deleted
 	// outright, so a later re-bind starts from deny-all. An agent may suspend
-	// its own binding but not purge it. Both modes are audited. Returns 204; a
+	// its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
 	// missing binding returns 404.
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -51379,7 +51379,7 @@ func (c *ClientWithResponses) BindAgentCredentialWithResponse(ctx context.Contex
 // `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
 // With `purge=true` the binding and its inline permission rules are deleted
 // outright, so a later re-bind starts from deny-all. An agent may suspend
-// its own binding but not purge it. Both modes are audited. Returns 204; a
+// its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
 // missing binding returns 404.
 //
 // Returns a wrapper object for the known response body format(s).

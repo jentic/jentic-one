@@ -675,7 +675,8 @@ async def renew_credential_binding(
         not_found(
             "The agent is not visible to the caller (`actor_not_found`), or a "
             "missing binding (`credential_binding_not_found`) — also returned when "
-            "an agent tries to purge its own binding, which it may only suspend"
+            "an agent tries to purge its own binding, which it may only suspend "
+            "(even with `org:admin`)"
         )
     ),
 )
@@ -701,7 +702,7 @@ async def unbind_credential(
     `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
     With `purge=true` the binding and its inline permission rules are deleted
     outright, so a later re-bind starts from deny-all. An agent may suspend
-    its own binding but not purge it. Both modes are audited. Returns 204; a
+    its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
     missing binding returns 404.
     """
     await agent_svc.unbind_credential(
@@ -719,8 +720,8 @@ async def unbind_credential(
         not_found(
             "No binding exists (`credential_binding_not_found`), the agent is not "
             "visible to the caller (`actor_not_found`), or the credential is not "
-            "owned by the caller — including an agent resuming its own binding "
-            "(`credential_not_found`)"
+            "owned by the caller — including an agent resuming its own binding, "
+            "even one holding `org:admin` (`credential_not_found`)"
         )
     ),
 )

@@ -1273,6 +1273,85 @@ def test_agent_cannot_purge_its_own_binding(
     assert resp.status_code == 204
 
 
+@pytest.fixture
+def admin_agent_client(
+    web_context: Context, binding_agent_id: str, owner_user_id: str
+) -> Iterator[TestClient]:
+    """The binding agent calling as itself, holding ``org:admin``."""
+    config = web_context.config.admin.auth
+    claims = {
+        "sub": binding_agent_id,
+        "email": "",
+        "actor_type": "agent",
+        "parent_actor_id": owner_user_id,
+        "permissions": ["org:admin", "agents:read", "agents:write"],
+        "must_change_password": False,
+    }
+    token = issue_jwt(claims, config.jwt_secret.get_secret_value(), config.jwt_ttl_seconds)
+    app = _build_app(web_context)
+    with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as tc:
+        yield tc
+
+
+def test_an_org_admin_agent_cannot_lift_a_suspension_on_its_own_binding(
+    owner_client: TestClient,
+    admin_agent_client: TestClient,
+    admin_client: TestClient,
+    binding_agent_id: str,
+    control_credential_id: str,
+) -> None:
+    """``org:admin`` doesn't let an agent resume, or purge and re-bind, its own binding."""
+    url = f"/agents/{binding_agent_id}/credentials"
+    assert owner_client.post(url, json={"credential_id": control_credential_id}).status_code == 201
+    assert owner_client.delete(f"{url}/{control_credential_id}").status_code == 204
+
+    resp = admin_agent_client.post(f"{url}/{control_credential_id}:resume")
+    assert resp.status_code == 404, resp.text
+    resp = admin_agent_client.delete(f"{url}/{control_credential_id}", params={"purge": "true"})
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["type"] == "credential_binding_not_found"
+    assert _suspended_rows(owner_client, binding_agent_id)[control_credential_id] is True
+
+    # A human org:admin still can.
+    resp = admin_client.post(f"{url}/{control_credential_id}:resume")
+    assert resp.status_code == 200, resp.text
+
+
+async def test_an_org_admin_agent_cannot_renew_its_own_ended_binding_by_purging_it(
+    owner_client: TestClient,
+    admin_agent_client: TestClient,
+    admin_client: TestClient,
+    web_context: Context,
+    binding_agent_id: str,
+    control_credential_id: str,
+) -> None:
+    """Purging its ended binding and binding again would be renewing itself (D6, D14)."""
+    url = f"/agents/{binding_agent_id}/credentials"
+    end = datetime.now(UTC) + timedelta(days=1)
+    resp = owner_client.post(
+        url, json={"credential_id": control_credential_id, "expires_at": end.isoformat()}
+    )
+    assert resp.status_code == 201
+    async with web_context.admin_db.transaction() as session:
+        await session.execute(
+            update(AgentCredentialBinding)
+            .where(AgentCredentialBinding.agent_id == binding_agent_id)
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+
+    renew = admin_agent_client.patch(f"{url}/{control_credential_id}", json={})
+    assert renew.status_code == 404, renew.text
+    purge = admin_agent_client.delete(f"{url}/{control_credential_id}", params={"purge": "true"})
+    assert purge.status_code == 404, purge.text
+    # The ended binding is still there, so binding again over it is refused too.
+    rebind = admin_agent_client.post(url, json={"credential_id": control_credential_id})
+    assert rebind.status_code == 409, rebind.text
+
+    # A human org:admin may purge it.
+    resp = admin_client.delete(f"{url}/{control_credential_id}", params={"purge": "true"})
+    assert resp.status_code == 204, resp.text
+
+
 def test_agent_cannot_change_a_sibling_agents_bindings(
     owner_client: TestClient,
     self_agent_client: TestClient,

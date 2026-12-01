@@ -477,7 +477,7 @@ export class AgentsService {
      * `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
      * With `purge=true` the binding and its inline permission rules are deleted
      * outright, so a later re-bind starts from deny-all. An agent may suspend
-     * its own binding but not purge it. Both modes are audited. Returns 204; a
+     * its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
      * missing binding returns 404.
      * @returns void
      * @throws ApiError
@@ -514,7 +514,7 @@ export class AgentsService {
                 400: `Bad Request`,
                 401: `Unauthorized`,
                 403: `Forbidden`,
-                404: `The agent is not visible to the caller (\`actor_not_found\`), or a missing binding (\`credential_binding_not_found\`) — also returned when an agent tries to purge its own binding, which it may only suspend`,
+                404: `The agent is not visible to the caller (\`actor_not_found\`), or a missing binding (\`credential_binding_not_found\`) — also returned when an agent tries to purge its own binding, which it may only suspend (even with \`org:admin\`)`,
                 422: `Unprocessable Entity`,
                 500: `Internal Server Error`,
                 503: `Service Unavailable`,
@@ -626,7 +626,7 @@ export class AgentsService {
                 400: `Bad Request`,
                 401: `Unauthorized`,
                 403: `Forbidden`,
-                404: `No binding exists (\`credential_binding_not_found\`), the agent is not visible to the caller (\`actor_not_found\`), or the credential is not owned by the caller — including an agent resuming its own binding (\`credential_not_found\`)`,
+                404: `No binding exists (\`credential_binding_not_found\`), the agent is not visible to the caller (\`actor_not_found\`), or the credential is not owned by the caller — including an agent resuming its own binding, even one holding \`org:admin\` (\`credential_not_found\`)`,
                 422: `Unprocessable Entity`,
                 500: `Internal Server Error`,
                 503: `Service Unavailable`,

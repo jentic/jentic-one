@@ -859,12 +859,15 @@ class AgentService:
 
     @staticmethod
     def _is_own_binding(agent_id: str, identity: Identity) -> bool:
-        """True when a non-admin caller is the bound agent itself.
+        """True when the caller is the bound agent itself, whatever it holds.
 
-        Suspension is the owner's cut-off, so the agent may not undo it on its
-        own binding — neither by resuming nor by purging and re-binding.
+        Suspension and expiry are the owner's cut-offs, so the agent may not
+        undo either on its own binding: neither by resuming nor by purging and
+        binding again with a fresh policy. That holds for an agent with
+        ``org:admin`` too, as renewing does (:meth:`_require_renewable`); it
+        may still change other agents' bindings.
         """
-        return ORG_ADMIN not in identity.permissions and agent_id == identity.sub
+        return agent_id == identity.sub
 
     async def list_credentials(
         self, agent_id: str, *, identity: Identity
@@ -1110,7 +1113,8 @@ class AgentService:
         agent = await self._load_binding_agent(agent_id, identity=identity)
         if purge and self._is_own_binding(agent_id, identity):
             # A purge followed by a re-bind would drop a suspension the owner
-            # set, so an agent may suspend its own binding but not purge it.
+            # set, or renew an ended binding with a policy the agent chose, so
+            # an agent may suspend its own binding but never purge it.
             raise CredentialBindingNotFoundError(agent_id, credential_id)
         try:
             if purge and self._ctx.is_db_allowed("control"):
@@ -1196,7 +1200,7 @@ class AgentService:
         (:meth:`_load_binding_agent`): a suspension set
         by the credential's owner cannot be lifted by an agent owner who
         could not bind that credential themselves. The agent itself never
-        lifts a suspension on its own binding (``org:admin`` aside).
+        lifts a suspension on its own binding, even with ``org:admin``.
         """
         agent = await self._load_binding_agent(agent_id, identity=identity)
         if self._is_own_binding(agent_id, identity):
