@@ -233,6 +233,27 @@ async def test_builder_receives_surfaces_and_local_factory(
     assert isinstance(service, LocalEncryptionService)
 
 
+async def test_operator_contexts_ask_the_backend_to_be_ready(
+    tmp_path: Path, sample_config_dict: dict[str, Any]
+) -> None:
+    seen: list[bool] = []
+
+    async def capture(ctx: EncryptionBuildContext) -> EncryptionService:
+        seen.append(ctx.require_ready)
+        return ctx.build_local()
+
+    register_encryption_backend("test-ready", capture)
+    try:
+        config = _config(tmp_path, sample_config_dict, backend="test-ready")
+        async with Context(config, allowed_dbs=set()):
+            pass
+        async with Context(config, allowed_dbs=set(), require_encryption_ready=True):
+            pass
+    finally:
+        unregister_encryption_backend("test-ready")
+    assert seen == [False, True]
+
+
 # --- Context lifecycle ---
 
 

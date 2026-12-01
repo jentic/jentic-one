@@ -125,13 +125,22 @@ async def test_a_failure_under_a_batch_cap_is_reported_not_called_partial(
         await admin_db.close()
 
 
-async def test_a_backend_error_on_one_value_is_a_failure_not_a_crash(tmp_path: Path) -> None:
-    """A denied or throttled read fails that row only; the rest of the run carries on."""
+async def test_a_backend_error_stops_the_run_and_a_rerun_resumes(tmp_path: Path) -> None:
+    """A denied or throttled backend stops the run instead of failing every value.
+
+    The outcome names the backend and key, writes nothing more, and a re-run once
+    the backend is back finishes the job.
+    """
     old_key, new_key = _make_key("v1"), _make_key("v2")
     v1 = LocalEncryptionService(EncryptionConfig(active_id="v1", entries=[old_key]))
     behaviour = FakeBackendBehaviour(
-        fail_with=lambda: EncryptionAccessDeniedError("denied", backend="test-fake"),
-        fail_times=1,
+        fail_with=lambda: EncryptionAccessDeniedError(
+            "denied",
+            backend="test-fake",
+            key_id="kms-1",
+            purpose="credential.secret",
+            operation="decrypt",
+        ),
     )
     backend = FakeEncryptionBackend(
         LocalEncryptionService(EncryptionConfig(active_id="v2", entries=[old_key, new_key])),
@@ -143,10 +152,23 @@ async def test_a_backend_error_on_one_value_is_a_failure_not_a_crash(tmp_path: P
 
         outcome = await run_key_rotation(backend, control_db=control_db, admin_db=admin_db)
 
-        assert outcome.rotation is not None
-        assert [f.error for f in outcome.rotation.failures] == ["denied"]
-        assert outcome.rotation.rotated_values == _SEEDED_VALUES - 1
-        assert not outcome.verified  # the denied value is still on v1
+        assert outcome.aborted and not outcome.verified and not outcome.partial
+        assert outcome.abort_cause == {
+            "backend": "test-fake",
+            "code": "encryption_access_denied",
+            "key_label": "kms-1",
+            "purpose": "credential.secret",
+            "operation": "decrypt",
+            "message": "denied",
+        }
+        assert behaviour.calls == ["decrypt"]  # stopped at the first backend error
+        assert outcome.rotation is not None and outcome.rotation.rotated_values == 0
+
+        behaviour.fail_with = None
+        rerun = await run_key_rotation(backend, control_db=control_db, admin_db=admin_db)
+        assert rerun.verified and not rerun.aborted
+        assert rerun.rotation is not None
+        assert rerun.rotation.rotated_values == _SEEDED_VALUES
     finally:
         await control_db.close()
         await admin_db.close()
@@ -210,6 +232,26 @@ async def test_a_cap_that_exactly_fits_the_work_is_not_partial(tmp_path: Path) -
         finally:
             await control_db2.close()
             await admin_db2.close()
+    finally:
+        await control_db.close()
+        await admin_db.close()
+
+
+async def test_an_unreadable_value_is_a_classified_failure_and_the_run_goes_on(
+    tmp_path: Path,
+) -> None:
+    """A corrupt ciphertext is a data problem, not an outage: counted, not a stop."""
+    old_key, new_key = _make_key("v1"), _make_key("v2")
+    control_db, admin_db = await _seed_with_a_corrupt_row(tmp_path / "kinds", old_key)
+    try:
+        v2 = LocalEncryptionService(EncryptionConfig(active_id="v2", entries=[old_key, new_key]))
+        outcome = await run_key_rotation(v2, control_db=control_db, admin_db=admin_db)
+        assert not outcome.aborted and not outcome.verified
+        assert outcome.rotation is not None
+        assert outcome.rotation.rotated_values == _SEEDED_VALUES
+        document = outcome_as_dict(outcome)
+        assert document["rotation"]["failures_by_kind"] == {"undecryptable": 1}
+        assert document["rotation"]["failures"][0]["kind"] == "undecryptable"
     finally:
         await control_db.close()
         await admin_db.close()
