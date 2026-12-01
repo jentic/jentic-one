@@ -14,6 +14,7 @@ from jentic_one.shared.crypto import (
     EncryptionService,
     build_encryption_service,
     build_local_encryption_service,
+    check_backend_config_sections,
     provider_config_secret_context,
 )
 from jentic_one.shared.db import DatabaseSession
@@ -421,6 +422,7 @@ class Context:
         if not self._start_encryption or self._encryption is not None:
             return
         cfg = self._config.credentials.encryption
+        check_backend_config_sections(self._config)
         if cfg.backend == LOCAL_BACKEND:
             if cfg.entries:
                 _ = self.encryption

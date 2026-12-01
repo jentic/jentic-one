@@ -10,11 +10,13 @@ packages register other backends at import time::
         settings = ctx.app_config.extension("my_backend")  # the backend's own section
         return MyBackend(settings, legacy=ctx.build_local())
 
-    register_encryption_backend("my-backend", build)
+    register_encryption_backend("my-backend", build, config_section="my_backend")
 
 OSS config carries nothing backend-specific: a backend keeps its settings in
 its own top-level config section (registered with ``register_config``) and
-reads it from :attr:`EncryptionBuildContext.app_config`.
+reads it from :attr:`EncryptionBuildContext.app_config`. Naming that section
+as ``config_section`` makes startup refuse it while another backend is
+selected, so a half-configured rollout cannot quietly keep using ``local``.
 """
 
 from __future__ import annotations
@@ -62,10 +64,13 @@ class EncryptionBuildContext:
 EncryptionBackendBuilder = Callable[[EncryptionBuildContext], Awaitable[EncryptionService]]
 
 _REGISTRY: dict[str, EncryptionBackendBuilder] = {}
+_SECTIONS: dict[str, str] = {}
 _REGISTRY_LOCK = threading.Lock()
 
 
-def register_encryption_backend(name: str, builder: EncryptionBackendBuilder) -> None:
+def register_encryption_backend(
+    name: str, builder: EncryptionBackendBuilder, *, config_section: str | None = None
+) -> None:
     """Register an encryption backend selectable as ``credentials.encryption.backend: <name>``.
 
     Call at import time (for example in an extension package's ``__init__``),
@@ -75,10 +80,17 @@ def register_encryption_backend(name: str, builder: EncryptionBackendBuilder) ->
     configuration and constructs the backend; ``Context`` then awaits the
     backend's :meth:`~EncryptionService.check`.
 
+    Args:
+        name: The value ``credentials.encryption.backend`` selects it with.
+        builder: Builds the backend.
+        config_section: The backend's own top-level config section, if any.
+            Startup fails when the section is present but a backend that does
+            not claim it is selected (see :func:`check_backend_config_sections`).
+
     Raises:
         ValueError: *name* is not lowercase letters, digits, ``-`` and ``_``
             (starting with a letter or digit), is ``local``, or is already
-            registered to a different builder.
+            registered to a different builder or config section.
     """
     if not _BACKEND_NAME_RE.fullmatch(name):
         raise ValueError(
@@ -91,7 +103,14 @@ def register_encryption_backend(name: str, builder: EncryptionBackendBuilder) ->
         existing = _REGISTRY.get(name)
         if existing is not None and existing is not builder:
             raise ValueError(f"encryption backend {name!r} is already registered to {existing!r}")
+        if existing is not None and _SECTIONS.get(name) != config_section:
+            raise ValueError(
+                f"encryption backend {name!r} is already registered with config section "
+                f"{_SECTIONS.get(name)!r}"
+            )
         _REGISTRY[name] = builder
+        if config_section is not None:
+            _SECTIONS[name] = config_section
 
 
 def registered_encryption_backends() -> tuple[str, ...]:
@@ -106,6 +125,35 @@ def unregister_encryption_backend(name: str) -> None:
         raise ValueError(f"encryption backend {name!r} is built in and cannot be unregistered")
     with _REGISTRY_LOCK:
         _REGISTRY.pop(name, None)
+        _SECTIONS.pop(name, None)
+
+
+def check_backend_config_sections(app_config: AppConfig) -> None:
+    """Refuse a backend's config section while a backend that does not claim it is selected.
+
+    A section left in place with ``backend: local`` (or another backend) would
+    otherwise be ignored silently, so a half-configured rollout keeps writing
+    with the wrong backend.
+
+    Raises:
+        ConfigError: A section registered as some backend's ``config_section``
+            is present, and the selected backend does not claim it.
+    """
+    selected = app_config.credentials.encryption.backend
+    with _REGISTRY_LOCK:
+        sections = dict(_SECTIONS)
+    owners: dict[str, list[str]] = {}
+    for name, section in sections.items():
+        owners.setdefault(section, []).append(name)
+    for section, names in sorted(owners.items()):
+        if selected in names or app_config.extension(section) is None:
+            continue
+        raise ConfigError(
+            f"config section {section!r} configures encryption backend "
+            f"{' or '.join(repr(n) for n in sorted(names))}, but "
+            f"credentials.encryption.backend is {selected!r}: select that backend or "
+            f"remove the {section!r} section"
+        )
 
 
 def build_local_encryption_service(
@@ -121,10 +169,12 @@ async def build_encryption_service(
     """Build the backend ``credentials.encryption.backend`` names.
 
     Raises:
-        ConfigError: The backend is not registered, or the keyset is invalid.
+        ConfigError: The backend is not registered, the keyset is invalid, or
+            another backend's config section is present.
         TypeError: The builder returned an object that is not an EncryptionService.
     """
     cfg = app_config.credentials.encryption
+    check_backend_config_sections(app_config)
     if cfg.backend == LOCAL_BACKEND:
         return build_local_encryption_service(cfg)
     with _REGISTRY_LOCK:

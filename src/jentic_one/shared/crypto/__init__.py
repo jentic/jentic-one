@@ -6,6 +6,7 @@ from jentic_one.shared.crypto.backends import (
     EncryptionBuildContext,
     build_encryption_service,
     build_local_encryption_service,
+    check_backend_config_sections,
     register_encryption_backend,
     registered_encryption_backends,
 )
@@ -79,6 +80,7 @@ __all__ = [
     "assert_only_active_key",
     "build_encryption_service",
     "build_local_encryption_service",
+    "check_backend_config_sections",
     "cookie_context",
     "credential_client_secret_context",
     "credential_secret_context",

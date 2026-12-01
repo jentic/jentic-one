@@ -10,8 +10,10 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import BaseModel, ConfigDict
 
 from jentic_one.shared.config import AppConfig, ConfigError, load_config
+from jentic_one.shared.config.loader import _CONFIG_EXTENSIONS
 from jentic_one.shared.context import Context
 from jentic_one.shared.crypto import (
     EncryptionAccessDeniedError,
@@ -119,6 +121,72 @@ def test_register_rules() -> None:
     finally:
         unregister_encryption_backend("test-noop")
     assert "test-noop" not in registered_encryption_backends()
+
+
+class _SectionConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    setting: str = "x"
+
+
+_SECTION = "test_backend_section"
+
+
+@pytest.fixture
+def sectioned_backend(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """A backend that claims its own config section, as an extension package would."""
+    monkeypatch.setitem(_CONFIG_EXTENSIONS, _SECTION, _SectionConfig)
+    register_encryption_backend("test-sectioned", _noop_builder, config_section=_SECTION)
+    try:
+        yield "test-sectioned"
+    finally:
+        unregister_encryption_backend("test-sectioned")
+
+
+def test_a_config_section_is_part_of_the_registration() -> None:
+    register_encryption_backend("test-noop", _noop_builder, config_section="one")
+    try:
+        register_encryption_backend("test-noop", _noop_builder, config_section="one")
+        with pytest.raises(ValueError, match="config section"):
+            register_encryption_backend("test-noop", _noop_builder, config_section="two")
+    finally:
+        unregister_encryption_backend("test-noop")
+
+
+async def test_a_backend_section_with_another_backend_selected_fails_startup(
+    tmp_path: Path, sample_config_dict: dict[str, Any], sectioned_backend: str
+) -> None:
+    config = _config(tmp_path, {**sample_config_dict, _SECTION: {"setting": "y"}})
+    with pytest.raises(ConfigError, match=f"{_SECTION}.*{sectioned_backend}.*'local'"):
+        await build_encryption_service(config, surfaces=frozenset())
+    with pytest.raises(ConfigError, match=_SECTION):
+        async with Context(config, allowed_dbs=set()):
+            pass
+
+
+async def test_a_backend_section_without_a_keyset_still_fails_startup(
+    tmp_path: Path, sample_config_dict: dict[str, Any], sectioned_backend: str
+) -> None:
+    config = _config(tmp_path, {**sample_config_dict, _SECTION: {}}, keyset=False)
+    with pytest.raises(ConfigError, match=_SECTION):
+        async with Context(config, allowed_dbs=set()):
+            pass
+
+
+async def test_a_backend_section_is_accepted_when_its_backend_is_selected(
+    tmp_path: Path, sample_config_dict: dict[str, Any], sectioned_backend: str
+) -> None:
+    config = _config(tmp_path, {**sample_config_dict, _SECTION: {}}, backend=sectioned_backend)
+    async with Context(config, allowed_dbs=set()) as ctx:
+        assert isinstance(ctx.encryption, LocalEncryptionService)
+
+
+async def test_db_only_context_ignores_backend_sections(
+    tmp_path: Path, sample_config_dict: dict[str, Any], sectioned_backend: str
+) -> None:
+    config = _config(tmp_path, {**sample_config_dict, _SECTION: {}})
+    async with Context(config, allowed_dbs=set(), start_encryption=False):
+        pass
 
 
 async def test_unknown_backend_lists_registered_names(
