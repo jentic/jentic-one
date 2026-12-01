@@ -44,7 +44,9 @@ class Purpose(StrEnum):
     CREDENTIAL_SECRET = "credential.secret"  # pragma: allowlist secret
     """Static credential secrets: bearer tokens, API keys, Basic passwords, SigV4 keys."""
     OAUTH_TOKEN = "credential.oauth_token"
-    """OAuth access and refresh tokens."""
+    """OAuth access tokens."""
+    OAUTH_REFRESH_TOKEN = "credential.oauth_refresh_token"
+    """OAuth refresh tokens: their own data key, so reading an access token never opens one."""
     OAUTH_CLIENT_SECRET = "oauth.client_secret"  # pragma: allowlist secret
     """OAuth client secrets: client-credentials grants, app registrations, provider configs."""
     DEVICE_CODE = "connect.device_code"
