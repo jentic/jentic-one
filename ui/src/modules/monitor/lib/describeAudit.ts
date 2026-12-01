@@ -72,6 +72,7 @@ const NOUN: Record<string, string> = {
 	provider_config: 'a provider config',
 	oauth_client: 'an OAuth client',
 	oauth_grant: 'an OAuth grant',
+	encryption_key: 'an encryption key',
 };
 
 /** Plural nouns for actions over many targets ("Listed credentials"). */

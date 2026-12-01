@@ -289,32 +289,49 @@ job polling, revision inspection, and host-change promotion requirements.
      worker replica and allow any in-flight transient token or pending
      approval write window to drain so no process still encrypts with the old
      key.
-  3. Preview what remains on the old key. This writes nothing:
+  3. See what remains on the old key. This writes nothing:
 
      ```sh
-     jentic_one rotate-encryption-keys --dry-run
+     jentic_one keys status
      ```
 
      It inventories every encrypted value by key id and storage family across
      the control database (credential secrets, OAuth app registrations and
      tokens) and the admin database (provider configs, async job cookies and
      held-execution payloads).
-  4. Re-encrypt everything with the new key, then confirm the old key is no
-     longer referenced:
+  4. Re-encrypt everything with the new key:
 
      ```sh
-     jentic_one rotate-encryption-keys --retire <old-key-id> --report rotation.json
+     jentic_one keys rotate --report rotation.json
      ```
 
      The command rewrites values in batches (`--batch-size`, default 100),
      each committed separately, so it is safe to interrupt and re-run: values
      already on the new key are skipped. `--max-batches N` stops after N
-     batches for a throttled rollout. After rewriting, it scans storage again
-     and exits `0` only when no value references `<old-key-id>` and nothing
-     failed to decrypt. It exits `1` otherwise, with the reasons in the
-     report and on stderr. Without `--retire`, it checks that every value is
-     on its current write key.
-  5. Remove the old entry from `credentials.encryption.entries` only after
-     step 4 passes. Keep a copy of the old key for as long as any retained
+     batches (exit `4`), and `--max-rps N` holds encryption backend calls to N
+     per second. After rewriting it scans storage again and exits `0` only
+     when every value is on its current write key and nothing failed to
+     decrypt. Each run records one `rotate` audit row (target type
+     `encryption_key`); `--actor` (or `JENTIC_OPERATOR`) names who ran it.
+     `keys rotate --dry-run` gives the verdict without rewriting.
+  5. Confirm the old key is no longer referenced. This writes nothing:
+
+     ```sh
+     jentic_one keys verify-retired <old-key-id>
+     ```
+
+     It exits `0` only when no stored value references `<old-key-id>`, the
+     scan covered both databases and read every value, and the key is not a
+     current write key.
+  6. Remove the old entry from `credentials.encryption.entries` only after
+     step 5 passes. Keep a copy of the old key for as long as any retained
      database backup was taken before the rotation.
+  The `keys` commands exit `0` on success, `1` when the check fails (with
+  the reasons in the report and on stderr), `2` on a usage error, `3` when
+  the encryption backend is not ready or fails during the scan, and `4` when
+  `--max-batches` stopped a rotation early. They start encryption strictly:
+  a backend key that is not ready stops the command before it scans, and a
+  backend failure mid-scan stops the run; batches already written are kept.
+  `jentic_one rotate-encryption-keys` still works with its old flags but is
+  deprecated in favour of the `keys` commands.
 - It never migrates *down*. `--check` before, snapshot always.
