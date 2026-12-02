@@ -2391,6 +2391,7 @@ components:
       - oauth_grant
       - held_execution
       - oauth_app_registration
+      - encryption_key
       type: string
     AuthCodeConfirmSessionResponse:
       description: |-
