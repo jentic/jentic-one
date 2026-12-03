@@ -13,6 +13,13 @@ from tests.harness.federation import ISSUER, federation_config, p256_keypair
 #: A complete base config (no external services); env vars layer on top.
 _BASE_CONFIG = Path(__file__).resolve().parents[4] / "config" / "local-sqlite.yaml"
 
+#: Synthetic, unparseable key material for the refusal tests.
+_NOT_A_PEM = "not a pem"
+_BOGUS_PEM = (
+    "-----BEGIN PRIVATE KEY-----\n"  # pragma: allowlist secret
+    "c2VjcmV0LW1hdGVyaWFs\n-----END PRIVATE KEY-----\n"
+)
+
 
 def test_defaults_are_off_with_sts_audience() -> None:
     config = FederationConfig()
@@ -48,7 +55,7 @@ def test_issuer_accepts_https_with_or_without_path(issuer: str) -> None:
         ("https://id.example.com/", "slash"),
         ("https://id.example.com/x?y=1", "query"),
         ("https://id.example.com/x#frag", "fragment"),
-        ("https://user:pw@id.example.com/x", "userinfo"),
+        ("https://user:pw@id.example.com/x", "userinfo"),  # pragma: allowlist secret
     ],
 )
 def test_issuer_rejects_malformed(issuer: str, message: str) -> None:
@@ -104,11 +111,11 @@ def test_max_ttl_bounds(ttl: int) -> None:
 
 def test_signing_key_must_be_p256() -> None:
     with pytest.raises(ValidationError, match="private key"):
-        federation_config(signing=[{"kid": "k", "private_key_pem": "not a pem"}])
+        federation_config(signing=[{"kid": "k", "private_key_pem": _NOT_A_PEM}])
 
 
 def test_signing_key_error_does_not_echo_material() -> None:
-    bogus = "-----BEGIN PRIVATE KEY-----\nc2VjcmV0LW1hdGVyaWFs\n-----END PRIVATE KEY-----\n"
+    bogus = _BOGUS_PEM
     with pytest.raises(ValidationError) as exc_info:
         federation_config(signing=[{"kid": "k", "private_key_pem": bogus}])
     assert "c2VjcmV0LW1hdGVyaWFs" not in str(exc_info.value)

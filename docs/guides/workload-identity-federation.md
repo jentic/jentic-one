@@ -74,12 +74,9 @@ auth:
     issuer: https://id.example.com/federation/aws
     signing:
       - kid: fed-2026-01
-        # Better from a secret store, as the env var
-        # JENTIC__AUTH__FEDERATION__SIGNING__0__PRIVATE_KEY_PEM.
-        private_key_pem: |
-          -----BEGIN PRIVATE KEY-----
-          ...
-          -----END PRIVATE KEY-----
+        # The PKCS#8 PEM from federation-key.pem. Prefer a secret store, as
+        # the env var JENTIC__AUTH__FEDERATION__SIGNING__0__PRIVATE_KEY_PEM.
+        private_key_pem: "<contents of federation-key.pem>"
 ```
 
 The process that serves the documents publishes only the public key:
