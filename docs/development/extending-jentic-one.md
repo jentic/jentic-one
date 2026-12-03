@@ -525,10 +525,10 @@ from jentic_one.shared.auth.federation import (
 # Only after your own authorization decided the caller may act for user_id.
 token = await mint_federation_token(
     ctx,
-    subject=user_id,                 # an active, non-deleted usr_ id (re-checked every mint)
-    audience="sts.amazonaws.com",    # must be in auth.federation.allowed_audiences
-    ttl_seconds=300,                 # 60 <= ttl <= auth.federation.max_ttl_seconds
-    actor=agent_id,                  # optional: RFC 8693 "act": {"sub": agent_id}
+    subject=user_id,  # an active, non-deleted usr_ id (re-checked every mint)
+    audience="sts.amazonaws.com",  # must be in auth.federation.allowed_audiences
+    ttl_seconds=300,  # 60 <= ttl <= auth.federation.max_ttl_seconds
+    actor=agent_id,  # optional: RFC 8693 "act": {"sub": agent_id}
     extra_claims={
         AWS_TAGS_CLAIM: aws_session_tags_claim({"jentic_user_id": user_id}),
         AWS_SOURCE_IDENTITY_CLAIM: user_id,
@@ -536,13 +536,13 @@ token = await mint_federation_token(
 )
 
 credentials = await assume_role_with_web_identity(
-    http_client,                     # your pooled httpx.AsyncClient
+    http_client,  # your pooled httpx.AsyncClient
     region="eu-west-1",
     role_arn=role_arn,
     role_session_name=f"j-{user_id}",
     web_identity_token=token.token,
     duration_seconds=900,
-    endpoint_url=None,               # or an https:// STS VPC interface endpoint
+    endpoint_url=None,  # or an https:// STS VPC interface endpoint
 )
 ```
 
