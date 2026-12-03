@@ -7,11 +7,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
 
-import structlog
 from fastapi import Depends, Request
 from jentic.problem_details import Forbidden, Unauthorized
 
-from jentic_one.shared.audit import record_audit_best_effort
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import compute_effective
 from jentic_one.shared.context import Context
@@ -19,10 +17,7 @@ from jentic_one.shared.db.errors import DatabaseUnavailableError
 from jentic_one.shared.events.mcp_session import SESSION_ID_HEADER, schedule_mcp_session_emit
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.actors import Origin
-from jentic_one.shared.models.audit import AuditAction, AuditTargetType
 from jentic_one.shared.web.auth import extract_credential
-
-_logger = structlog.get_logger(__name__)
 
 
 def get_ctx(request: Request) -> Context:
@@ -198,52 +193,11 @@ def enforce_identity_requirements(
         # via an access token (expanded by PermissionService) would pass.
         caller_perms = compute_effective(set(identity.permissions))
         if "org:admin" not in caller_perms and not caller_perms.intersection(required_permissions):
-            # The problem response carries no actor; log who was refused what.
-            _logger.warning(
-                "permission_denied",
-                actor_id=identity.sub,
-                actor_type=identity.actor_type.value,
-                required=list(required_permissions),
-                path=instance,
-            )
             raise Forbidden(
                 detail=f"This action requires one of: {', '.join(required_permissions)}",
                 instance=instance,
                 type="forbidden",
             )
-
-
-async def _audit_access_denied(
-    request: Request,
-    identity: Identity,
-    exc: Forbidden,
-    required_permissions: Sequence[str] | None,
-) -> None:
-    """Record a refused permission check in the audit log, best-effort.
-
-    Only a missing permission (or wrong actor type) is a denial worth a row; a
-    pending password rotation is not. The write never changes the 403 the
-    caller gets: a failure, or a context with no admin database, is swallowed.
-    """
-    problem: dict[str, Any] = exc.detail if isinstance(exc.detail, dict) else {}
-    if problem.get("type") != "forbidden":
-        return
-    ctx = getattr(request.app.state, "ctx", None)
-    if ctx is None:
-        return
-    await record_audit_best_effort(
-        ctx,
-        action=AuditAction.ACCESS_DENIED,
-        target_type=AuditTargetType.PERMISSION,
-        target_id=request.url.path,
-        actor_type=identity.actor_type.value,
-        actor_id=identity.sub,
-        after={
-            "method": request.method,
-            "required": list(required_permissions or ()),
-        },
-        origin=identity.origin.value,
-    )
 
 
 def get_current_identity(
@@ -270,17 +224,13 @@ def get_current_identity(
     ) -> Identity:
         # The endpoint reference reads ``required_permissions`` and
         # ``require_actor_type`` off this closure, so both stay free variables here.
-        try:
-            enforce_identity_requirements(
-                identity,
-                instance=request.url.path,
-                required_permissions=required_permissions,
-                allow_expired_password=allow_expired_password,
-                require_actor_type=require_actor_type,
-            )
-        except Forbidden as exc:
-            await _audit_access_denied(request, identity, exc, required_permissions)
-            raise
+        enforce_identity_requirements(
+            identity,
+            instance=request.url.path,
+            required_permissions=required_permissions,
+            allow_expired_password=allow_expired_password,
+            require_actor_type=require_actor_type,
+        )
         return identity
 
     return Depends(_dependency)

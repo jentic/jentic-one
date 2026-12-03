@@ -34,14 +34,12 @@ const VERB: Record<string, string> = {
 	claim: 'Claimed',
 	start: 'Started',
 	cancel: 'Cancelled',
-	read: 'Viewed',
 };
 
 /** Verbs that already say everything — the noun would only repeat itself. */
 const WHOLE: Record<string, string> = {
 	login: 'Signed in',
 	login_failed: 'Failed to sign in',
-	access_denied: 'Was refused access',
 	logout: 'Signed out',
 	api_key_rotated: 'Rotated an API key',
 	api_key_revoked: 'Revoked an API key',
@@ -76,14 +74,9 @@ const NOUN: Record<string, string> = {
 	encryption_key: 'an encryption key',
 };
 
-/** Plural nouns for actions over many targets ("Listed credentials"). */
-const PLURAL: Record<string, string> = {
-	credential: 'credentials',
-};
-
 /** Actions worth a second look — shown with a warning glyph. */
 const WARN_VERBS = new Set(['delete', 'revoke', 'disable', 'deny', 'cancel', 'api_key_revoked']);
-const FAIL_VERBS = new Set(['login_failed', 'access_denied']);
+const FAIL_VERBS = new Set(['login_failed']);
 
 export type AuditTone = 'fail' | 'warn' | 'neutral';
 
@@ -110,10 +103,6 @@ function splitAction(action: string): { noun: string; verb: string } {
 export function auditSentence(row: Pick<AuditResponse, 'action' | 'target_type'>): string {
 	const { noun: actionNoun, verb } = splitAction(row.action);
 	if (WHOLE[verb]) return WHOLE[verb];
-	if (verb === 'list') {
-		const target = actionNoun || row.target_type;
-		return `Listed ${PLURAL[target] ?? `${humanise(target)}s`}`;
-	}
 	const noun = nounPhrase(actionNoun || row.target_type);
 	const past = VERB[verb] ?? capitalise(`${humanise(verb)}`);
 	return `${past} ${noun}`;
