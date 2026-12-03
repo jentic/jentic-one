@@ -41,6 +41,7 @@ const VERB: Record<string, string> = {
 const WHOLE: Record<string, string> = {
 	login: 'Signed in',
 	login_failed: 'Failed to sign in',
+	access_denied: 'Was refused access',
 	logout: 'Signed out',
 	api_key_rotated: 'Rotated an API key',
 	api_key_revoked: 'Revoked an API key',
@@ -82,7 +83,7 @@ const PLURAL: Record<string, string> = {
 
 /** Actions worth a second look — shown with a warning glyph. */
 const WARN_VERBS = new Set(['delete', 'revoke', 'disable', 'deny', 'cancel', 'api_key_revoked']);
-const FAIL_VERBS = new Set(['login_failed']);
+const FAIL_VERBS = new Set(['login_failed', 'access_denied']);
 
 export type AuditTone = 'fail' | 'warn' | 'neutral';
 
