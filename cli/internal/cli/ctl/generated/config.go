@@ -206,6 +206,9 @@ type AuthConfig struct {
 	// default build mints none.
 	ClaimTtlSeconds int `json:"claim_ttl_seconds" yaml:"claim_ttl_seconds" mapstructure:"claim_ttl_seconds"`
 
+	// Federation corresponds to the JSON schema field "federation".
+	Federation *FederationConfig `json:"federation,omitempty,omitzero" yaml:"federation,omitempty" mapstructure:"federation,omitempty"`
+
 	// ES256 keys for signing OIDC ID tokens. The first entry signs; every entry is
 	// published in the JWKS, so append the next key and later move it first to
 	// rotate. The local-dev key is rejected in production.
@@ -1562,6 +1565,148 @@ func (j *EntitlementConfig) UnmarshalJSON(value []byte) error {
 		plain.Region = "us-east-1"
 	}
 	*j = EntitlementConfig(plain)
+	return nil
+}
+
+// Workload identity federation: a dedicated OIDC issuer for outbound federation
+// tokens.
+//
+// Off by default. When on, an in-process extension can mint short-lived
+// tokens (“jentic_one.shared.auth.federation.mint_federation_token“) that a
+// relying party such as a cloud provider's STS trusts through this issuer's
+// discovery document and JWKS. The issuer and its keys are separate from the
+// login issuer and “auth.id_signing“: a login ID token is never a
+// federation token.
+type FederationConfig struct {
+	// The ``aud`` values a caller may request; any other is refused. Accepts a YAML
+	// list or a comma-separated string. Must not be empty when enabled.
+	AllowedAudiences []string `json:"allowed_audiences,omitempty,omitzero" yaml:"allowed_audiences,omitempty" mapstructure:"allowed_audiences,omitempty"`
+
+	// Enable federation token minting and, with ``auth.federation.serve_discovery``,
+	// the issuer's discovery and JWKS routes (both answer a plain 404 when off).
+	Enabled bool `json:"enabled,omitempty,omitzero" yaml:"enabled,omitempty" mapstructure:"enabled,omitempty"`
+
+	// Federation issuer URL (``https://``, a path allowed, no query, fragment or
+	// trailing slash), stamped as ``iss``. Required when enabled. With
+	// ``serve_discovery`` its path must be ``/federation/<name>``.
+	Issuer string `json:"issuer,omitempty,omitzero" yaml:"issuer,omitempty" mapstructure:"issuer,omitempty"`
+
+	// Longest lifetime (seconds) of a minted federation token (60 to 3600).
+	MaxTtlSeconds int `json:"max_ttl_seconds" yaml:"max_ttl_seconds" mapstructure:"max_ttl_seconds"`
+
+	// EC P-256 public keys published in the federation JWKS, so the serving process
+	// holds no private key. A ``kid`` also in ``signing`` must carry the same key.
+	Published []FederationPublishedKeyConfig `json:"published,omitempty,omitzero" yaml:"published,omitempty" mapstructure:"published,omitempty"`
+
+	// Serve ``<issuer>/.well-known/openid-configuration`` and ``<issuer>/jwks.json``
+	// from this process (auth surface). Off: publish them as static files
+	// (``jentic-one federation-documents``).
+	ServeDiscovery bool `json:"serve_discovery,omitempty,omitzero" yaml:"serve_discovery,omitempty" mapstructure:"serve_discovery,omitempty"`
+
+	// Name of the registered federation signer (``register_federation_signer``).
+	// ``pem`` signs with ``signing``. An unknown name fails at startup.
+	Signer string `json:"signer" yaml:"signer" mapstructure:"signer"`
+
+	// EC P-256 private keys for the ``pem`` signer; the first entry signs. Set only
+	// on the process that mints tokens. Their public halves are published too.
+	Signing []FederationSigningKeyConfig `json:"signing,omitempty,omitzero" yaml:"signing,omitempty" mapstructure:"signing,omitempty"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *FederationConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain FederationConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["enabled"]; !ok || v == nil {
+		plain.Enabled = false
+	}
+	if v, ok := raw["issuer"]; !ok || v == nil {
+		plain.Issuer = ""
+	}
+	if v, ok := raw["max_ttl_seconds"]; !ok || v == nil {
+		plain.MaxTtlSeconds = 900
+	}
+	if 3600 < plain.MaxTtlSeconds {
+		return fmt.Errorf("field %s: must be <= %v", "max_ttl_seconds", 3600)
+	}
+	if 60 > plain.MaxTtlSeconds {
+		return fmt.Errorf("field %s: must be >= %v", "max_ttl_seconds", 60)
+	}
+	if v, ok := raw["serve_discovery"]; !ok || v == nil {
+		plain.ServeDiscovery = false
+	}
+	if v, ok := raw["signer"]; !ok || v == nil {
+		plain.Signer = "pem"
+	}
+	*j = FederationConfig(plain)
+	return nil
+}
+
+// A public EC P-256 key published in the federation JWKS without its private half.
+type FederationPublishedKeyConfig struct {
+	// Key id of the published key in the federation JWKS (``[a-zA-Z0-9_-]+``).
+	Kid string `json:"kid" yaml:"kid" mapstructure:"kid"`
+
+	// PEM-encoded (SubjectPublicKeyInfo) EC P-256 public key.
+	PublicPem string `json:"public_pem" yaml:"public_pem" mapstructure:"public_pem"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *FederationPublishedKeyConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["kid"]; raw != nil && !ok {
+		return fmt.Errorf("field kid in FederationPublishedKeyConfig: required")
+	}
+	if _, ok := raw["public_pem"]; raw != nil && !ok {
+		return fmt.Errorf("field public_pem in FederationPublishedKeyConfig: required")
+	}
+	type Plain FederationPublishedKeyConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	*j = FederationPublishedKeyConfig(plain)
+	return nil
+}
+
+// A private EC P-256 key the built-in “pem“ signer signs federation tokens with.
+type FederationSigningKeyConfig struct {
+	// Key id stamped in the ``kid`` header of federation tokens signed with this key
+	// and published in the federation JWKS (``[a-zA-Z0-9_-]+``).
+	Kid string `json:"kid" yaml:"kid" mapstructure:"kid"`
+
+	// PEM-encoded EC P-256 private key (ES256). Set it only on the process that mints
+	// federation tokens; never reuse an ``auth.id_signing`` key.
+	PrivateKeyPem string `json:"private_key_pem" yaml:"private_key_pem" mapstructure:"private_key_pem"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *FederationSigningKeyConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["kid"]; raw != nil && !ok {
+		return fmt.Errorf("field kid in FederationSigningKeyConfig: required")
+	}
+	if _, ok := raw["private_key_pem"]; raw != nil && !ok {
+		return fmt.Errorf("field private_key_pem in FederationSigningKeyConfig: required")
+	}
+	type Plain FederationSigningKeyConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	*j = FederationSigningKeyConfig(plain)
 	return nil
 }
 
@@ -3057,207 +3202,7 @@ type StateBackendConfigOptions map[string]interface{}
 
 type StateBackendConfigRedisUrl_0 *string
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *StateBackendConfig) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	type Plain StateBackendConfig
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if v, ok := raw["backend"]; !ok || v == nil {
-		plain.Backend = "memory"
-	}
-	if matched, _ := regexp.MatchString(`^[a-z0-9][a-z0-9_-]*$`, string(plain.Backend)); !matched {
-		return fmt.Errorf("field %s pattern match: must match %s", "Backend", `^[a-z0-9][a-z0-9_-]*$`)
-	}
-	if v, ok := raw["redis_key_prefix"]; !ok || v == nil {
-		plain.RedisKeyPrefix = "jentic:broker:"
-	}
-	*j = StateBackendConfig(plain)
-	return nil
-}
-
-// Anonymous product telemetry. Off by default for hand-written configs, but the
-// shipped install paths (such as the quickstarts) may turn it on.
-//
-// To opt out, set “telemetry.enabled“ to “false“ in the config, or the
-// environment variable “JENTIC__TELEMETRY__ENABLED=false“ (for example, in a
-// Docker compose file).
-//
-// Events carry only a fixed event name (such as “instance_booted“,
-// “agent_created“ or “broker_execution“), closed-enum tags, the actor type and
-// a timestamp, plus a random instance id and the app version. No credentials,
-// request data or personal data are sent. The full event list is
-// “TelemetryEventName“ in “src/jentic_one/shared/telemetry/events.py“.
-type TelemetryConfig struct {
-	// Send anonymous product telemetry. Off when unset; the shipped install paths may
-	// set it to true. Set false to opt out.
-	Enabled bool `json:"enabled,omitempty,omitzero" yaml:"enabled,omitempty" mapstructure:"enabled,omitempty"`
-
-	// Endpoint corresponds to the JSON schema field "endpoint".
-	Endpoint string `json:"endpoint" yaml:"endpoint" mapstructure:"endpoint"`
-
-	// FlushIntervalS corresponds to the JSON schema field "flush_interval_s".
-	FlushIntervalS float64 `json:"flush_interval_s" yaml:"flush_interval_s" mapstructure:"flush_interval_s"`
-
-	// Host OS family stamped by the onboarding CLI, so an instance running in Docker
-	// reports the operator's OS rather than the container's Linux. Unset falls back
-	// to runtime detection; unrecognised values are reported as ``other``. Sent once
-	// per boot, on the ``instance_booted`` event.
-	HostOs interface{} `json:"host_os,omitempty,omitzero" yaml:"host_os,omitempty" mapstructure:"host_os,omitempty"`
-
-	// Opaque instance id reported with telemetry (at most 64 characters). When set it
-	// is authoritative and overwrites the id stored in the admin database; unset, a
-	// random UUID is generated on first startup and kept.
-	InstanceId interface{} `json:"instance_id,omitempty,omitzero" yaml:"instance_id,omitempty" mapstructure:"instance_id,omitempty"`
-
-	// MaxBatch corresponds to the JSON schema field "max_batch".
-	MaxBatch int `json:"max_batch" yaml:"max_batch" mapstructure:"max_batch"`
-
-	// QueueMax corresponds to the JSON schema field "queue_max".
-	QueueMax int `json:"queue_max" yaml:"queue_max" mapstructure:"queue_max"`
-
-	// RequestTimeoutS corresponds to the JSON schema field "request_timeout_s".
-	RequestTimeoutS float64 `json:"request_timeout_s" yaml:"request_timeout_s" mapstructure:"request_timeout_s"`
-}
-
-type TelemetryConfigHostOs_0 *string
-
-type TelemetryConfigInstanceId_0 *string
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *TelemetryConfig) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	type Plain TelemetryConfig
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if v, ok := raw["enabled"]; !ok || v == nil {
-		plain.Enabled = false
-	}
-	if v, ok := raw["endpoint"]; !ok || v == nil {
-		plain.Endpoint = "https://api.jentic.com/api/v1"
-	}
-	if v, ok := raw["flush_interval_s"]; !ok || v == nil {
-		plain.FlushIntervalS = 30.0
-	}
-	if v, ok := raw["max_batch"]; !ok || v == nil {
-		plain.MaxBatch = 100
-	}
-	if v, ok := raw["queue_max"]; !ok || v == nil {
-		plain.QueueMax = 10000
-	}
-	if v, ok := raw["request_timeout_s"]; !ok || v == nil {
-		plain.RequestTimeoutS = 5.0
-	}
-	*j = TelemetryConfig(plain)
-	return nil
-}
-
-// Tracing exporter configuration.
-type TracingConfig struct {
-	// Where spans go. ``none`` records no spans at all (every span is non-recording),
-	// while trace ids are still generated and propagated: an inbound ``traceparent``
-	// is honoured, outbound requests carry ``traceparent``/``tracestate``, and
-	// execution records and logs keep their ``trace_id``. With ``none`` the outbound
-	// ``traceparent`` has the sampled flag unset (``-00``) even when the caller sent
-	// ``-01``, since this process records nothing.
-	Exporter TracingConfigExporter `json:"exporter" yaml:"exporter" mapstructure:"exporter"`
-
-	// Fraction of traces recorded and exported when ``exporter`` is ``otlp`` (1.0
-	// records every trace). It caps every trace entering the process, including
-	// requests that arrive with a sampled ``traceparent`` (the CLI and MCP send one
-	// on every call), so a caller cannot force recording. A caller's unsampled
-	// ``traceparent`` stays unsampled. Ignored with ``exporter: none``, and
-	// overridden by the standard ``OTEL_TRACES_SAMPLER`` environment variable when
-	// that is set (a warning is logged if this field is not 1.0).
-	SampleRatio float64 `json:"sample_ratio" yaml:"sample_ratio" mapstructure:"sample_ratio"`
-}
-
-type TracingConfigExporter string
-
-const TracingConfigExporterNone TracingConfigExporter = "none"
-const TracingConfigExporterOtlp TracingConfigExporter = "otlp"
-
-var enumValues_TracingConfigExporter = []interface{}{
-	"otlp",
-	"none",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *TracingConfigExporter) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_TracingConfigExporter {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_TracingConfigExporter, v)
-	}
-	*j = TracingConfigExporter(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *TracingConfig) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	type Plain TracingConfig
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if v, ok := raw["exporter"]; !ok || v == nil {
-		plain.Exporter = "otlp"
-	}
-	if v, ok := raw["sample_ratio"]; !ok || v == nil {
-		plain.SampleRatio = 1.0
-	}
-	if 1 < plain.SampleRatio {
-		return fmt.Errorf("field %s: must be <= %v", "sample_ratio", 1)
-	}
-	if 0 > plain.SampleRatio {
-		return fmt.Errorf("field %s: must be >= %v", "sample_ratio", 0)
-	}
-	*j = TracingConfig(plain)
-	return nil
-}
-
-// A single trusted token issuer (IdP) and where to fetch its public keys.
-//
-// The verifier holds one JWKS client per issuer; an unknown “kid“ triggers a
-// bounded re-fetch (key rotation picked up without a restart). “algorithms“
-// is the per-issuer asymmetric allowlist — HMAC/“none“ are rejected here so an
-// issuer can't be downgraded to a symmetric/forgeable signature.
-type TrustedIssuerConfig struct {
-	// Signature algorithms accepted from this issuer. Asymmetric only (RS*, ES*, PS*,
-	// EdDSA); HMAC and ``none`` are rejected at load.
-	Algorithms []string `json:"algorithms,omitempty,omitzero" yaml:"algorithms,omitempty" mapstructure:"algorithms,omitempty"`
-
-	// Expected ``iss`` claim of tokens from this issuer (exact match).
-	Issuer string `json:"issuer" yaml:"issuer" mapstructure:"issuer"`
-
-	// URL of the issuer's published JWKS. Must be https:// when
-	// JENTIC_ENV=production; plain http:// is accepted outside production (local/CI
-	// stacks) and logs a warning at config load.
-	JwksUrl string `json:"jwks_url" yaml:"jwks_url" mapstructure:"jwks_url"`
-}
+type VendorAuthConfigIdentityProbe_0 = VendorIdentityProbeConfig
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (j *TrustedIssuerConfig) UnmarshalJSON(value []byte) error {
@@ -3279,6 +3224,12 @@ func (j *TrustedIssuerConfig) UnmarshalJSON(value []byte) error {
 	*j = TrustedIssuerConfig(plain)
 	return nil
 }
+
+// Per-Content-Type request-body caps (bytes), matched most specific first: exact
+// type (“application/json“), then wildcard (“audio/*“), then
+// “max_request_bytes“. A missing or unknown type gets the default, never
+// unbounded.
+type UpstreamClientConfigMaxRequestBytesByType map[string]int
 
 // Bounds for the single shared outbound “httpx.AsyncClient“.
 //
@@ -3346,12 +3297,6 @@ type UpstreamClientConfig struct {
 	WriteTimeoutS float64 `json:"write_timeout_s" yaml:"write_timeout_s" mapstructure:"write_timeout_s"`
 }
 
-// Per-Content-Type request-body caps (bytes), matched most specific first: exact
-// type (“application/json“), then wildcard (“audio/*“), then
-// “max_request_bytes“. A missing or unknown type gets the default, never
-// unbounded.
-type UpstreamClientConfigMaxRequestBytesByType map[string]int
-
 // UnmarshalJSON implements json.Unmarshaler.
 func (j *UpstreamClientConfig) UnmarshalJSON(value []byte) error {
 	var raw map[string]interface{}
@@ -3403,28 +3348,261 @@ func (j *UpstreamClientConfig) UnmarshalJSON(value []byte) error {
 	return nil
 }
 
-// Config entry for one verified vendor.
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *TracingConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain TracingConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["exporter"]; !ok || v == nil {
+		plain.Exporter = "otlp"
+	}
+	if v, ok := raw["sample_ratio"]; !ok || v == nil {
+		plain.SampleRatio = 1.0
+	}
+	if 1 < plain.SampleRatio {
+		return fmt.Errorf("field %s: must be <= %v", "sample_ratio", 1)
+	}
+	if 0 > plain.SampleRatio {
+		return fmt.Errorf("field %s: must be >= %v", "sample_ratio", 0)
+	}
+	*j = TracingConfig(plain)
+	return nil
+}
+
+// Tracing exporter configuration.
+type TracingConfig struct {
+	// Where spans go. ``none`` records no spans at all (every span is non-recording),
+	// while trace ids are still generated and propagated: an inbound ``traceparent``
+	// is honoured, outbound requests carry ``traceparent``/``tracestate``, and
+	// execution records and logs keep their ``trace_id``. With ``none`` the outbound
+	// ``traceparent`` has the sampled flag unset (``-00``) even when the caller sent
+	// ``-01``, since this process records nothing.
+	Exporter TracingConfigExporter `json:"exporter" yaml:"exporter" mapstructure:"exporter"`
+
+	// Fraction of traces recorded and exported when ``exporter`` is ``otlp`` (1.0
+	// records every trace). It caps every trace entering the process, including
+	// requests that arrive with a sampled ``traceparent`` (the CLI and MCP send one
+	// on every call), so a caller cannot force recording. A caller's unsampled
+	// ``traceparent`` stays unsampled. Ignored with ``exporter: none``, and
+	// overridden by the standard ``OTEL_TRACES_SAMPLER`` environment variable when
+	// that is set (a warning is logged if this field is not 1.0).
+	SampleRatio float64 `json:"sample_ratio" yaml:"sample_ratio" mapstructure:"sample_ratio"`
+}
+
+const TracingConfigExporterNone TracingConfigExporter = "none"
+
+type TracingConfigExporter string
+
+const TracingConfigExporterOtlp TracingConfigExporter = "otlp"
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *StateBackendConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain StateBackendConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["backend"]; !ok || v == nil {
+		plain.Backend = "memory"
+	}
+	if matched, _ := regexp.MatchString(`^[a-z0-9][a-z0-9_-]*$`, string(plain.Backend)); !matched {
+		return fmt.Errorf("field %s pattern match: must match %s", "Backend", `^[a-z0-9][a-z0-9_-]*$`)
+	}
+	if v, ok := raw["redis_key_prefix"]; !ok || v == nil {
+		plain.RedisKeyPrefix = "jentic:broker:"
+	}
+	*j = StateBackendConfig(plain)
+	return nil
+}
+
+type TelemetryConfigHostOs_0 *string
+
+type TelemetryConfigInstanceId_0 *string
+
+// Anonymous product telemetry. Off by default for hand-written configs, but the
+// shipped install paths (such as the quickstarts) may turn it on.
 //
-// Keyed in `VendorRegistryConfig.entries` by a short slug (e.g. "github").
-type VendorAuthConfig struct {
-	// Vendor name shown in the connect picker.
-	DisplayName string `json:"display_name" yaml:"display_name" mapstructure:"display_name"`
+// To opt out, set “telemetry.enabled“ to “false“ in the config, or the
+// environment variable “JENTIC__TELEMETRY__ENABLED=false“ (for example, in a
+// Docker compose file).
+//
+// Events carry only a fixed event name (such as “instance_booted“,
+// “agent_created“ or “broker_execution“), closed-enum tags, the actor type and
+// a timestamp, plus a random instance id and the app version. No credentials,
+// request data or personal data are sent. The full event list is
+// “TelemetryEventName“ in “src/jentic_one/shared/telemetry/events.py“.
+type TelemetryConfig struct {
+	// Send anonymous product telemetry. Off when unset; the shipped install paths may
+	// set it to true. Set false to opt out.
+	Enabled bool `json:"enabled,omitempty,omitzero" yaml:"enabled,omitempty" mapstructure:"enabled,omitempty"`
 
-	// OAuth flows the vendor supports, selected by ``kind``. The first entry is used
-	// when the caller expresses no preference.
-	Flows []interface{} `json:"flows" yaml:"flows" mapstructure:"flows"`
+	// Endpoint corresponds to the JSON schema field "endpoint".
+	Endpoint string `json:"endpoint" yaml:"endpoint" mapstructure:"endpoint"`
 
-	// Request that labels the connected account (``connected_as``) after a successful
-	// connect. Unset, the credential is still valid but carries no label.
-	IdentityProbe *VendorAuthConfigIdentityProbe `json:"identity_probe,omitempty,omitzero" yaml:"identity_probe,omitempty" mapstructure:"identity_probe,omitempty"`
+	// FlushIntervalS corresponds to the JSON schema field "flush_interval_s".
+	FlushIntervalS float64 `json:"flush_interval_s" yaml:"flush_interval_s" mapstructure:"flush_interval_s"`
 
-	// The vendor's scope catalog offered on the review page.
-	Scopes []VendorScopeConfig `json:"scopes,omitempty,omitzero" yaml:"scopes,omitempty" mapstructure:"scopes,omitempty"`
+	// Host OS family stamped by the onboarding CLI, so an instance running in Docker
+	// reports the operator's OS rather than the container's Linux. Unset falls back
+	// to runtime detection; unrecognised values are reported as ``other``. Sent once
+	// per boot, on the ``instance_booted`` event.
+	HostOs interface{} `json:"host_os,omitempty,omitzero" yaml:"host_os,omitempty" mapstructure:"host_os,omitempty"`
 
-	// Catalog API id of the vendor's API, in ``<domain>/<name>`` form (e.g.
-	// ``github.com/api.github.com``); credentials created through this entry are
-	// scoped to it.
-	Vendor string `json:"vendor" yaml:"vendor" mapstructure:"vendor"`
+	// Opaque instance id reported with telemetry (at most 64 characters). When set it
+	// is authoritative and overwrites the id stored in the admin database; unset, a
+	// random UUID is generated on first startup and kept.
+	InstanceId interface{} `json:"instance_id,omitempty,omitzero" yaml:"instance_id,omitempty" mapstructure:"instance_id,omitempty"`
+
+	// MaxBatch corresponds to the JSON schema field "max_batch".
+	MaxBatch int `json:"max_batch" yaml:"max_batch" mapstructure:"max_batch"`
+
+	// QueueMax corresponds to the JSON schema field "queue_max".
+	QueueMax int `json:"queue_max" yaml:"queue_max" mapstructure:"queue_max"`
+
+	// RequestTimeoutS corresponds to the JSON schema field "request_timeout_s".
+	RequestTimeoutS float64 `json:"request_timeout_s" yaml:"request_timeout_s" mapstructure:"request_timeout_s"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *TelemetryConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain TelemetryConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["enabled"]; !ok || v == nil {
+		plain.Enabled = false
+	}
+	if v, ok := raw["endpoint"]; !ok || v == nil {
+		plain.Endpoint = "https://api.jentic.com/api/v1"
+	}
+	if v, ok := raw["flush_interval_s"]; !ok || v == nil {
+		plain.FlushIntervalS = 30.0
+	}
+	if v, ok := raw["max_batch"]; !ok || v == nil {
+		plain.MaxBatch = 100
+	}
+	if v, ok := raw["queue_max"]; !ok || v == nil {
+		plain.QueueMax = 10000
+	}
+	if v, ok := raw["request_timeout_s"]; !ok || v == nil {
+		plain.RequestTimeoutS = 5.0
+	}
+	*j = TelemetryConfig(plain)
+	return nil
+}
+
+type VendorIdentityProbeConfigMethod string
+
+var enumValues_VendorIdentityProbeConfigMethod = []interface{}{
+	"GET",
+	"POST",
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *VendorIdentityProbeConfigMethod) UnmarshalJSON(value []byte) error {
+	var v string
+	if err := json.Unmarshal(value, &v); err != nil {
+		return err
+	}
+	var ok bool
+	for _, expected := range enumValues_VendorIdentityProbeConfigMethod {
+		if reflect.DeepEqual(v, expected) {
+			ok = true
+			break
+		}
+	}
+	if !ok {
+		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_VendorIdentityProbeConfigMethod, v)
+	}
+	*j = VendorIdentityProbeConfigMethod(v)
+	return nil
+}
+
+const VendorIdentityProbeConfigMethodGET VendorIdentityProbeConfigMethod = "GET"
+const VendorIdentityProbeConfigMethodPOST VendorIdentityProbeConfigMethod = "POST"
+
+// Generic identity-echo protocol config for a vendor.
+//
+// After the connect flow completes, the platform calls
+// `{method} {endpoint}` with the freshly minted access token, extracts
+// `identity_field` (dotted JSON path) from the response body, and formats it
+// into `display_template` (Python str.format). The result is stored as
+// `connected_as` and returned to the caller.
+type VendorIdentityProbeConfig struct {
+	// Python ``str.format`` template for the ``connected_as`` label; it can reference
+	// top-level response fields and ``{value}`` (the extracted identity value).
+	DisplayTemplate string `json:"display_template" yaml:"display_template" mapstructure:"display_template"`
+
+	// URL called with the new access token to identify the connected account.
+	Endpoint string `json:"endpoint" yaml:"endpoint" mapstructure:"endpoint"`
+
+	// Dotted JSON path of the identity value in the probe response (e.g. ``login``).
+	IdentityField string `json:"identity_field" yaml:"identity_field" mapstructure:"identity_field"`
+
+	// HTTP method of the identity probe.
+	Method VendorIdentityProbeConfigMethod `json:"method" yaml:"method" mapstructure:"method"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *VendorIdentityProbeConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["display_template"]; raw != nil && !ok {
+		return fmt.Errorf("field display_template in VendorIdentityProbeConfig: required")
+	}
+	if _, ok := raw["endpoint"]; raw != nil && !ok {
+		return fmt.Errorf("field endpoint in VendorIdentityProbeConfig: required")
+	}
+	if _, ok := raw["identity_field"]; raw != nil && !ok {
+		return fmt.Errorf("field identity_field in VendorIdentityProbeConfig: required")
+	}
+	type Plain VendorIdentityProbeConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["method"]; !ok || v == nil {
+		plain.Method = "GET"
+	}
+	*j = VendorIdentityProbeConfig(plain)
+	return nil
+}
+
+// A single trusted token issuer (IdP) and where to fetch its public keys.
+//
+// The verifier holds one JWKS client per issuer; an unknown “kid“ triggers a
+// bounded re-fetch (key rotation picked up without a restart). “algorithms“
+// is the per-issuer asymmetric allowlist — HMAC/“none“ are rejected here so an
+// issuer can't be downgraded to a symmetric/forgeable signature.
+type TrustedIssuerConfig struct {
+	// Signature algorithms accepted from this issuer. Asymmetric only (RS*, ES*, PS*,
+	// EdDSA); HMAC and ``none`` are rejected at load.
+	Algorithms []string `json:"algorithms,omitempty,omitzero" yaml:"algorithms,omitempty" mapstructure:"algorithms,omitempty"`
+
+	// Expected ``iss`` claim of tokens from this issuer (exact match).
+	Issuer string `json:"issuer" yaml:"issuer" mapstructure:"issuer"`
+
+	// URL of the issuer's published JWKS. Must be https:// when
+	// JENTIC_ENV=production; plain http:// is accepted outside production (local/CI
+	// stacks) and logs a warning at config load.
+	JwksUrl string `json:"jwks_url" yaml:"jwks_url" mapstructure:"jwks_url"`
 }
 
 // Request that labels the connected account (“connected_as“) after a successful
@@ -3465,6 +3643,108 @@ func (j *VendorAuthConfigIdentityProbe) UnmarshalJSON(value []byte) error {
 	}
 	*j = VendorAuthConfigIdentityProbe(plain)
 	return nil
+}
+
+type VendorScopeConfigClassification string
+
+var enumValues_VendorScopeConfigClassification = []interface{}{
+	"read",
+	"write",
+	"admin",
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *VendorScopeConfigClassification) UnmarshalJSON(value []byte) error {
+	var v string
+	if err := json.Unmarshal(value, &v); err != nil {
+		return err
+	}
+	var ok bool
+	for _, expected := range enumValues_VendorScopeConfigClassification {
+		if reflect.DeepEqual(v, expected) {
+			ok = true
+			break
+		}
+	}
+	if !ok {
+		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_VendorScopeConfigClassification, v)
+	}
+	*j = VendorScopeConfigClassification(v)
+	return nil
+}
+
+const VendorScopeConfigClassificationRead VendorScopeConfigClassification = "read"
+const VendorScopeConfigClassificationWrite VendorScopeConfigClassification = "write"
+const VendorScopeConfigClassificationAdmin VendorScopeConfigClassification = "admin"
+
+// A single OAuth scope exposed by the vendor.
+//
+// `classification` drives the review-page UX: read scopes are pre-selected by
+// default; write/admin scopes get a warning flag. `description` is
+// human-facing copy displayed on the review page.
+type VendorScopeConfig struct {
+	// Risk class shown on the review page: write and admin scopes carry a warning.
+	Classification VendorScopeConfigClassification `json:"classification" yaml:"classification" mapstructure:"classification"`
+
+	// Pre-select this scope on the review page.
+	Default bool `json:"default,omitempty,omitzero" yaml:"default,omitempty" mapstructure:"default,omitempty"`
+
+	// Human-facing explanation of the scope, shown on the review page.
+	Description string `json:"description,omitempty,omitzero" yaml:"description,omitempty" mapstructure:"description,omitempty"`
+
+	// Scope string as the vendor expects it on the authorize request.
+	Name string `json:"name" yaml:"name" mapstructure:"name"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *VendorScopeConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["name"]; raw != nil && !ok {
+		return fmt.Errorf("field name in VendorScopeConfig: required")
+	}
+	type Plain VendorScopeConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["classification"]; !ok || v == nil {
+		plain.Classification = "read"
+	}
+	if v, ok := raw["default"]; !ok || v == nil {
+		plain.Default = false
+	}
+	if v, ok := raw["description"]; !ok || v == nil {
+		plain.Description = ""
+	}
+	*j = VendorScopeConfig(plain)
+	return nil
+}
+
+// Config entry for one verified vendor.
+//
+// Keyed in `VendorRegistryConfig.entries` by a short slug (e.g. "github").
+type VendorAuthConfig struct {
+	// Vendor name shown in the connect picker.
+	DisplayName string `json:"display_name" yaml:"display_name" mapstructure:"display_name"`
+
+	// OAuth flows the vendor supports, selected by ``kind``. The first entry is used
+	// when the caller expresses no preference.
+	Flows []interface{} `json:"flows" yaml:"flows" mapstructure:"flows"`
+
+	// Request that labels the connected account (``connected_as``) after a successful
+	// connect. Unset, the credential is still valid but carries no label.
+	IdentityProbe *VendorAuthConfigIdentityProbe `json:"identity_probe,omitempty,omitzero" yaml:"identity_probe,omitempty" mapstructure:"identity_probe,omitempty"`
+
+	// The vendor's scope catalog offered on the review page.
+	Scopes []VendorScopeConfig `json:"scopes,omitempty,omitzero" yaml:"scopes,omitempty" mapstructure:"scopes,omitempty"`
+
+	// Catalog API id of the vendor's API, in ``<domain>/<name>`` form (e.g.
+	// ``github.com/api.github.com``); credentials created through this entry are
+	// scoped to it.
+	Vendor string `json:"vendor" yaml:"vendor" mapstructure:"vendor"`
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
@@ -3596,172 +3876,15 @@ func (j *VendorDeviceAuthorizationFlowConfig) UnmarshalJSON(value []byte) error 
 	return nil
 }
 
-// Generic identity-echo protocol config for a vendor.
-//
-// After the connect flow completes, the platform calls
-// `{method} {endpoint}` with the freshly minted access token, extracts
-// `identity_field` (dotted JSON path) from the response body, and formats it
-// into `display_template` (Python str.format). The result is stored as
-// `connected_as` and returned to the caller.
-type VendorIdentityProbeConfig struct {
-	// Python ``str.format`` template for the ``connected_as`` label; it can reference
-	// top-level response fields and ``{value}`` (the extracted identity value).
-	DisplayTemplate string `json:"display_template" yaml:"display_template" mapstructure:"display_template"`
-
-	// URL called with the new access token to identify the connected account.
-	Endpoint string `json:"endpoint" yaml:"endpoint" mapstructure:"endpoint"`
-
-	// Dotted JSON path of the identity value in the probe response (e.g. ``login``).
-	IdentityField string `json:"identity_field" yaml:"identity_field" mapstructure:"identity_field"`
-
-	// HTTP method of the identity probe.
-	Method VendorIdentityProbeConfigMethod `json:"method" yaml:"method" mapstructure:"method"`
-}
-
-type VendorIdentityProbeConfigMethod string
-
-const VendorIdentityProbeConfigMethodGET VendorIdentityProbeConfigMethod = "GET"
-const VendorIdentityProbeConfigMethodPOST VendorIdentityProbeConfigMethod = "POST"
-
-var enumValues_VendorIdentityProbeConfigMethod = []interface{}{
-	"GET",
-	"POST",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *VendorIdentityProbeConfigMethod) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_VendorIdentityProbeConfigMethod {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_VendorIdentityProbeConfigMethod, v)
-	}
-	*j = VendorIdentityProbeConfigMethod(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *VendorIdentityProbeConfig) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["display_template"]; raw != nil && !ok {
-		return fmt.Errorf("field display_template in VendorIdentityProbeConfig: required")
-	}
-	if _, ok := raw["endpoint"]; raw != nil && !ok {
-		return fmt.Errorf("field endpoint in VendorIdentityProbeConfig: required")
-	}
-	if _, ok := raw["identity_field"]; raw != nil && !ok {
-		return fmt.Errorf("field identity_field in VendorIdentityProbeConfig: required")
-	}
-	type Plain VendorIdentityProbeConfig
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if v, ok := raw["method"]; !ok || v == nil {
-		plain.Method = "GET"
-	}
-	*j = VendorIdentityProbeConfig(plain)
-	return nil
-}
+// Verified vendors offered by the agent-driven connect flow, keyed by a short slug
+// (e.g. “github“).
+type VendorRegistryConfigEntries map[string]VendorAuthConfig
 
 // Top-level vendor auth registry.
 type VendorRegistryConfig struct {
 	// Verified vendors offered by the agent-driven connect flow, keyed by a short
 	// slug (e.g. ``github``).
 	Entries VendorRegistryConfigEntries `json:"entries,omitempty,omitzero" yaml:"entries,omitempty" mapstructure:"entries,omitempty"`
-}
-
-// Verified vendors offered by the agent-driven connect flow, keyed by a short slug
-// (e.g. “github“).
-type VendorRegistryConfigEntries map[string]VendorAuthConfig
-
-// A single OAuth scope exposed by the vendor.
-//
-// `classification` drives the review-page UX: read scopes are pre-selected by
-// default; write/admin scopes get a warning flag. `description` is
-// human-facing copy displayed on the review page.
-type VendorScopeConfig struct {
-	// Risk class shown on the review page: write and admin scopes carry a warning.
-	Classification VendorScopeConfigClassification `json:"classification" yaml:"classification" mapstructure:"classification"`
-
-	// Pre-select this scope on the review page.
-	Default bool `json:"default,omitempty,omitzero" yaml:"default,omitempty" mapstructure:"default,omitempty"`
-
-	// Human-facing explanation of the scope, shown on the review page.
-	Description string `json:"description,omitempty,omitzero" yaml:"description,omitempty" mapstructure:"description,omitempty"`
-
-	// Scope string as the vendor expects it on the authorize request.
-	Name string `json:"name" yaml:"name" mapstructure:"name"`
-}
-
-type VendorScopeConfigClassification string
-
-const VendorScopeConfigClassificationAdmin VendorScopeConfigClassification = "admin"
-const VendorScopeConfigClassificationRead VendorScopeConfigClassification = "read"
-const VendorScopeConfigClassificationWrite VendorScopeConfigClassification = "write"
-
-var enumValues_VendorScopeConfigClassification = []interface{}{
-	"read",
-	"write",
-	"admin",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *VendorScopeConfigClassification) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_VendorScopeConfigClassification {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_VendorScopeConfigClassification, v)
-	}
-	*j = VendorScopeConfigClassification(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *VendorScopeConfig) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["name"]; raw != nil && !ok {
-		return fmt.Errorf("field name in VendorScopeConfig: required")
-	}
-	type Plain VendorScopeConfig
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if v, ok := raw["classification"]; !ok || v == nil {
-		plain.Classification = "read"
-	}
-	if v, ok := raw["default"]; !ok || v == nil {
-		plain.Default = false
-	}
-	if v, ok := raw["description"]; !ok || v == nil {
-		plain.Description = ""
-	}
-	*j = VendorScopeConfig(plain)
-	return nil
 }
 
 // Background job-worker durability knobs.
@@ -3913,4 +4036,27 @@ func (j *WorkerConfig) UnmarshalJSON(value []byte) error {
 	return nil
 }
 
-type VendorAuthConfigIdentityProbe_0 = VendorIdentityProbeConfig
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *TracingConfigExporter) UnmarshalJSON(value []byte) error {
+	var v string
+	if err := json.Unmarshal(value, &v); err != nil {
+		return err
+	}
+	var ok bool
+	for _, expected := range enumValues_TracingConfigExporter {
+		if reflect.DeepEqual(v, expected) {
+			ok = true
+			break
+		}
+	}
+	if !ok {
+		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_TracingConfigExporter, v)
+	}
+	*j = TracingConfigExporter(v)
+	return nil
+}
+
+var enumValues_TracingConfigExporter = []interface{}{
+	"otlp",
+	"none",
+}
