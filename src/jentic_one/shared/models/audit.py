@@ -30,9 +30,6 @@ class AuditAction(StrEnum):
     DEPRECATE = "deprecate"
     REGISTER = "register"
     CLAIM = "claim"
-    READ = "read"
-    LIST = "list"
-    ACCESS_DENIED = "access_denied"
 
 
 class AuditReason(StrEnum):
