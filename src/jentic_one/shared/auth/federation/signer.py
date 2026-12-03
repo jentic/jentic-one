@@ -13,13 +13,19 @@ before the app is built; an unknown name fails at app assembly.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Protocol, runtime_checkable
 
+from pydantic import SecretStr
+
+from jentic_one.shared.auth.federation.documents import federation_documents
 from jentic_one.shared.auth.federation.errors import FederationConfigError
-from jentic_one.shared.config import FEDERATION_PEM_SIGNER, FederationConfig
+from jentic_one.shared.auth.jwks import CachedJWKSPublisher
+from jentic_one.shared.config import FEDERATION_PEM_SIGNER, AuthConfig, FederationConfig
 from jentic_one.shared.crypto.signing import (
     P256PrivateKey,
     ec_public_key_to_jwk,
@@ -35,6 +41,7 @@ __all__ = [
     "get_federation_signer",
     "register_federation_signer",
     "registered_federation_signers",
+    "verify_federation_signer",
 ]
 
 
@@ -91,10 +98,33 @@ def _build_pem(config: FederationConfig) -> FederationSigner:
 
 
 _SIGNER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_KID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+#: JWK members that identify the key itself (EC and RSA); ``kid``/``alg``/``use`` excluded.
+_KEY_MEMBERS = ("kty", "crv", "x", "y", "n", "e")
 _BUILTIN: dict[str, FederationSignerBuilder] = {FEDERATION_PEM_SIGNER: _build_pem}
 _REGISTRY: dict[str, FederationSignerBuilder] = dict(_BUILTIN)
-_BUILT: dict[tuple[object, ...], FederationSigner] = {}
+#: One built signer per name: ``(config fingerprint, builder, signer)``. A
+#: different ``auth.federation`` section (a key rotation, another key selected
+#: by a custom builder) or a re-registered builder replaces the instance.
+_BUILT: dict[str, tuple[str, FederationSignerBuilder, FederationSigner]] = {}
 _LOCK = threading.Lock()
+
+
+def _config_fingerprint(config: FederationConfig) -> str:
+    """A digest of the whole ``auth.federation`` section, secrets included.
+
+    A builder receives the whole section, so any field may select its key;
+    hashing it (rather than keeping the secrets in a cache key) keeps no second
+    copy of a private key in the cache.
+    """
+
+    def reveal(value: object) -> object:
+        if isinstance(value, SecretStr):
+            return value.get_secret_value()
+        raise TypeError(type(value).__name__)
+
+    canonical = json.dumps(config.model_dump(), default=reveal, sort_keys=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def register_federation_signer(name: str, builder: FederationSignerBuilder) -> None:
@@ -133,8 +163,7 @@ def unregister_federation_signer(name: str) -> None:
         raise ValueError(f"federation signer {name!r} is built in and cannot be unregistered")
     with _LOCK:
         _REGISTRY.pop(name, None)
-        for key in [k for k in _BUILT if k[0] == name]:
-            del _BUILT[key]
+        _BUILT.pop(name, None)
 
 
 def _lookup(name: str) -> FederationSignerBuilder:
@@ -154,19 +183,18 @@ def _lookup(name: str) -> FederationSignerBuilder:
 def get_federation_signer(config: FederationConfig) -> FederationSigner:
     """The process's signer for ``config``, built on first use and then reused.
 
+    The instance is reused only while the whole ``auth.federation`` section and
+    the registered builder stay the same; any change builds a new one.
+
     Raises:
         FederationConfigError: the signer is unknown or its builder refused the config.
     """
     builder = _lookup(config.signer)
-    key: tuple[object, ...] = (
-        config.signer,
-        builder,
-        tuple((k.kid, k.private_key_pem.get_secret_value()) for k in config.signing),
-    )
+    fingerprint = _config_fingerprint(config)
     with _LOCK:
-        signer = _BUILT.get(key)
-    if signer is not None:
-        return signer
+        cached = _BUILT.get(config.signer)
+    if cached is not None and cached[0] == fingerprint and cached[1] is builder:
+        return cached[2]
     try:
         signer = builder(config)
     except FederationConfigError:
@@ -176,20 +204,101 @@ def get_federation_signer(config: FederationConfig) -> FederationSigner:
             f"federation signer {config.signer!r} could not be built ({type(exc).__name__})"
         ) from exc
     with _LOCK:
-        return _BUILT.setdefault(key, signer)
+        _BUILT[config.signer] = (fingerprint, builder, signer)
+    return signer
 
 
-def check_federation_signer(config: FederationConfig) -> None:
+def _key_material(jwk: Mapping[str, object]) -> tuple[object, ...]:
+    return tuple(jwk.get(member) for member in _KEY_MEMBERS)
+
+
+_login_jwks_cache: dict[str, list[dict[str, str]]] = {}
+
+
+def _login_jwks(auth: AuthConfig) -> list[dict[str, str]]:
+    """The public JWKs of ``auth.id_signing``, built once per distinct key set."""
+    if not auth.id_signing:
+        return []
+    digest = hashlib.sha256(
+        json.dumps(
+            [(k.kid, k.private_key_pem.get_secret_value()) for k in auth.id_signing]
+        ).encode()
+    ).hexdigest()
+    with _LOCK:
+        cached = _login_jwks_cache.get(digest)
+    if cached is None:
+        cached = CachedJWKSPublisher(auth).get_jwks()["keys"]
+        with _LOCK:
+            _login_jwks_cache.clear()
+            _login_jwks_cache[digest] = cached
+    return cached
+
+
+def verify_federation_signer(signer: FederationSigner, auth: AuthConfig) -> None:
+    """Refuse a signer whose key is not the dedicated, published federation key.
+
+    Checked before every mint, whatever the signer: its ``kid`` must be
+    well-formed and must not be an ``auth.id_signing`` kid; its public key must
+    not be an ``auth.id_signing`` key; and the federation JWKS must publish
+    exactly that public key under that ``kid``, with the signer's ``alg``. So a
+    relying party trusting the federation issuer can verify every token, and a
+    login signing key can never sign one.
+
+    Raises:
+        FederationConfigError: one of the checks failed (no key material in the message).
+    """
+    kid = signer.kid
+    if not isinstance(kid, str) or not _KID_RE.match(kid):
+        raise FederationConfigError("the federation signer's kid must match [a-zA-Z0-9_-]+")
+    try:
+        material = _key_material(signer.public_jwk())
+    except Exception as exc:
+        raise FederationConfigError(
+            f"the federation signer's public key is unavailable ({type(exc).__name__})"
+        ) from exc
+    login_jwks = _login_jwks(auth)
+    if any(k["kid"] == kid for k in login_jwks):
+        raise FederationConfigError(
+            f"the federation signer's kid {kid!r} is an auth.id_signing kid"
+        )
+    if any(_key_material(k) == material for k in login_jwks):
+        raise FederationConfigError(
+            f"the federation signer {kid!r} uses an auth.id_signing key; "
+            "federation keys must be dedicated"
+        )
+    # The exact document relying parties fetch (rendered once per key set).
+    published = {
+        k["kid"]: k for k in json.loads(federation_documents(auth.federation).jwks)["keys"]
+    }
+    expected = published.get(kid)
+    if expected is None:
+        raise FederationConfigError(
+            f"the federation signer's kid {kid!r} is not in the federation JWKS "
+            "(add its public key to auth.federation.published)"
+        )
+    if _key_material(expected) != material:
+        raise FederationConfigError(
+            f"the federation signer's public key differs from the published key {kid!r}"
+        )
+    if signer.alg != expected.get("alg"):
+        raise FederationConfigError(
+            f"the federation signer's alg {signer.alg!r} differs from the published "
+            f"key's {expected.get('alg')!r}"
+        )
+
+
+def check_federation_signer(auth: AuthConfig) -> None:
     """Fail app assembly on an unusable federation signer while federation is enabled.
 
     The signer name must be registered. The built-in ``pem`` signer is built
-    only where ``signing`` are set (the minting process): a process that
-    only serves the documents holds no private key. A registered signer is
-    built on first mint, so a process without access to its key service can
-    still serve the documents.
+    and verified only where ``signing`` keys are set (the minting process): a
+    process that only serves the documents holds no private key. A registered
+    signer is built and verified on first mint, so a process without access
+    to its key service can still serve the documents.
     """
+    config = auth.federation
     if not config.enabled:
         return
     _lookup(config.signer)
     if config.signer == FEDERATION_PEM_SIGNER and config.signing:
-        get_federation_signer(config)
+        verify_federation_signer(get_federation_signer(config), auth)

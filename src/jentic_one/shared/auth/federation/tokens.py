@@ -25,7 +25,10 @@ from jentic_one.shared.auth.federation.errors import (
     FederationSubjectError,
     FederationTtlError,
 )
-from jentic_one.shared.auth.federation.signer import get_federation_signer
+from jentic_one.shared.auth.federation.signer import (
+    get_federation_signer,
+    verify_federation_signer,
+)
 from jentic_one.shared.context import Context
 from jentic_one.shared.metrics import get_meter
 
@@ -231,6 +234,7 @@ async def _mint(
     if reserved:
         raise FederationClaimsError(f"extra claims may not redefine {', '.join(reserved)}")
     signer = get_federation_signer(config)
+    verify_federation_signer(signer, ctx.config.auth)
     await _check_subject(ctx, subject)
 
     issued_at = int(time.time())

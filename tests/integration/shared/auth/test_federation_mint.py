@@ -211,7 +211,7 @@ class _RemoteSigner:
     alg = "ES256"
 
     def __init__(self) -> None:
-        private_pem, _ = p256_keypair()
+        private_pem, self.public_pem = p256_keypair()
         self._inner = PemFederationSigner("remote-1", private_pem)
         self.kid = "remote-1"
         self.calls = 0
@@ -235,7 +235,12 @@ def remote_signer() -> Iterator[_RemoteSigner]:
 async def test_registered_signer_is_used_when_selected(
     integration_config: AppConfig, remote_signer: _RemoteSigner
 ) -> None:
-    federation = federation_config(issuer=_ISSUER, signer="test-remote", signing=[])
+    # The serving side publishes the remote key's public half; no private key in config.
+    federation = federation_config(
+        issuer=_ISSUER,
+        signer="test-remote",
+        published=[{"kid": "remote-1", "public_pem": remote_signer.public_pem}],
+    )
     async with Context(with_federation(integration_config, federation)) as ctx:
         user_id = await _seed_user(ctx)
         try:

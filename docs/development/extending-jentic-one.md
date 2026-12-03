@@ -605,10 +605,20 @@ register_federation_signer("key-service", lambda config: KeyServiceSigner("fed-1
 
 Operators select it with `auth.federation.signer: key-service`. The seam
 builds the JWS signing input itself and calls `sign` once per token, so a
-signer only signs bytes. A signer is built once per process (on first mint)
-and reused. An unknown signer name fails app assembly. The signer's public
-key must be published in `auth.federation.published` (EC P-256 PEM) for
-relying parties to verify its tokens.
+signer only signs bytes. A signer is built on first mint and reused while the
+`auth.federation` section (every field, keys included) and the registered
+builder stay the same; any change builds a new instance, so a builder may
+select its key from the config. An unknown signer name fails app assembly.
+
+**The seam verifies the signer before every mint** (`FederationConfigError`
+otherwise, counted as `config_error`):
+
+- its `kid` matches `[a-zA-Z0-9_-]+` and is not an `auth.id_signing` kid;
+- its public key (`public_jwk()`) is not an `auth.id_signing` key;
+- the federation JWKS publishes exactly that public key under that `kid`,
+  with the signer's `alg`. Publish a custom signer's public key in
+  `auth.federation.published` (EC P-256 PEM), so relying parties can verify
+  every token it signs.
 
 ## Unknown config keys fail loudly
 

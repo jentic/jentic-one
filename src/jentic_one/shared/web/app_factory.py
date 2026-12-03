@@ -635,7 +635,7 @@ def create_surface_app(
     container = container or AppContainer.default(ctx)
     # An unknown federation signer (or unusable PEM signing key) fails app
     # assembly, like an unknown state backend, rather than the first mint.
-    check_federation_signer(ctx.config.auth.federation)
+    check_federation_signer(ctx.config.auth)
     # The broker verifies callers with its own data-plane validator; every other
     # surface needs the admin DB for the platform verifier, so a misconfigured
     # context fails here rather than 500ing every authenticated request.
@@ -962,7 +962,7 @@ def create_combined_app(
     """
     container = container or AppContainer.default(ctx)
     structlog.get_logger(__name__).info("creating combined app", apps=apps)
-    check_federation_signer(ctx.config.auth.federation)
+    check_federation_signer(ctx.config.auth)
     _require_admin_db(ctx, f"combined control-plane app {apps}")
 
     @asynccontextmanager

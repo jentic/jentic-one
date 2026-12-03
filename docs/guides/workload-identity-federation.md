@@ -186,7 +186,9 @@ mint tokens as any user for every role that trusts the issuer until then.
 - `allowed_audiences` and `max_ttl_seconds` as narrow as the use allows.
 - Narrow trust policies (`aud`, `sub` pattern) and permission policies.
 - A custom signer backed by a key service (`register_federation_signer`), so
-  the private key never enters process memory.
+  the private key never enters process memory. Publish its public key in
+  `published`: before every mint, the seam refuses a signer whose key is not
+  published under its `kid`, or that uses an `auth.id_signing` key or kid.
 
 ## Observability
 
