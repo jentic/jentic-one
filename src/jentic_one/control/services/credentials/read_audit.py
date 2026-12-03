@@ -27,6 +27,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
+import structlog
+
 from jentic_one.shared.audit import record_audit_best_effort
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.context import Context
@@ -34,6 +36,8 @@ from jentic_one.shared.models.audit import AuditAction, AuditTargetType
 
 #: ``target_id`` of a list entry, which covers many credentials.
 LIST_TARGET_ID: Final = "*"
+
+_logger = structlog.get_logger(__name__)
 
 _MAX_DEDUPE_ENTRIES: Final = 10_000
 
@@ -109,9 +113,22 @@ async def record_credential_read(
         view: Which read this was (``list``, ``detail`` or ``agents``).
     """
     cfg = ctx.config.credentials.read_audit
-    if cfg.policy == "off" or not credentials:
+    if not credentials:
         return
     cross_owner = [c for c in credentials if not _is_own(c, identity)]
+    if cross_owner:
+        # Logged whatever the audit policy says, so an operator can always see
+        # who read other owners' credentials, even with auditing off.
+        _logger.info(
+            "credential_read_cross_owner",
+            actor_id=identity.sub,
+            actor_type=identity.actor_type.value,
+            action=action.value,
+            view=view,
+            credential_ids=sorted(c.credential_id for c in cross_owner),
+        )
+    if cfg.policy == "off":
+        return
     if cfg.policy == "cross_owner" and not cross_owner:
         return
 

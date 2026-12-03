@@ -193,3 +193,17 @@ async def test_a_not_found_probe_logs_the_actor(integration_context: Context, cl
     [line] = [entry for entry in logs if entry["event"] == "credential_read_not_found"]
     assert line["actor_id"] == _OWNER.sub
     assert line["credential_id"] == other
+
+
+async def test_cross_owner_read_logs_even_when_audit_is_off(
+    integration_context: Context, clean: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _policy(integration_context, monkeypatch, "off")
+    credential_id = await _credential(integration_context, _OTHER)
+    with structlog.testing.capture_logs() as logs:
+        await CredentialService(integration_context).get(credential_id, identity=_ADMIN)
+
+    [line] = [e for e in logs if e["event"] == "credential_read_cross_owner"]
+    assert line["actor_id"] == _ADMIN.sub
+    assert line["credential_ids"] == [credential_id]
+    assert await _entries(integration_context) == []
