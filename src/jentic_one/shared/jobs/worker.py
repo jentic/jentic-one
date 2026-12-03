@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import structlog
-from sqlalchemy import delete, exists, or_, select, update
+from sqlalchemy import and_, delete, exists, or_, select, update
 from sqlalchemy.exc import StatementError
 from sqlalchemy.sql import func
 
@@ -29,6 +29,7 @@ from jentic_one.shared.db.connectivity import (
 from jentic_one.shared.db.errors import DatabaseCommitOutcomeUnknownError
 from jentic_one.shared.events import emit_event, valid_trace_id_or_none
 from jentic_one.shared.jobs.handlers import (
+    DispatchAbandonedError,
     JobHandlerRegistry,
     JobResultPayload,
     NonRetryableJobError,
@@ -67,6 +68,9 @@ _COMPLETION_RETRY_BASE_S = 0.05
 # Payload marker stamped on a still-running execution job when its handler has
 # returned and _complete_job could not persist the result.
 _DISPATCHED_PAYLOAD_KEY = "_dispatched"
+#: Set (ISO-8601 UTC) when a claim abandoned the dispatch after injecting credentials
+#: and before the upstream call. Re-claim ignores dispatch evidence written before it.
+_ABANDONED_BEFORE_SEND_KEY = "_abandoned_before_send_at"
 # Bounds the in-memory fallback set of dispatched job IDs awaiting completion.
 _MAX_TRACKED_DISPATCHED_JOBS = 1024
 
@@ -465,7 +469,9 @@ class WorkerLoop:
             # still unreachable this raises a connection-loss error to the
             # caller (the run loop owns the outage warning and backoff); the
             # job stays RUNNING and is reclaimed after its visibility timeout.
-            await self._handle_failure(job, error)
+            await self._handle_failure(
+                job, error, abandoned_before_send=isinstance(exc, DispatchAbandonedError)
+            )
             return
 
         if kind == JobKind.EXECUTION:
@@ -592,12 +598,12 @@ class WorkerLoop:
         if getattr(job, "kind", None) != JobKind.EXECUTION:
             return
         raw_payload = getattr(job, "payload", None)
-        payload = dict(raw_payload) if isinstance(raw_payload, dict) else {}
-        if payload.get(_DISPATCHED_PAYLOAD_KEY) is True:
+        if isinstance(raw_payload, dict) and raw_payload.get(_DISPATCHED_PAYLOAD_KEY) is True:
             return
-        payload[_DISPATCHED_PAYLOAD_KEY] = True
         with contextlib.suppress(Exception):
             async with self._db.transaction() as session:
+                payload = await _stored_payload_for_update(session, job.id)
+                payload[_DISPATCHED_PAYLOAD_KEY] = True
                 res = await session.execute(
                     update(Job)
                     .where(
@@ -668,12 +674,17 @@ class WorkerLoop:
 
     async def _execute_handler(self, handler: Any, job: Any) -> JobResultPayload:
         """Run the handler; it opens its own transactions on the worker's database."""
+        extra: dict[str, Any] = {}
+        if getattr(handler, "takes_job_execution_id", False):
+            # The claimed row already carries it; the handler need not re-read it.
+            extra["job_execution_id"] = getattr(job, "execution_id", None) or None
         result: JobResultPayload = await handler.execute(
             job.id,
             self._db,
             payload=job.payload,
             created_by=job.created_by,
             actor_type=job.actor_type,
+            **extra,
         )
         return result
 
@@ -760,7 +771,13 @@ class WorkerLoop:
                 cred_clause = cred_clause & (Event.created_at >= created_at)
             event_clauses.append(cred_clause)
 
-        predicates = [exists().where(or_(*event_clauses))]
+        event_evidence = or_(*event_clauses)
+        abandoned_at = _abandoned_before_send_at(payload)
+        if abandoned_at is not None:
+            # An earlier claim gave up before sending: its credential access and
+            # events are not dispatch evidence. Only what came after can be.
+            event_evidence = and_(event_evidence, Event.created_at > abandoned_at)
+        predicates = [exists().where(event_evidence)]
         if isinstance(execution_id, str) and execution_id:
             predicates.insert(0, exists().where(ExecutionRecord.id == execution_id))
         return bool((await session.execute(select(or_(*predicates)))).scalar_one())
@@ -819,7 +836,9 @@ class WorkerLoop:
             except Exception:
                 logger.warning("emit_event_failed", job_id=job_id)
 
-    async def _handle_failure(self, job: Any, error: str) -> None:
+    async def _handle_failure(
+        self, job: Any, error: str, *, abandoned_before_send: bool = False
+    ) -> None:
         """Requeue a failed job with backoff, or dead-letter it past the budget.
 
         ``attempts`` was incremented at claim time, so it is the count of claims
@@ -831,6 +850,10 @@ class WorkerLoop:
 
         Approved executions never retry: an approval releases one run, so a
         handler failure moves the job straight to ``FAILED``.
+
+        ``abandoned_before_send`` (the handler raised :class:`DispatchAbandonedError`)
+        stamps the requeued payload with when the dispatch was abandoned, so the
+        re-claim does not read this claim's ``credential.accessed`` as a send.
 
         Every transition applies only while this worker still holds the claim:
         the row is ``RUNNING`` with the ``attempts`` value stamped by this
@@ -865,8 +888,18 @@ class WorkerLoop:
             return
 
         delay_s = _backoff_s(attempts, self._config)
-        requeue_at = datetime.now(UTC) + timedelta(seconds=delay_s)
+        now = datetime.now(UTC)
+        requeue_at = now + timedelta(seconds=delay_s)
+        values: dict[str, Any] = {
+            "status": JobStatus.QUEUED,
+            "error": error[:_ERROR_MAX_LEN],
+            "visible_at": requeue_at,
+        }
         async with self._db.transaction() as session:
+            if abandoned_before_send:
+                payload = await _stored_payload_for_update(session, job.id)
+                payload[_ABANDONED_BEFORE_SEND_KEY] = now.isoformat()
+                values["payload"] = payload
             result = await session.execute(
                 update(Job)
                 .where(
@@ -874,11 +907,7 @@ class WorkerLoop:
                     Job.status == JobStatus.RUNNING,
                     Job.attempts == job.attempts,
                 )
-                .values(
-                    status=JobStatus.QUEUED,
-                    error=error[:_ERROR_MAX_LEN],
-                    visible_at=requeue_at,
-                )
+                .values(**values)
             )
         if not result.rowcount:  # type: ignore[attr-defined]
             logger.info("job_requeue_skipped_claim_lost", job_id=job.id, attempts=attempts)
@@ -1050,3 +1079,27 @@ class WorkerLoop:
         self._running = False
         self._wake.set()
         return drained
+
+
+def _abandoned_before_send_at(payload: dict[str, Any]) -> datetime | None:
+    """When an earlier claim abandoned the dispatch before sending, if it did."""
+    raw = payload.get(_ABANDONED_BEFORE_SEND_KEY)
+    if not isinstance(raw, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=UTC)
+
+
+async def _stored_payload_for_update(session: Any, job_id: str) -> dict[str, Any]:
+    """The job's payload as stored now, row-locked, for a marker to merge into.
+
+    Writing back the copy read at claim time would undo any rewrite made since,
+    such as ``rotate-encryption-keys`` re-encrypting the job's cookie. On SQLite
+    the worker's write transaction already holds the database write lock.
+    """
+    result = await session.execute(select(Job.payload).where(Job.id == job_id).with_for_update())
+    current = result.scalar_one_or_none()
+    return dict(current) if isinstance(current, dict) else {}

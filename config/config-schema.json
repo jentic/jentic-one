@@ -330,7 +330,7 @@
         },
         "request_deadline_s": {
           "default": 30.0,
-          "description": "Overall wall-clock budget (seconds) for one upstream call, enforced by the always-on DeadlineRunner outside the circuit breaker — distinct from the per-attempt connect/read timeout on the transport client. Exceeding it returns 504 with a ``wait`` agent directive; 0 disables the budget. Size ABOVE upstream read timeouts so a single healthy slow attempt isn't pre-empted by the envelope deadline.",
+          "description": "Overall wall-clock budget (seconds) for one upstream call, enforced by the always-on DeadlineRunner outside the circuit breaker — distinct from the per-attempt connect/read timeout on the transport client. Exceeding it returns 504 with a ``wait`` agent directive; 0 disables the budget. Size ABOVE upstream read timeouts so a single healthy slow attempt isn't pre-empted by the envelope deadline. The same value separately bounds the work before dispatch (decrypting credentials, OAuth token refresh and its lock wait, encrypting held or queued payloads). That budget starts when the broker begins handling the request and starts again once a request body has been read, so upload time is not counted; the async job worker applies it from when it picks a job up. Running out there returns 503 ``encryption_unavailable`` if the time ran out waiting on the encryption backend, otherwise 504; nothing is sent upstream.",
           "title": "Request Deadline S",
           "type": "number"
         },
@@ -857,6 +857,13 @@
           "default": "v1",
           "description": "Id of the key that encrypts new values; must match an entry in ``entries``. Older keys stay usable for decryption, so rotate by adding a key and switching this id.",
           "title": "Active Id",
+          "type": "string"
+        },
+        "backend": {
+          "default": "local",
+          "description": "Encryption backend for credentials at rest. ``local`` (the default) uses the keyset below. Other names select a backend registered by an extension package, which reads its settings from its own config section; an unregistered name fails startup.",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$",
+          "title": "Backend",
           "type": "string"
         },
         "entries": {

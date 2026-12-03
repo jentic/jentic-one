@@ -460,7 +460,13 @@ type BrokerResilienceConfig struct {
 	// per-attempt connect/read timeout on the transport client. Exceeding it returns
 	// 504 with a ``wait`` agent directive; 0 disables the budget. Size ABOVE upstream
 	// read timeouts so a single healthy slow attempt isn't pre-empted by the envelope
-	// deadline.
+	// deadline. The same value separately bounds the work before dispatch (decrypting
+	// credentials, OAuth token refresh and its lock wait, encrypting held or queued
+	// payloads). That budget starts when the broker begins handling the request and
+	// starts again once a request body has been read, so upload time is not counted;
+	// the async job worker applies it from when it picks a job up. Running out there
+	// returns 503 ``encryption_unavailable`` if the time ran out waiting on the
+	// encryption backend, otherwise 504; nothing is sent upstream.
 	RequestDeadlineS float64 `json:"request_deadline_s" yaml:"request_deadline_s" mapstructure:"request_deadline_s"`
 
 	// Retry corresponds to the JSON schema field "retry".
@@ -1363,6 +1369,12 @@ type EncryptionConfig struct {
 	// this id.
 	ActiveId string `json:"active_id" yaml:"active_id" mapstructure:"active_id"`
 
+	// Encryption backend for credentials at rest. ``local`` (the default) uses the
+	// keyset below. Other names select a backend registered by an extension package,
+	// which reads its settings from its own config section; an unregistered name
+	// fails startup.
+	Backend string `json:"backend" yaml:"backend" mapstructure:"backend"`
+
 	// AES-256-GCM keys (32 bytes, base64) for credentials at rest. Every entry can
 	// decrypt; ids must be unique. Empty still boots, but credential writes and
 	// approval-gated executions then fail. Never remove a key that still has data
@@ -1383,6 +1395,12 @@ func (j *EncryptionConfig) UnmarshalJSON(value []byte) error {
 	}
 	if v, ok := raw["active_id"]; !ok || v == nil {
 		plain.ActiveId = "v1"
+	}
+	if v, ok := raw["backend"]; !ok || v == nil {
+		plain.Backend = "local"
+	}
+	if matched, _ := regexp.MatchString(`^[a-z0-9][a-z0-9_-]*$`, string(plain.Backend)); !matched {
+		return fmt.Errorf("field %s pattern match: must match %s", "Backend", `^[a-z0-9][a-z0-9_-]*$`)
 	}
 	*j = EncryptionConfig(plain)
 	return nil

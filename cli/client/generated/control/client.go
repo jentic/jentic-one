@@ -168,6 +168,7 @@ const (
 	AuditTargetTypeApi                  AuditTargetType = "api"
 	AuditTargetTypeCredential           AuditTargetType = "credential"
 	AuditTargetTypeCredentialBinding    AuditTargetType = "credential_binding"
+	AuditTargetTypeEncryptionKey        AuditTargetType = "encryption_key"
 	AuditTargetTypeEvent                AuditTargetType = "event"
 	AuditTargetTypeExecutionRecord      AuditTargetType = "execution_record"
 	AuditTargetTypeHeldExecution        AuditTargetType = "held_execution"
@@ -203,6 +204,8 @@ func (e AuditTargetType) Valid() bool {
 	case AuditTargetTypeCredential:
 		return true
 	case AuditTargetTypeCredentialBinding:
+		return true
+	case AuditTargetTypeEncryptionKey:
 		return true
 	case AuditTargetTypeEvent:
 		return true

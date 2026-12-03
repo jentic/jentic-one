@@ -79,3 +79,6 @@ class AuditTargetType(StrEnum):
     OAUTH_GRANT = "oauth_grant"
     HELD_EXECUTION = "held_execution"
     OAUTH_APP_REGISTRATION = "oauth_app_registration"
+    # A credential encryption key: the target of a `keys rotate` run, whose
+    # target_id is the key id the run rewrote stored values to.
+    ENCRYPTION_KEY = "encryption_key"
