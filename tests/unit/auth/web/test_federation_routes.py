@@ -23,13 +23,17 @@ _JWKS = "/federation/aws/jwks.json"
 _NOT_FOUND = {"detail": "Not Found"}
 
 
-def _client(federation: FederationConfig) -> TestClient:
+def _app(federation: FederationConfig) -> FastAPI:
     app = FastAPI()
     # The real auth-surface router set, so the registration itself is covered.
     for router, prefix, _tags in auth_app.get_routers():
         app.include_router(router, prefix=prefix)
     app.state.ctx = Context(with_federation(load_config(_BASE_CONFIG), federation))
-    return TestClient(app)
+    return app
+
+
+def _client(federation: FederationConfig) -> TestClient:
+    return TestClient(_app(federation))
 
 
 def _published_only() -> tuple[FederationConfig, str]:
@@ -102,7 +106,7 @@ def test_jwks_served_without_any_private_key() -> None:
 
 def test_routes_are_schema_hidden() -> None:
     config, _ = _published_only()
-    paths = _client(config).app.openapi()["paths"]
+    paths = _app(config).openapi()["paths"]
     assert not [p for p in paths if p.startswith("/federation")]
 
 
