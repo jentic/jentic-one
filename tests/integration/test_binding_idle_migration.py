@@ -1,6 +1,6 @@
 """Upgrade/downgrade of the ``agent_credential_bindings`` idle-limit migration.
 
-Upgrading backfills ``last_used_at`` from the latest execution record for the
+Upgrading backfills ``last_attempted_use_at`` from the latest execution record for the
 binding's agent and credential (so the idle clock starts from real history)
 and ``renewed_at`` from ``bound_at``; no binding gets an idle limit. The
 downgrade suspends every binding with an idle limit (``binding_expired`` once
@@ -100,7 +100,7 @@ async def test_upgrade_backfills_the_idle_clock_without_setting_a_limit(
             for r in (
                 await session.execute(
                     text(
-                        "SELECT id, max_idle_period, last_used_at, renewed_at "
+                        "SELECT id, max_idle_period, last_attempted_use_at, renewed_at "
                         "FROM agent_credential_bindings WHERE id LIKE 'acb_bidle_%'"
                     )
                 )
@@ -133,8 +133,8 @@ async def test_downgrade_suspends_every_binding_with_an_idle_limit(
             await session.execute(
                 text(
                     "INSERT INTO agent_credential_bindings "
-                    "(id, agent_id, credential_id, suspended, max_idle_period, last_used_at, "
-                    "renewed_at, bound_at) "
+                    "(id, agent_id, credential_id, suspended, max_idle_period, "
+                    "last_attempted_use_at, renewed_at, bound_at) "
                     "VALUES (:id, :agent, 'cred_bidle', false, :limit, :used, :renewed, :bound)"
                 ),
                 {

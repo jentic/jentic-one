@@ -1309,7 +1309,7 @@ async def _binding_usage(ctx: Context, agent_id: str) -> tuple[int | None, datet
                 select(AgentCredentialBinding).where(AgentCredentialBinding.agent_id == agent_id)
             )
         ).scalar_one()
-        return binding.quota_remaining, binding.last_used_at
+        return binding.quota_remaining, binding.last_attempted_use_at
 
 
 async def test_a_call_its_rules_refuse_still_spends_a_use_and_restarts_the_idle_clock(

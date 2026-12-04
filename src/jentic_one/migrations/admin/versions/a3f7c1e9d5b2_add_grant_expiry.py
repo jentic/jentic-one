@@ -7,11 +7,11 @@ How an agent's access to a credential (its binding) ends on its own:
   - ``max_idle_period``: the idle limit in whole seconds (``NULL``: none); the
     binding ends once it goes this long without a use. The API carries it as
     an ISO 8601 duration; storage keeps seconds so SQL can compare it;
-  - ``last_used_at``: the agent's last call through the binding (stamped at
+  - ``last_attempted_use_at``: the agent's last call through the binding (stamped at
     most about hourly), backfilled from the latest execution record;
   - ``renewed_at``: when it was granted or last renewed (backfilled from
     ``bound_at``); the idle clock runs from the later of this and
-    ``last_used_at``;
+    ``last_attempted_use_at``;
   - ``max_quota`` / ``quota_remaining``: a use count (``NULL``: unlimited);
   - ``idle_warning``: the owner's opt-in warning before the binding ends, with
     ``idle_warned_at`` / ``expiry_warned_at`` marking each warning sent;
@@ -74,14 +74,16 @@ _BINDINGS = sa.table(
     sa.column("suspended_reason", sa.String),
     sa.column("expires_at", sa.DateTime(timezone=True)),
     sa.column("max_idle_period", sa.Integer),
-    sa.column("last_used_at", sa.DateTime(timezone=True)),
+    sa.column("last_attempted_use_at", sa.DateTime(timezone=True)),
     sa.column("renewed_at", sa.DateTime(timezone=True)),
     sa.column("max_quota", sa.Integer),
     sa.column("quota_remaining", sa.Integer),
 )
 # Untyped columns for the batched write: each value goes back exactly as the
 # aggregate read it, so SQLite keeps the execution record's stored format.
-_BACKFILL = sa.table("agent_credential_bindings", sa.column("id"), sa.column("last_used_at"))
+_BACKFILL = sa.table(
+    "agent_credential_bindings", sa.column("id"), sa.column("last_attempted_use_at")
+)
 _RECORDS = sa.table(
     "execution_records",
     sa.column("actor_id", sa.String),
@@ -95,7 +97,7 @@ def _binding_columns() -> tuple[sa.Column[Any], ...]:
     return (
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("max_idle_period", sa.Integer(), nullable=True),
-        sa.Column("last_used_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("last_attempted_use_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("renewed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("idle_warning", sa.Boolean(), nullable=False, server_default=sa.text("false")),
         sa.Column("idle_warned_at", sa.DateTime(timezone=True), nullable=True),
@@ -147,7 +149,7 @@ def upgrade() -> None:
     # must not run after it and stall the table's readers and writers meanwhile.
     existing = _columns("agent_credential_bindings")
     last_used: list[dict[str, object]] = []
-    if "last_used_at" not in existing:
+    if "last_attempted_use_at" not in existing:
         # Before the bindings table is locked: one aggregate over the records.
         last_used = [
             {"b_id": row[0], "b_last_used": row[1]}
@@ -188,7 +190,7 @@ def upgrade() -> None:
     write = (
         _BACKFILL.update()
         .where(_BACKFILL.c.id == sa.bindparam("b_id"))
-        .values(last_used_at=sa.bindparam("b_last_used"))
+        .values(last_attempted_use_at=sa.bindparam("b_last_used"))
     )
     for start in range(0, len(last_used), _BATCH):
         conn.execute(write, last_used[start : start + _BATCH])
@@ -207,7 +209,9 @@ def _ended(row: Any, now: datetime) -> bool:
     if row.expires_at is not None and _as_utc(row.expires_at) <= now:
         return True
     if row.max_idle_period is not None:
-        starts = [_as_utc(v) for v in (row.last_used_at, row.renewed_at or row.bound_at) if v]
+        starts = [
+            _as_utc(v) for v in (row.last_attempted_use_at, row.renewed_at or row.bound_at) if v
+        ]
         if starts and max(starts) + timedelta(seconds=row.max_idle_period) <= now:
             return True
     return row.max_quota is not None and (row.quota_remaining or 0) <= 0
@@ -224,7 +228,7 @@ def downgrade() -> None:
             _BINDINGS.c.bound_at,
             _BINDINGS.c.expires_at,
             _BINDINGS.c.max_idle_period,
-            _BINDINGS.c.last_used_at,
+            _BINDINGS.c.last_attempted_use_at,
             _BINDINGS.c.renewed_at,
             _BINDINGS.c.max_quota,
             _BINDINGS.c.quota_remaining,

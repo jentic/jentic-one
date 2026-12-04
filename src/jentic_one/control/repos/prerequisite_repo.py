@@ -72,7 +72,7 @@ class CredentialBoundAgentRow(NamedTuple):
         return GrantPolicy(
             expires_at=self.expires_at,
             max_idle_period=self.max_idle_period,
-            last_used_at=self.idle_used_at,
+            last_attempted_use_at=self.idle_used_at,
             renewed_at=self.renewed_at,
             bound_at=self.bound_at,
             max_quota=self.max_quota,
@@ -246,7 +246,7 @@ class PrerequisiteRepository:
         stmt = text(
             "SELECT b.id, a.id, a.name, a.status, b.bound_at, b.suspended, b.rule_set_id, "
             "b.suspended_reason, a.owner_id, b.expires_at, "
-            "b.max_idle_period, b.last_used_at, b.renewed_at, b.idle_warning, "
+            "b.max_idle_period, b.last_attempted_use_at, b.renewed_at, b.idle_warning, "
             "b.max_quota, b.quota_remaining, b.after_expiry "
             "FROM agent_credential_bindings b "
             "JOIN agents a ON a.id = b.agent_id "
@@ -261,7 +261,7 @@ class PrerequisiteRepository:
             bound_at=UTCDateTime(),
             suspended=Boolean(),
             expires_at=UTCDateTime(),
-            last_used_at=UTCDateTime(),
+            last_attempted_use_at=UTCDateTime(),
             renewed_at=UTCDateTime(),
         )
         result = await session.execute(typed, params)
@@ -377,7 +377,7 @@ class PrerequisiteRepository:
         if visible_to is None:
             stmt = text(
                 "SELECT b.id, b.suspended, b.rule_set_id, a.name, b.expires_at, "
-                "b.max_idle_period, b.last_used_at, b.renewed_at, b.bound_at, "
+                "b.max_idle_period, b.last_attempted_use_at, b.renewed_at, b.bound_at, "
                 "b.max_quota, b.quota_remaining "
                 "FROM agent_credential_bindings b "
                 "LEFT JOIN agents a ON a.id = b.agent_id "
@@ -387,7 +387,7 @@ class PrerequisiteRepository:
             params.update(self_id=visible_to.self_id, owner_ids=list(visible_to.owner_ids))
             stmt = text(
                 "SELECT b.id, b.suspended, b.rule_set_id, a.name, b.expires_at, "
-                "b.max_idle_period, b.last_used_at, b.renewed_at, b.bound_at, "
+                "b.max_idle_period, b.last_attempted_use_at, b.renewed_at, b.bound_at, "
                 "b.max_quota, b.quota_remaining "
                 "FROM agent_credential_bindings b "
                 "JOIN agents a ON a.id = b.agent_id "
@@ -406,7 +406,7 @@ class PrerequisiteRepository:
             policy=GrantPolicy(
                 expires_at=row[4],
                 max_idle_period=row[5],
-                last_used_at=row[6],
+                last_attempted_use_at=row[6],
                 renewed_at=row[7],
                 bound_at=row[8],
                 max_quota=row[9],

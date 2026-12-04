@@ -1,7 +1,7 @@
 """Record that an agent used a credential binding (admin DB, raw SQL).
 
 The broker may not import the admin ORM, so like the binding resolver this
-runs as raw SQL. ``last_used_at`` restarts a binding's idle clock; it is
+runs as raw SQL. ``last_attempted_use_at`` restarts a binding's idle clock; it is
 written at most once per interval (an hour by default), so tracking use
 never turns every broker call into a row write.
 
@@ -19,9 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 _RECORD_USE = text(
     # A use also clears the idle warning's marker: the next idle period may warn again.
-    "UPDATE agent_credential_bindings SET last_used_at = :now, idle_warned_at = NULL "
+    "UPDATE agent_credential_bindings SET last_attempted_use_at = :now, idle_warned_at = NULL "
     "WHERE agent_id = :agent_id AND credential_id = :credential_id "
-    "AND (last_used_at IS NULL OR last_used_at <= :stale_before)"
+    "AND (last_attempted_use_at IS NULL OR last_attempted_use_at <= :stale_before)"
 )
 
 
@@ -38,7 +38,8 @@ _AFTER_EXPIRY = text(
 _TAKE_USE = text(
     # Taking a use is also a use: it restarts the idle clock without the throttle.
     "UPDATE agent_credential_bindings "
-    "SET quota_remaining = quota_remaining - 1, last_used_at = :now, idle_warned_at = NULL "
+    "SET quota_remaining = quota_remaining - 1, last_attempted_use_at = :now, "
+    "idle_warned_at = NULL "
     "WHERE agent_id = :agent_id AND credential_id = :credential_id "
     "AND max_quota IS NOT NULL AND quota_remaining > 0"
 )
@@ -56,7 +57,7 @@ class BindingUseRepository:
         now: datetime,
         min_interval: timedelta,
     ) -> bool:
-        """Stamp ``last_used_at = now`` unless it was stamped within ``min_interval``.
+        """Stamp ``last_attempted_use_at = now`` unless it was stamped within ``min_interval``.
 
         Returns whether a row changed. A binding the agent no longer holds
         (or a caller that is not an agent) changes nothing.

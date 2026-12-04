@@ -84,9 +84,9 @@ from jentic_one.shared.schemas import APIReference
 
 logger = structlog.get_logger()
 
-#: Shared-state namespace that throttles ``last_used_at`` writes per binding.
+#: Shared-state namespace that throttles ``last_attempted_use_at`` writes per binding.
 BINDING_USE_NAMESPACE = "binding-use"
-#: How stale ``last_used_at`` may get before a use stamps it again. Idle
+#: How stale ``last_attempted_use_at`` may get before a use stamps it again. Idle
 #: limits are at least a day, so an hour of drift never matters.
 BINDING_USE_INTERVAL = timedelta(hours=1)
 #: Shared-state namespace that marks a queued job's charge, so a retry of it spends nothing more.
@@ -495,7 +495,7 @@ class CredentialService:
           never both take the last one; with none left the call is refused as
           an ended binding (``_uses_exhausted_denial``). Taking a use also
           restarts the idle clock.
-        - Otherwise the idle clock restarts (``last_used_at``) at most once per
+        - Otherwise the idle clock restarts (``last_attempted_use_at``) at most once per
           :data:`BINDING_USE_INTERVAL` per binding: a shared-state claim skips
           the write in between, and the UPDATE itself only fires on a stale
           value.

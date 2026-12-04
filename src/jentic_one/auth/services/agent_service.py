@@ -1824,7 +1824,7 @@ def _apply_last_use(view: CredentialBindingView, last_uses: list[ApiLastUseRow])
     """Set the binding's overall and per-API "last used" from execution records.
 
     The overall value is the later of the recorded executions and the
-    binding's own ``last_used_at`` (the idle clock, stamped about hourly), so
+    binding's own ``last_attempted_use_at`` (the idle clock, stamped about hourly), so
     "last used" stays current while the idle limit reads only the column.
     """
     own = [r for r in last_uses if r.credential_id == view.credential_id]

@@ -943,7 +943,7 @@ async def test_bindings_ending_soon_lists_warned_bindings_near_their_idle_limit(
             )
 
     # Unused for four of its five days: a day left.
-    await set_binding(renewed_at=datetime.now(UTC) - timedelta(days=4), last_used_at=None)
+    await set_binding(renewed_at=datetime.now(UTC) - timedelta(days=4), last_attempted_use_at=None)
     resp = admin_client.get(ending_soon)
     assert resp.status_code == 200
     (row,) = resp.json()["data"]

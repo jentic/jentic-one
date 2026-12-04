@@ -77,7 +77,7 @@ class CredentialBindingView(BaseModel):
     expires_at: datetime | None = None
     # Idle limit in seconds (None = none), and when the binding was granted or
     # last renewed — the idle clock restarts at the later of that and the
-    # column ``last_used_at`` (``idle_clock_used_at`` below).
+    # column ``last_attempted_use_at`` (``idle_clock_used_at`` below).
     max_idle_period: int | None = None
     renewed_at: datetime | None = None
     # Opt-in warning to the owner before the binding ends (idle limit or end date).
@@ -87,10 +87,10 @@ class CredentialBindingView(BaseModel):
     # Use count (None = unlimited) and the uses left; a renewal restores it.
     max_quota: int | None = None
     quota_remaining: int | None = None
-    # The binding's own ``last_used_at`` column, read from the row: the idle
+    # The binding's own ``last_attempted_use_at`` column, read from the row: the idle
     # clock's use stamp. ``last_used_at`` below is the display value.
     idle_clock_used_at: datetime | None = Field(
-        default=None, validation_alias=AliasChoices("idle_clock_used_at", "last_used_at")
+        default=None, validation_alias=AliasChoices("idle_clock_used_at", "last_attempted_use_at")
     )
     # Shared permission rule set the binding points at (control DB, Q-04).
     # None means the binding's inline rules apply.
@@ -111,7 +111,7 @@ class CredentialBindingView(BaseModel):
         return GrantPolicy(
             expires_at=self.expires_at,
             max_idle_period=self.max_idle_period,
-            last_used_at=self.idle_clock_used_at,
+            last_attempted_use_at=self.idle_clock_used_at,
             renewed_at=self.renewed_at,
             bound_at=self.bound_at,
             max_quota=self.max_quota,

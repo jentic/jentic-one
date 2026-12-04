@@ -1,4 +1,4 @@
-"""``last_used_at`` restarts a binding's idle clock, written at most once per interval.
+"""``last_attempted_use_at`` restarts a binding's idle clock, written at most once per interval.
 
 A binding with a use count gives up one use per call, atomically.
 """
@@ -52,7 +52,7 @@ async def _record(admin_db: DatabaseSession, now: datetime) -> bool:
 async def _last_used(admin_db: DatabaseSession) -> datetime | None:
     async with admin_db.session() as session:
         value = await session.scalar(
-            select(AgentCredentialBinding.last_used_at).where(
+            select(AgentCredentialBinding.last_attempted_use_at).where(
                 AgentCredentialBinding.agent_id == _AGENT
             )
         )

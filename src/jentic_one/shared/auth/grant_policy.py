@@ -7,7 +7,7 @@ of them is reached:
 - an end date (``expires_at``);
 - an idle limit (``max_idle_period``, whole seconds): the grant ends once it
   has gone that long without a use. The idle clock runs from the later of the
-  last use (``last_used_at``) and the last grant or renewal (``renewed_at``,
+  last use (``last_attempted_use_at``) and the last grant or renewal (``renewed_at``,
   falling back to ``bound_at``), so a grant that is never used ends one idle
   period after it was granted, and a renewal restarts the clock without
   counting as a use;
@@ -30,7 +30,7 @@ from typing import Any
 
 from jentic_one.shared.auth.expiry import as_utc
 
-#: The shortest idle limit a grant may carry: ``last_used_at`` is written only
+#: The shortest idle limit a grant may carry: ``last_attempted_use_at`` is written only
 #: about once an hour, so shorter limits could not be honoured exactly.
 MIN_IDLE_PERIOD_SECONDS = 86_400
 
@@ -39,7 +39,8 @@ MAX_IDLE_PERIOD_SECONDS = 999 * 86_400
 
 #: SQL column list a raw query selects to build a :class:`GrantPolicy`.
 GRANT_POLICY_COLUMNS = (
-    "expires_at, max_idle_period, last_used_at, renewed_at, bound_at, max_quota, quota_remaining"
+    "expires_at, max_idle_period, last_attempted_use_at, renewed_at, bound_at, "
+    "max_quota, quota_remaining"
 )
 
 #: The largest use count a grant may carry (the column is a 32-bit integer).
@@ -113,7 +114,7 @@ class GrantPolicy:
 
     expires_at: datetime | str | None = None
     max_idle_period: int | None = None
-    last_used_at: datetime | str | None = None
+    last_attempted_use_at: datetime | str | None = None
     renewed_at: datetime | str | None = None
     bound_at: datetime | str | None = None
     max_quota: int | None = None
@@ -125,7 +126,7 @@ class GrantPolicy:
         return cls(
             expires_at=getattr(row, "expires_at", None),
             max_idle_period=getattr(row, "max_idle_period", None),
-            last_used_at=getattr(row, "last_used_at", None),
+            last_attempted_use_at=getattr(row, "last_attempted_use_at", None),
             renewed_at=getattr(row, "renewed_at", None),
             bound_at=getattr(row, "bound_at", None),
             max_quota=getattr(row, "max_quota", None),
@@ -141,7 +142,10 @@ def idle_clock_start(policy: GrantPolicy) -> datetime | None:
     """When the idle clock last restarted: the later of the last use and the last renewal."""
     starts = [
         start
-        for start in (_utc(policy.last_used_at), _utc(policy.renewed_at) or _utc(policy.bound_at))
+        for start in (
+            _utc(policy.last_attempted_use_at),
+            _utc(policy.renewed_at) or _utc(policy.bound_at),
+        )
         if start is not None
     ]
     return max(starts, default=None)

@@ -85,12 +85,12 @@ class AgentCredentialBinding(AuditableMixin, AdminBase):
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     # Idle limit, in whole seconds: the binding ends once it has gone this
     # long without a use. None = no idle limit. Enforced at read time like
-    # ``expires_at``; the idle clock runs from the later of ``last_used_at``
+    # ``expires_at``; the idle clock runs from the later of ``last_attempted_use_at``
     # and ``renewed_at`` (falling back to ``bound_at``).
     max_idle_period: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # When the agent last made a call through the binding, written by the
     # broker at most about once an hour. None = never used.
-    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_attempted_use_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     # When the binding was granted or last renewed (PATCH): restarts the idle
     # clock without counting as a use.
     renewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)

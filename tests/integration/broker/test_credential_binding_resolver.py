@@ -90,7 +90,7 @@ async def _bind(
     rule_set_id: str | None = None,
     expires_at: datetime | None = None,
     max_idle_period: int | None = None,
-    last_used_at: datetime | None = None,
+    last_attempted_use_at: datetime | None = None,
     renewed_at: datetime | None = None,
     max_quota: int | None = None,
     quota_remaining: int | None = None,
@@ -106,7 +106,7 @@ async def _bind(
                 rule_set_id=rule_set_id,
                 expires_at=expires_at,
                 max_idle_period=max_idle_period,
-                last_used_at=last_used_at,
+                last_attempted_use_at=last_attempted_use_at,
                 renewed_at=renewed_at,
                 max_quota=max_quota,
                 quota_remaining=quota_remaining,
@@ -528,7 +528,7 @@ async def test_idle_limit_caps_valid_until_while_in_use(
         agent_id=agent_id,
         credential_id=cred_id,
         max_idle_period=7 * 86_400,
-        last_used_at=used,
+        last_attempted_use_at=used,
         renewed_at=_NOW - timedelta(days=30),
     )
 
@@ -609,7 +609,7 @@ async def test_a_used_up_binding_is_refused_and_says_why(
         credential_id=cred_id,
         max_quota=1,
         quota_remaining=0,
-        last_used_at=_NOW - timedelta(minutes=5),
+        last_attempted_use_at=_NOW - timedelta(minutes=5),
     )
 
     result = await CredentialBindingResolver(admin_db, control_db, clock=_clock).derive_credentials(

@@ -215,7 +215,7 @@ class HeldExecutionService:
         reason = grant_end_reason(GrantPolicy.from_row(binding))
         return RenewalContextView(
             expired_reason=reason.value if reason is not None else None,
-            last_used_at=binding.last_used_at,
+            last_used_at=binding.last_attempted_use_at,
             expires_at=binding.expires_at,
             max_idle_period=binding.max_idle_period,
             idle_warning=binding.idle_warning,
