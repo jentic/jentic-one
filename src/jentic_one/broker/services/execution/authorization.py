@@ -62,6 +62,7 @@ from jentic_one.shared.broker.protocols import (
 )
 from jentic_one.shared.context import Context
 from jentic_one.shared.events import emit_event_best_effort, valid_trace_id_or_none
+from jentic_one.shared.iso_duration import format_iso_duration
 from jentic_one.shared.metrics import get_meter
 from jentic_one.shared.models.api_identity import CredentialScope, canonical_credential_scope
 from jentic_one.shared.models.events import EventSeverity, EventType
@@ -224,6 +225,7 @@ def _expired_binding_denial(
     reason: str | None = None,
     credential_id: str | None = None,
     holds: bool = True,
+    renewal_period: int | None = None,
     candidates: tuple[EndedBinding, ...] = (),
 ) -> CredentialBindingExpiredError:
     """The denial for an agent whose binding covering the API has ended.
@@ -245,6 +247,9 @@ def _expired_binding_denial(
     )
     detail = _EXPIRED_DETAIL.get(reason or "", "The credential binding for this API has expired")
     extra: dict[str, object] = {"expired_reason": reason} if reason else {}
+    if renewal_period is not None:
+        # What a renewal would grant, so the agent can tell its operator.
+        extra["renewal_period"] = format_iso_duration(renewal_period)
     if credential_id is None and len(candidates) > 1:
         detail = (
             "Several of your credential bindings for this API have expired; name the one "
@@ -390,6 +395,7 @@ async def derive_credential_bindings(
                 reason=chosen.reason if chosen else derivation.expired_reason,
                 credential_id=chosen.credential_id if chosen else None,
                 holds=chosen.holds if chosen else False,
+                renewal_period=chosen.renewal_period if chosen else None,
                 candidates=tuple(e for e in derivation.ended_bindings if e.active),
             )
         if derivation.binding_pending:
@@ -443,6 +449,7 @@ async def derive_credential_bindings(
                 reason=named.reason,
                 credential_id=named.credential_id,
                 holds=named.holds,
+                renewal_period=named.renewal_period,
             )
     return derivation
 
@@ -819,6 +826,11 @@ async def authorize_execution(
     if evaluation.verdict == RuleVerdict.REQUIRE_APPROVAL:
         # The matching rule requests a hold rather than an outright deny.
         # Return to the caller so it can enter the hold path — no exception.
+        # Filing the hold is an attempted call: it keeps the binding from
+        # idling. The use is taken when the approved call runs.
+        await CredentialService(ctx).stamp_attempt(
+            identity=identity, credential_id=selected_credential.credential_id
+        )
         return ExecutionAuthorization(
             allowed_credential_ids=allowed_credential_ids,
             selected_credential=selected_credential,
@@ -827,11 +839,10 @@ async def authorize_execution(
         )
 
     if not evaluation.allowed:
-        # A refused call is still a call through the binding: it spends a use
-        # and restarts the idle clock like any other. With none left, the
-        # binding has ended and says so instead.
-        await CredentialService(ctx).spend_binding_use(
-            identity=identity, credential_id=selected_credential.credential_id, api=api
+        # A refused call is still an attempted call through the binding: it keeps
+        # the binding from idling, but takes no use (nothing reaches the upstream).
+        await CredentialService(ctx).stamp_attempt(
+            identity=identity, credential_id=selected_credential.credential_id
         )
         # Two-variant deny split (#578): an empty rule list (nothing
         # configured for this binding) vs loaded rules where none allowed the

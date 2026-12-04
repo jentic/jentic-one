@@ -29,9 +29,9 @@ export type HeldRenewalContextResponse = {
      */
     idle_warning?: boolean;
     /**
-     * Its last recorded use; null if never used.
+     * When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
      */
-    last_used_at?: (string | null);
+    last_attempted_use_at?: (string | null);
     /**
      * Its current idle limit, as an ISO 8601 duration.
      */
@@ -45,8 +45,12 @@ export type HeldRenewalContextResponse = {
      */
     quota_remaining?: (number | null);
     /**
-     * Whether approving with `renewal` renews the binding here. False where this deployment's admin surface cannot renew (it runs apart from the control database), and `can_renew` is then unknown: renew the binding through `PATCH /agents/{agent_id}/credentials/{credential_id}`, then approve without `renewal`.
+     * Whether approving with `renewal` renews the binding here. False where this deployment's admin surface cannot renew (it runs apart from the control database), and `can_renew` is then unknown: renew the binding through `POST /agents/{agent_id}/credentials/{credential_id}:renew`, then approve without `renewal`.
      */
     renew_on_decide?: boolean;
+    /**
+     * How long a plain renewal grants (an ISO 8601 duration): approving moves the end date to now plus this, never earlier than it is. Null: a renewal cannot extend an end date that has passed, so the reviewer must set `expires_at`.
+     */
+    renewal_period?: (string | null);
 };
 

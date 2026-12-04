@@ -44,6 +44,7 @@ from jentic_one.admin.services.errors import (
     HeldExecutionForbiddenError,
     HeldExecutionJobNotHeldError,
     HeldExecutionNotFoundError,
+    HeldExecutionRenewalConflictError,
     HeldExecutionRenewalForbiddenError,
     HeldExecutionRenewalInvalidError,
     HeldExecutionRenewalUnavailableError,
@@ -64,6 +65,7 @@ from jentic_one.admin.services.schemas.jobs import JobResultView
 from jentic_one.shared.agent_text import clean_agent_text
 from jentic_one.shared.auth.grant_policy import GrantPolicy, grant_end_reason
 from jentic_one.shared.auth.grant_renewal import (
+    GrantRenewalConflictError,
     GrantRenewalPolicy,
     GrantRenewalRefusedError,
     GrantRenewerProtocol,
@@ -215,8 +217,9 @@ class HeldExecutionService:
         reason = grant_end_reason(GrantPolicy.from_row(binding))
         return RenewalContextView(
             expired_reason=reason.value if reason is not None else None,
-            last_used_at=binding.last_attempted_use_at,
+            last_attempted_use_at=binding.last_attempted_use_at,
             expires_at=binding.expires_at,
+            renewal_period=binding.renewal_period,
             max_idle_period=binding.max_idle_period,
             idle_warning=binding.idle_warning,
             after_expiry=binding.after_expiry,
@@ -511,6 +514,9 @@ class HeldExecutionService:
             )
         except GrantRenewalRefusedError as exc:
             raise _renewal_forbidden() from exc
+        except GrantRenewalConflictError as exc:
+            # Nothing was written, and the hold stays pending to be decided again.
+            raise HeldExecutionRenewalConflictError(str(exc), extensions=exc.extensions) from exc
 
     @staticmethod
     async def _require_filed(

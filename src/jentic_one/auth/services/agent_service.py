@@ -38,6 +38,7 @@ from jentic_one.auth.repos import (
     CredentialRefRepository,
 )
 from jentic_one.auth.services.agent_permission_ceiling import check_agent_permission_grant
+from jentic_one.auth.services.binding_update import plan_binding_update
 from jentic_one.auth.services.errors import (
     ActorNotFoundError,
     AgentAlreadyOwnedError,
@@ -45,6 +46,8 @@ from jentic_one.auth.services.errors import (
     ClaimTokenInvalidError,
     CredentialBindingConflictError,
     CredentialBindingNotFoundError,
+    CredentialBindingSelfRenewalError,
+    CredentialBindingSuspendedForRenewalError,
     CredentialNotVisibleError,
     InvalidOwnerError,
     InvalidTransitionError,
@@ -71,14 +74,7 @@ from jentic_one.shared.auth.agent_permission_ceiling import (
     cap_agent_permissions,
 )
 from jentic_one.shared.auth.binding_write import guard_binding_write
-from jentic_one.shared.auth.expiry import as_utc
-from jentic_one.shared.auth.grant_limits import (
-    GrantEndDatePassedError,
-    check_grant_limits,
-    kept_expiry,
-    new_grant_policy,
-    renewal_idle_period,
-)
+from jentic_one.shared.auth.grant_limits import new_grant_policy
 from jentic_one.shared.auth.grant_policy import (
     GRANT_POLICY_FIELDS,
     UNSET,
@@ -88,6 +84,7 @@ from jentic_one.shared.auth.grant_policy import (
     expiry_warning_due,
     idle_warning_due,
 )
+from jentic_one.shared.auth.grant_renewal import GrantRenewalPolicy
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import (
     AGENTS_READ,
@@ -999,6 +996,8 @@ class AgentService:
         credential_id: str,
         identity: Identity,
         expires_at: datetime | Unset | None = UNSET,
+        expires_in: int | Unset = UNSET,
+        renewal_period: int | Unset | None = UNSET,
         max_idle_period: int | Unset | None = UNSET,
         idle_warning: bool = False,
         max_quota: int | Unset | None = UNSET,
@@ -1007,16 +1006,22 @@ class AgentService:
         """Create a direct agent↔credential binding.
 
         Verifies the caller can see the target credential before writing the
-        binding (control-DB lookup). ``expires_at`` (already validated as a
-        future time by the web layer) ends the binding then; ``None`` never
-        expires. A request that sets none of the limits (all ``UNSET``) gets
-        the org's default policy; whatever it sets must be within the org's
+        binding (control-DB lookup). ``expires_in`` (a lifetime) is the
+        preferred way to set the end date: ``expires_at = now + expires_in`` and
+        ``renewal_period = expires_in``, from one server-side clock reading.
+        ``expires_at`` (already validated as a future time by the web layer)
+        ends the binding then, and ``renewal_period`` defaults to the time from
+        now to it; ``None`` never expires. An explicit ``renewal_period`` is
+        kept. A request that sets none of the limits (all ``UNSET``) gets the
+        org's default policy; whatever it sets must be within the org's
         maximums (``GrantPolicyLimitError`` otherwise).
         """
         policy = new_grant_policy(
             self._ctx.config.grant_expiry,
             now=datetime.now(UTC),
             expires_at=expires_at,
+            expires_in=expires_in,
+            renewal_period=renewal_period,
             max_idle_period=max_idle_period,
             max_quota=max_quota,
         )
@@ -1047,6 +1052,7 @@ class AgentService:
                     credential_id=credential_id,
                     created_by=identity.sub,
                     expires_at=policy.expires_at,
+                    renewal_period=policy.renewal_period,
                     max_idle_period=policy.max_idle_period,
                     idle_warning=idle_warning,
                     max_quota=policy.max_quota,
@@ -1267,11 +1273,16 @@ class AgentService:
         """Check ``identity`` may renew the binding; return its agent and credential.
 
         Renewing re-grants the credential, so it takes the checks of resuming
-        a binding: a human (never an agent), the agent's owner or an
+        a binding: a human (never an agent; the agent itself gets
+        ``CredentialBindingSelfRenewalError``), the agent's owner or an
         ``org:admin`` (else ``ActorNotFoundError``), and the credential's owner
         or an ``org:admin`` (else ``CredentialNotVisibleError``). The renew
         endpoint and a ``grant_renewal`` decision both go through here.
         """
+        if self._is_own_binding(agent_id, identity):
+            # Only an operator renews or edits an agent's access; say so rather
+            # than 404 (an agent's own `/me` shows the same binding).
+            raise CredentialBindingSelfRenewalError(agent_id, credential_id)
         if identity.actor_type != ActorType.USER:
             raise CredentialNotVisibleError(credential_id)
         agent = await self._load_binding_agent(agent_id, identity=identity)
@@ -1283,50 +1294,44 @@ class AgentService:
             raise CredentialNotVisibleError(credential_id)
         return agent, ref
 
-    async def _write_renewal(
+    async def _write_change(
         self,
         session: AsyncSession,
         *,
         agent: AgentView,
         ref: Any,
         credential_id: str,
-        policy: dict[str, Any],
+        change: GrantRenewalPolicy,
         identity: Identity,
-        expires_at: datetime | Unset | None,
-        max_idle_period: int | Unset | None,
-    ) -> AgentCredentialBinding:
-        """Renew the binding in ``session``: defaults, the write, audit and event."""
+        renew: bool,
+    ) -> tuple[AgentCredentialBinding, bool]:
+        """Apply a PATCH (or a ``:renew``, with ``change`` as overrides) in ``session``.
+
+        Every check runs before the write, so a refused change writes nothing.
+        Returns the binding and whether anything was written (a PATCH that sets
+        nothing on a live binding writes, audits and announces nothing).
+        """
         agent_id = agent.id
-        before = await AgentCredentialBindingRepository.get(
+        before = await AgentCredentialBindingRepository.get_for_update(
             session, agent_id=agent_id, credential_id=credential_id
         )
         if before is None:
             raise CredentialBindingNotFoundError(agent_id, credential_id)
+        if renew and before.suspended:
+            # A 200 would read as "works again" while the broker still refuses every call.
+            raise CredentialBindingSuspendedForRenewalError(agent_id, credential_id)
         before_policy = _audit_policy(before)
-        now = datetime.now(UTC)
-        if isinstance(expires_at, Unset):
-            if before.expires_at is not None and as_utc(before.expires_at) <= now:
-                # Keeping a passed end date would leave the binding ended.
-                raise GrantEndDatePassedError(before.expires_at)
-            default_end = kept_expiry(
-                self._ctx.config.grant_expiry, now=now, expires_at=before.expires_at
-            )
-            if not isinstance(default_end, Unset):
-                policy["expires_at"] = default_end
-        if isinstance(max_idle_period, Unset):
-            # Like the end date: under an org maximum, the binding's own idle
-            # limit is capped, and one with none takes the org's.
-            default_idle = renewal_idle_period(
-                self._ctx.config.grant_expiry, current=before.max_idle_period
-            )
-            if not isinstance(default_idle, Unset):
-                policy["max_idle_period"] = default_idle
-        await AgentCredentialBindingRepository.renew(
-            session,
-            agent_id=agent_id,
-            credential_id=credential_id,
-            policy=policy,
-            now=now,
+        plan = plan_binding_update(
+            before,
+            change,
+            now=datetime.now(UTC),
+            config=self._ctx.config.grant_expiry,
+            renew=renew,
+        )
+        if not plan.values:
+            return before, False
+        await AgentCredentialBindingRepository.update(
+            session, agent_id=agent_id, credential_id=credential_id, values=plan.values
         )
         await session.refresh(before)
         binding = before
@@ -1340,7 +1345,7 @@ class AgentService:
             target_parent_id=agent_id,
             before=before_policy,
             after=_audit_policy(binding),
-            reason="renew_credential_binding",
+            reason="renew_credential_binding" if renew else "update_credential_binding",
             origin=identity.origin.value,
         )
         await emit_event_best_effort(
@@ -1348,7 +1353,8 @@ class AgentService:
             type=EventType.CREDENTIAL_BOUND_TO_AGENT,
             severity=EventSeverity.INFO,
             summary=(
-                f"Credential {summary_label(ref.name, credential_id)} binding renewed for "
+                f"Credential {summary_label(ref.name, credential_id)} binding "
+                f"{'renewed' if renew else 'updated'} for "
                 f"agent {summary_label(agent.name, agent_id)}"
             ),
             data={"agent_id": agent_id, "credential_id": credential_id},
@@ -1356,90 +1362,11 @@ class AgentService:
             actor_id=identity.sub,
             actor_type=identity.actor_type.value,
         )
-        return binding
+        return binding, True
 
-    async def renew_credential(
-        self,
-        agent_id: str,
-        *,
-        credential_id: str,
-        identity: Identity,
-        expires_at: datetime | Unset | None = UNSET,
-        max_idle_period: int | Unset | None = UNSET,
-        idle_warning: bool | Unset = UNSET,
-        max_quota: int | Unset | None = UNSET,
-        after_expiry: AfterExpiry | Unset = UNSET,
-        session: AsyncSession | None = None,
+    async def _changed_view(
+        self, binding: AgentCredentialBinding, *, ref: Any, agent_id: str, credential_id: str
     ) -> CredentialBindingView:
-        """Re-certify a binding: set, move or clear its limits, and restart its idle clock.
-
-        Each limit passed is set (``None`` clears it). An end date left out
-        stays as it is, capped at the org's maximum (a binding with none takes
-        the maximum, or keeps none without one); one that has passed is
-        refused (:class:`GrantEndDatePassedError`), since keeping it would
-        leave the binding ended. An idle limit
-        left out stays as it is, capped at the org's maximum (a binding with
-        none takes the org's default, or the maximum); any other limit left
-        out stays as it is.
-        Every renewal restarts the idle clock (``renewed_at``) and restores
-        the use count, so renewing with no change re-certifies the binding.
-
-        Renewing re-grants the credential, so it takes exactly the checks of
-        :meth:`resume_credential`: the agent check, the credential-ownership
-        check, and an agent can never renew its own binding. It never touches
-        ``suspended``. Audited with before/after, and broker caches are
-        invalidated so the new policy applies on the next call.
-
-        With ``session``, the renewal is written in the caller's admin
-        transaction (a held call's decision, so the renewal and the decision
-        commit or roll back together), and invalidating the broker caches
-        after it commits is the caller's job.
-        """
-        policy: dict[str, Any] = {}
-        if not isinstance(expires_at, Unset):
-            policy["expires_at"] = expires_at
-        if not isinstance(max_idle_period, Unset):
-            policy["max_idle_period"] = max_idle_period
-        if not isinstance(idle_warning, Unset):
-            policy["idle_warning"] = idle_warning
-        if not isinstance(max_quota, Unset):
-            policy["max_quota"] = max_quota
-        if not isinstance(after_expiry, Unset):
-            policy["after_expiry"] = after_expiry.value
-        # The org's maximums apply to the limits this renewal sets.
-        check_grant_limits(
-            self._ctx.config.grant_expiry,
-            now=datetime.now(UTC),
-            expires_at=expires_at,
-            max_idle_period=max_idle_period,
-        )
-        agent, ref = await self._require_renewable(
-            agent_id, credential_id=credential_id, identity=identity
-        )
-        if session is None:
-            async with self._ctx.admin_db.transaction() as own:
-                binding = await self._write_renewal(
-                    own,
-                    agent=agent,
-                    ref=ref,
-                    credential_id=credential_id,
-                    policy=policy,
-                    identity=identity,
-                    expires_at=expires_at,
-                    max_idle_period=max_idle_period,
-                )
-            self._ctx.invalidate_broker_caches(agent_id=agent_id, credential_id=credential_id)
-        else:
-            binding = await self._write_renewal(
-                session,
-                agent=agent,
-                ref=ref,
-                credential_id=credential_id,
-                policy=policy,
-                identity=identity,
-                expires_at=expires_at,
-                max_idle_period=max_idle_period,
-            )
         view = CredentialBindingView.model_validate(binding)
         view.name = ref.name
         view.serves = [
@@ -1453,6 +1380,108 @@ class AgentService:
             )
         _apply_last_use(view, last_uses)
         return view
+
+    async def update_credential_binding(
+        self,
+        agent_id: str,
+        *,
+        credential_id: str,
+        identity: Identity,
+        change: GrantRenewalPolicy,
+    ) -> CredentialBindingView:
+        """Edit a binding's limits (PATCH): change exactly the fields ``change`` sets.
+
+        A field left out is never touched, capped or defaulted; ``None`` clears
+        a nullable one. It never changes ``renewed_at``, the idle clock,
+        ``suspended``, or ``quota_remaining`` (except to keep it within a new
+        ``max_quota``): restarting a grant is ``:renew``. The org's maximums
+        apply to the fields sent. A change that leaves an ended binding ended
+        is refused (:class:`CredentialBindingStillExpiredError`); one that ends
+        a live binding is allowed, so access can be cut short on purpose.
+
+        Editing re-grants the credential, so it takes exactly the checks of
+        :meth:`resume_credential`, and an agent can never edit its own binding.
+        Audited with before/after; broker caches are invalidated so the new
+        limits apply on the next call.
+        """
+        agent, ref = await self._require_renewable(
+            agent_id, credential_id=credential_id, identity=identity
+        )
+        async with self._ctx.admin_db.transaction() as session:
+            binding, written = await self._write_change(
+                session,
+                agent=agent,
+                ref=ref,
+                credential_id=credential_id,
+                change=change,
+                identity=identity,
+                renew=False,
+            )
+        if written:
+            self._ctx.invalidate_broker_caches(agent_id=agent_id, credential_id=credential_id)
+        return await self._changed_view(
+            binding, ref=ref, agent_id=agent_id, credential_id=credential_id
+        )
+
+    async def renew_credential(
+        self,
+        agent_id: str,
+        *,
+        credential_id: str,
+        identity: Identity,
+        overrides: GrantRenewalPolicy | None = None,
+        session: AsyncSession | None = None,
+    ) -> CredentialBindingView:
+        """Restart a grant (``:renew``): the one action that does.
+
+        In one transaction it sets ``renewed_at`` to now (restarting the idle
+        clock), restores ``quota_remaining`` to ``max_quota``, moves
+        ``expires_at`` to ``max(current, now + renewal_period)`` (capped at the
+        org's maximum from now; never shorter than it was), and clears the
+        warning markers. Calling it again simply restarts the grant from now.
+        It never changes ``suspended`` (409 while suspended) and never
+        resumes a binding.
+
+        ``overrides`` are applied after the renewal with PATCH rules, as a
+        ``grant_renewal`` decision's fresh limits; if the binding is still
+        ended afterwards, nothing is written
+        (:class:`CredentialBindingStillExpiredError`).
+
+        It takes the checks of :meth:`resume_credential`, and an agent can
+        never renew its own binding. With ``session`` the renewal is written
+        in the caller's admin transaction (a held call's decision, so the
+        renewal and the decision commit or roll back together), and
+        invalidating the broker caches after it commits is the caller's job.
+        """
+        agent, ref = await self._require_renewable(
+            agent_id, credential_id=credential_id, identity=identity
+        )
+        change = overrides if overrides is not None else GrantRenewalPolicy()
+        if session is None:
+            async with self._ctx.admin_db.transaction() as own:
+                binding, _ = await self._write_change(
+                    own,
+                    agent=agent,
+                    ref=ref,
+                    credential_id=credential_id,
+                    change=change,
+                    identity=identity,
+                    renew=True,
+                )
+            self._ctx.invalidate_broker_caches(agent_id=agent_id, credential_id=credential_id)
+        else:
+            binding, _ = await self._write_change(
+                session,
+                agent=agent,
+                ref=ref,
+                credential_id=credential_id,
+                change=change,
+                identity=identity,
+                renew=True,
+            )
+        return await self._changed_view(
+            binding, ref=ref, agent_id=agent_id, credential_id=credential_id
+        )
 
     async def get_permissions(self, agent_id: str, *, identity: Identity) -> list[str]:
         await self.get_agent(agent_id, identity=identity)
@@ -1821,18 +1850,13 @@ class AgentService:
 
 
 def _apply_last_use(view: CredentialBindingView, last_uses: list[ApiLastUseRow]) -> None:
-    """Set the binding's overall and per-API "last used" from execution records.
+    """Set the binding's per-API "last call to <API>" from execution records.
 
-    The overall value is the later of the recorded executions and the
-    binding's own ``last_attempted_use_at`` (the idle clock, stamped about hourly), so
-    "last used" stays current while the idle limit reads only the column.
+    The binding's own ``last_attempted_use_at`` (the idle clock) is read from the
+    row and is not mixed with these: one is when the agent last tried, the other
+    when a call to each API was last recorded.
     """
     own = [r for r in last_uses if r.credential_id == view.credential_id]
-    view.last_used_at = max(
-        [r.last_used_at for r in own]
-        + ([view.idle_clock_used_at] if view.idle_clock_used_at is not None else []),
-        default=None,
-    )
     view.last_used_by_api = [
         ApiLastUseView(
             api_vendor=r.api_vendor,

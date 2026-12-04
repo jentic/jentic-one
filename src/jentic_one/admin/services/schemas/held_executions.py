@@ -58,10 +58,11 @@ class RenewalContextView(BaseModel):
 
     #: Which limit ended it (``end_date``, ``idle``, ``uses``); None if renewed since.
     expired_reason: str | None = None
-    #: Its last recorded use (the idle clock's stamp); None if never used.
-    last_used_at: datetime | None = None
-    #: Its current policy.
+    #: When the agent last attempted a call through it (the idle clock's stamp); None if never.
+    last_attempted_use_at: datetime | None = None
+    #: Its current policy; ``renewal_period`` is what a plain renewal would grant (seconds).
     expires_at: datetime | None = None
+    renewal_period: int | None = None
     max_idle_period: int | None = None
     idle_warning: bool = False
     after_expiry: str = "hold"

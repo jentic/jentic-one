@@ -159,11 +159,12 @@ export interface CredentialBindingEntity {
 	quotaRemaining?: number | null;
 	/** When it was granted or last renewed (restarts the idle clock). */
 	renewedAt?: string | null;
-	/** When the agent last made a call through this credential, whatever its
-	 * outcome; null when it never has. Absent when the server doesn't report it,
-	 * so the UI claims nothing either way. */
-	lastUsedAt?: string | null;
-	/** The same, per API called through the credential, most recent first. */
+	/** When the agent last attempted a call through this credential (the idle
+	 * clock's stamp, refused and failed attempts included); null when it never
+	 * has. Absent when the server doesn't report it. Not a record of calls: that
+	 * is {@link lastUsedByApi}. */
+	lastAttemptedUseAt?: string | null;
+	/** When a call to each API was last recorded through the credential, most recent first. */
 	lastUsedByApi?: ApiLastUseEntity[];
 	serves: ServedApiEntity[];
 }

@@ -202,7 +202,7 @@ function bindingToEntity(r: CredentialBindingResponse): CredentialBindingEntity 
 		maxQuota: r.max_quota ?? null,
 		quotaRemaining: r.quota_remaining ?? null,
 		renewedAt: r.renewed_at ?? null,
-		lastUsedAt: r.last_used_at,
+		lastAttemptedUseAt: r.last_attempted_use_at,
 		lastUsedByApi: r.last_used_by_api?.map((u) => ({
 			vendor: u.api_vendor,
 			name: u.api_name ?? null,

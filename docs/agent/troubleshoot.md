@@ -131,8 +131,10 @@ operator can renew it. Don't try a new connect: while the expired binding
 stands, `jentic connect` / `request_connection` for the same agent and API
 returns 409 `connect_session_binding_expired`, and the expired binding no
 longer lets the agent read the credential. Ask the operator whether they'll
-renew it. They can set a new end date (or clear it) with
-`PATCH /agents/{agent_id}/credentials/{credential_id}` (`agents:write`), or
+renew it. They can renew it with
+`POST /agents/{agent_id}/credentials/{credential_id}:renew` (`agents:write`;
+the 403 body's `renewal_period` says how long that grants), set a new end date
+(or clear it) with `PATCH /agents/{agent_id}/credentials/{credential_id}`, or
 remove the binding. A binding that is both suspended and expired is reported
 as suspended. The binding works again on the next call after renewal;
 nothing needs to restart.

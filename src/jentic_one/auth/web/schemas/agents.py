@@ -5,10 +5,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from jentic_one.shared.auth.grant_policy import (
     AFTER_EXPIRY_DESCRIPTION,
+    LAST_ATTEMPTED_USE_DESCRIPTION,
     MAX_QUOTA,
     WARNING_DESCRIPTION,
     AfterExpiry,
@@ -18,6 +19,7 @@ from jentic_one.shared.iso_duration import (
     IdlePeriodRequest,
     IdlePeriodResponse,
     IsoDurationResponse,
+    LifetimeRequest,
 )
 from jentic_one.shared.schemas import ServedApiRef
 from jentic_one.shared.web import openapi_examples as ex
@@ -49,22 +51,34 @@ _BINDING_EXPIRES_AT_DESCRIPTION = (
     "When the binding stops authorizing calls (RFC 3339, in the future). After this"
     " moment the broker refuses the agent's calls through it with 403"
     " `credential_binding_expired`, whatever its token. The binding keeps its permission"
-    " rules; an owner renews it by setting a later time or null."
+    " rules; an owner renews it with `:renew`, or PATCHes a later time or null."
+)
+
+_BINDING_EXPIRES_IN_DESCRIPTION = (
+    "How long the binding lasts from now, as an ISO 8601 duration of weeks, days, hours,"
+    " minutes or seconds (PT1S to P999D, e.g. P30D; no years or months)."
+)
+
+_BINDING_RENEWAL_PERIOD_DESCRIPTION = (
+    "How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves"
+    " `expires_at` to now plus this (never earlier than it already is, and capped at the"
+    " org's maximum). Null: `:renew` cannot extend the end date."
 )
 
 _BINDING_IDLE_WARNING_DESCRIPTION = WARNING_DESCRIPTION
 
 _BINDING_QUOTA_DESCRIPTION = (
     "How many calls the binding allows before it ends (1 is single use); each authorized"
-    " call takes one, whatever the upstream answers, and renewing restores the count."
+    " call that goes out to the upstream takes one, whatever it answers (a call the"
+    " permission rules refuse takes none), and `:renew` restores the count."
 )
 
 _BINDING_IDLE_DESCRIPTION = (
     "Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D"
     " to P999D, e.g. P14D; no years or months): the binding ends"
     " once it has gone this long without a call, and the broker then refuses calls"
-    " through it with 403 `credential_binding_expired`. Each call restarts the clock"
-    " (counted at most about hourly), and so does every renewal; a binding that is never"
+    " through it with 403 `credential_binding_expired`. Each attempted call restarts the"
+    " clock (counted at most about hourly), and so does `:renew`; a binding that is never"
     " used ends one idle period after it was granted."
 )
 
@@ -226,9 +240,14 @@ class CredentialBindingResponse(BaseModel):
         ),
         examples=[_EX_EXPIRES_AT],
     )
+    renewal_period: IsoDurationResponse | None = Field(
+        default=None,
+        description=_BINDING_RENEWAL_PERIOD_DESCRIPTION,
+        examples=["P30D"],
+    )
     expired: bool = Field(
         default=False,
-        description="Whether `expires_at` has passed.",
+        description="Whether any limit of the binding has been reached (see `expired_reason`).",
         examples=[False],
     )
     expired_reason: GrantEndReason | None = Field(
@@ -256,8 +275,9 @@ class CredentialBindingResponse(BaseModel):
     renewed_at: datetime | None = Field(
         default=None,
         description=(
-            "When the binding was granted or last renewed (RFC 3339); the idle clock"
-            " restarts at the later of this and its last use."
+            "When the binding was granted or last renewed with `:renew` (RFC 3339); the idle"
+            " clock restarts at the later of this and `last_attempted_use_at`. PATCH never"
+            " changes it."
         ),
         examples=[_EX_EXPIRES_AT],
     )
@@ -290,19 +310,17 @@ class CredentialBindingResponse(BaseModel):
     serves: list[ServedApiRef] = Field(
         default=[], description="The APIs the bound credential serves; empty if unresolvable."
     )
-    last_used_at: datetime | None = Field(
+    last_attempted_use_at: datetime | None = Field(
         default=None,
-        description=(
-            "When the agent last made a call through this credential, whatever its outcome"
-            " (RFC 3339); null if it never has."
-        ),
+        description=LAST_ATTEMPTED_USE_DESCRIPTION,
         examples=["2026-02-03T14:05:00Z"],
     )
     last_used_by_api: list[ApiLastUseResponse] = Field(
         default=[],
         description=(
             "`last_used_at` per API the agent called through this credential, most recent"
-            " first; a vendor-wide credential has one entry per API used."
+            " first (from the recorded calls); a vendor-wide credential has one entry per"
+            " API used."
         ),
     )
 
@@ -506,13 +524,13 @@ class ApiKeyHistoryResponse(BaseModel):
 
 
 class CredentialBindingPatchRequest(BaseModel):
-    """Request body for renewing a credential binding: re-certify it, and change its limits.
+    """Request body for editing a credential binding: change exactly the fields sent.
 
-    Every renewal restarts the binding's idle clock. Each limit sent is set, and
-    null clears it; an absent field is never read as clearing. A limit left out
-    stays as it is; a kept end date or idle limit is capped at the org's
-    maximum. An empty body re-certifies: it restarts the idle clock and
-    restores the uses, and leaves the end date alone.
+    A field left out is never touched, capped or defaulted. Where a field is
+    nullable, `null` clears it. PATCH never changes `renewed_at`, the idle clock,
+    `suspended` or `quota_remaining` (except to keep it within a new `max_quota`):
+    restarting a grant is `POST …:renew`. An empty body changes nothing, and is
+    refused (409) when the binding has ended.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -521,12 +539,26 @@ class CredentialBindingPatchRequest(BaseModel):
         default=None,
         description=(
             _BINDING_EXPIRES_AT_DESCRIPTION
-            + " Send null to clear the end date. Left out, the binding keeps its end date,"
-            " capped at the org's maximum from now; one with no end date takes the maximum,"
-            " or keeps none without one. One that has passed must be replaced (422"
-            " grant_end_date_passed)."
+            + " Send null to clear the end date; leave it out to keep it. Not allowed with"
+            " `expires_in`."
         ),
         examples=[_EX_EXPIRES_AT],
+    )
+    expires_in: LifetimeRequest | None = Field(
+        default=None,
+        description=(
+            _BINDING_EXPIRES_IN_DESCRIPTION
+            + " Sets `expires_at` to now plus this. Not nullable; leave it out to keep the end"
+            " date. Not allowed with `expires_at`."
+        ),
+        examples=["P30D"],
+    )
+    renewal_period: LifetimeRequest | None = Field(
+        default=None,
+        description=(
+            _BINDING_RENEWAL_PERIOD_DESCRIPTION + " Send null to clear it; leave it out to keep it."
+        ),
+        examples=["P30D"],
     )
     max_idle_period: IdlePeriodRequest | None = Field(
         default=None,
@@ -552,13 +584,36 @@ class CredentialBindingPatchRequest(BaseModel):
         le=MAX_QUOTA,
         description=(
             _BINDING_QUOTA_DESCRIPTION
-            + " Send null to remove the count; leave it out to keep it (every renewal"
-            " restores the uses left)."
+            + " Send null to remove the count (this also clears `quota_remaining`); leave it"
+            " out to keep it. If `quota_remaining` is above the new count it is lowered to"
+            " match; a binding that had no count starts with every use left."
         ),
         examples=[1],
     )
+    quota_remaining: int | None = Field(
+        default=None,
+        ge=0,
+        le=MAX_QUOTA,
+        description=(
+            "Set how many calls the binding still allows (0 to `max_quota`; 422 when the"
+            " binding has no `max_quota`). Not nullable; leave it out to keep it. Setting"
+            " 0 ends the binding."
+        ),
+        examples=[3],
+    )
 
     _check_expires_at = field_validator("expires_at")(_require_future)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_null_where_not_nullable(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for name in ("expires_in", "idle_warning", "after_expiry", "quota_remaining"):
+                if name in data and data[name] is None:
+                    raise ValueError(f"{name} cannot be null: leave it out to keep it")
+            if "expires_at" in data and "expires_in" in data:
+                raise ValueError("send either expires_at or expires_in, not both")
+        return data
 
 
 class CredentialBindRequest(BaseModel):
@@ -574,9 +629,30 @@ class CredentialBindRequest(BaseModel):
         default=None,
         description=_BINDING_EXPIRES_AT_DESCRIPTION
         + " Null for a binding that never expires (refused under an org maximum). A body"
-        " that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org's"
-        " default policy (`GET /agents/credentials:policy`; none unless the org sets one).",
+        " that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota`"
+        " gets the org's default policy (`GET /agents/credentials:policy`; none unless the"
+        " org sets one). Prefer `expires_in`: with only `expires_at`, `renewal_period` is"
+        " the time from the server's now to it. Not allowed with `expires_in`.",
         examples=[_EX_EXPIRES_AT],
+    )
+    expires_in: LifetimeRequest | None = Field(
+        default=None,
+        description=(
+            _BINDING_EXPIRES_IN_DESCRIPTION
+            + " Preferred over `expires_at`: the server sets `expires_at` to now plus this and"
+            " `renewal_period` to this, from one clock reading. Not nullable. Not allowed"
+            " with `expires_at`."
+        ),
+        examples=["P30D"],
+    )
+    renewal_period: LifetimeRequest | None = Field(
+        default=None,
+        description=(
+            _BINDING_RENEWAL_PERIOD_DESCRIPTION
+            + " Defaults to `expires_in`, or the time from now to `expires_at`; send it to"
+            " let a one-hour first grant renew for thirty days."
+        ),
+        examples=["P30D"],
     )
     max_idle_period: IdlePeriodRequest | None = Field(
         default=None,
@@ -602,6 +678,16 @@ class CredentialBindRequest(BaseModel):
     )
 
     _check_expires_at = field_validator("expires_at")(_require_future)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_end(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if "expires_in" in data and data["expires_in"] is None:
+                raise ValueError("expires_in cannot be null: leave it out")
+            if "expires_at" in data and "expires_in" in data:
+                raise ValueError("send either expires_at or expires_in, not both")
+        return data
 
 
 class JwksUpdateRequest(BaseModel):

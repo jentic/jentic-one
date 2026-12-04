@@ -37,8 +37,8 @@ import {
 	listVendors,
 	pollConnectSessionStatus,
 	rejectConnectSession,
-	renewCredentialBinding,
-	type BindingRenewal,
+	changeCredentialBinding,
+	type BindingChange,
 	startEditConnection,
 	startIntegrationConnect,
 	type VendorOperation,
@@ -509,7 +509,7 @@ export interface BindResult {
  * failed rules save doesn't — it lands in `rulesFailed` for a retry
  * ({@link useApplyBindingRules}). Caches are invalidated whatever the outcome,
  * so a run that fails partway still shows the binds that landed. Every binding
- * gets the same `expiresAt` (RFC 3339), worked out once when the run starts;
+ * gets the same `expiresIn` (seconds), worked out by the server for each bind;
  * `null` is a confirmed "No expiry", sent as such (see
  * {@link bindCredentialToAgentBlocked}).
  */
@@ -522,7 +522,8 @@ export function useBindCredentialToAgents() {
 			credentialId: string;
 			agentIds: readonly string[];
 			rules?: readonly PermissionRuleSchema[];
-			expiresAt?: string | null;
+			/** How long each lasts, in seconds; `null` is "No expiry". */
+			expiresIn?: number | null;
 			/** The idle limit in seconds, the same for every binding. */
 			maxIdlePeriod?: number | null;
 			/** Warn the owner before the access ends (its end date or idle limit). */
@@ -552,10 +553,11 @@ export function useBindCredentialToAgents() {
 }
 
 /**
- * Renew one binding (`PATCH /agents/{id}/credentials/{cid}`): restart its idle
- * clock and change the limits given (see {@link BindingRenewal}). Every surface
- * showing the binding refetches before the mutation settles, so its status
- * never reads "Expired" after a renewal.
+ * Renew one binding (`POST …:renew`: restart its idle clock, restore its uses,
+ * move its end date by its renewal period) and/or change the limits given
+ * (`PATCH`, see {@link BindingChange}): `renew: false` is an edit alone, which
+ * restarts nothing. Every surface showing the binding refetches before the
+ * mutation settles, so its status never reads "Expired" after a renewal.
  */
 export function useRenewCredentialBinding() {
 	const client = useQueryClient();
@@ -563,10 +565,10 @@ export function useRenewCredentialBinding() {
 	return useMutation<
 		string | null,
 		Error,
-		{ agentId: string; credentialId: string } & BindingRenewal
+		{ agentId: string; credentialId: string; renew: boolean } & BindingChange
 	>({
-		mutationFn: ({ agentId, credentialId, ...renewal }) =>
-			renewCredentialBinding(agentId, credentialId, renewal),
+		mutationFn: ({ agentId, credentialId, renew, ...change }) =>
+			changeCredentialBinding(agentId, credentialId, change, { renew }),
 		onSettled: (_res, _err, { agentId, credentialId }) =>
 			invalidateBindingSurfaces(client, credentialId, [agentId]),
 	});

@@ -550,8 +550,9 @@ async def list_credential_agents(
     Suspended bindings are included with their flag set and, when known, the
     reason (`api_deleted` when the credential's API was deleted).
     Expired bindings are included too, with `expires_at` and `expired` set.
-    Each row carries `last_used_at`: when that agent last made a call through
-    this credential (null if never).
+    Each row carries `last_attempted_use_at`: when that agent last attempted a
+    call through this credential (null if never), and `renewal_period`: what
+    `:renew` would grant.
     """
     data, has_more, next_cursor = await svc.list_agents(
         credential_id, cursor=cursor, limit=limit, identity=identity
@@ -568,6 +569,7 @@ async def list_credential_agents(
                 suspended_reason=row.suspended_reason,
                 rule_set_id=row.rule_set_id,
                 expires_at=row.expires_at,
+                renewal_period=row.renewal_period,
                 expired=(reason := grant_end_reason(row.policy())) is not None,
                 expired_reason=reason,
                 max_idle_period=row.max_idle_period,
@@ -576,7 +578,7 @@ async def list_credential_agents(
                 after_expiry=AfterExpiry(row.after_expiry),
                 max_quota=row.max_quota,
                 quota_remaining=row.quota_remaining,
-                last_used_at=row.last_used_at,
+                last_attempted_use_at=row.last_attempted_use_at,
             )
             for row in data
         ],

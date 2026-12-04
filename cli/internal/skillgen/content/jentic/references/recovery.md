@@ -201,7 +201,9 @@ conflicts. Read your access again and amend the request to fit. After the human 
   while the ended binding stands), and don't ask for a rule change:
   `show_access` reports the binding with `expired: true`, and
   `request_access_change` is refused for it. Ask your operator, then retry
-  once they renew it.
+  once they renew it. If the problem carries a `renewal_period` (an ISO 8601
+  duration such as `P30D`), tell your operator it is what a renewal would
+  give you.
 
   **By default you get a 202 first, not this 403.** The first call through
   an ended binding is *held for renewal*: the response is the held envelope

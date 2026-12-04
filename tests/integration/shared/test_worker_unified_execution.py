@@ -53,6 +53,9 @@ class _StaticInjector:
     def __init__(self, injection: InjectedAuth) -> None:
         self._injection = injection
 
+    async def take_use(self, **_: Any) -> None:
+        return None
+
     async def inject(
         self,
         *,

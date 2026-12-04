@@ -15,21 +15,6 @@ components:
         - stripe.com
         title: Api Id
         type: string
-    PathCredentialId:
-      description: ID of the credential.
-      examples:
-        example:
-          summary: Credential ID
-          value: cred_6968b39855d91a3561684b32
-      in: path
-      name: credential_id
-      required: true
-      schema:
-        description: ID of the credential.
-        examples:
-        - cred_6968b39855d91a3561684b32
-        title: Credential Id
-        type: string
     PathHeldExecutionId:
       description: ID of the held execution.
       examples:
@@ -210,7 +195,7 @@ components:
     Forbidden:
       content:
         application/problem+json:
-          example: &id330
+          example: &id283
             detail: The authenticated principal lacks the required permission.
             instance: /example/path
             status: 403
@@ -337,7 +322,7 @@ components:
     UnprocessableEntity:
       content:
         application/problem+json:
-          example: &id331
+          example: &id284
             detail: Request validation failed; see errors[] for details.
             errors:
             - detail: Field 'name' must not be blank.
@@ -691,7 +676,7 @@ components:
       additionalProperties: false
       description: Request body for replacing an agent's permissions.
       examples:
-      - &id286
+      - &id288
         permissions: &id006
         - apis:read
         - capabilities:execute
@@ -713,7 +698,7 @@ components:
     AgentPermissionsResponse:
       description: Response containing an agent's current permissions.
       examples:
-      - &id285
+      - &id287
         permissions: &id007
         - apis:read
         - capabilities:execute
@@ -826,7 +811,7 @@ components:
       additionalProperties: false
       description: Change an open session's ask; fields sent replace those parts, the rest stay.
       examples:
-      - &id316
+      - &id318
         reason: Also needs to label issues
         requested_permission_rules: &id011
         - comment: Lets the agent draft replies, never send them.
@@ -923,7 +908,7 @@ components:
     AmendSessionResponse:
       description: The session's new current revision.
       examples:
-      - &id317
+      - &id319
         revision_id: csr_6968b3983b8b91c75627bee6
         revision_number: 2
         session_id: cs_6968b3983b8b91c75627bee5
@@ -1024,7 +1009,7 @@ components:
     ApiImportRequest:
       description: Wrapper for a batch of import sources.
       examples:
-      - &id291
+      - &id293
         sources: &id016
         - api_name: stripe
           submitted_by: usr_6968b3987ee4c3ec0b4ee3b9
@@ -1055,7 +1040,7 @@ components:
     ApiImportResponse:
       description: Acknowledgement payload for an asynchronous import job.
       examples:
-      - &id292
+      - &id294
         _links: *id017
         job_id: job_6968b3985e8c9902207afaeb
         status: queued
@@ -1124,6 +1109,7 @@ components:
         digest: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
         expected_agent_id: agnt_6968b3984d1c238dbe7e2e29
         expires_at: '2026-12-31T23:59:00Z'
+        expires_in: P30D
         idle_warning: false
         key: example-secret
         kind: api_key
@@ -1136,6 +1122,7 @@ components:
           methods: *id009
           operations: *id010
           path: /v1/charges
+        renewal_period: P30D
         revision_id: csr_6968b3983b8b91c75627bee6
       properties:
         after_expiry:
@@ -1166,10 +1153,18 @@ components:
           - string
           - 'null'
         expires_at:
-          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org''s default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
+          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org''s default policy. Prefer `expires_in`: with only `expires_at`, the binding''s `renewal_period` is the time from the server''s now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
           examples:
           - '2026-12-31T23:59:00Z'
           format: date-time
+          type:
+          - string
+          - 'null'
+        expires_in:
+          description: 'How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding''s `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.'
+          examples:
+          - P30D
+          format: duration
           type:
           - string
           - 'null'
@@ -1220,6 +1215,14 @@ components:
             $ref: '#/components/schemas/PermissionRuleSchema'
           maxItems: 100
           type: array
+        renewal_period:
+          description: How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
+          - 'null'
         revision_id:
           description: The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
           examples:
@@ -1423,7 +1426,7 @@ components:
     ApiKeyResponse:
       description: Response containing a plaintext API key (shown once).
       examples:
-      - &id289
+      - &id291
         key: jak_example-secret
       properties:
         key:
@@ -1579,7 +1582,7 @@ components:
     ApiListResponse:
       description: Cursor-paginated list of APIs.
       examples:
-      - &id290
+      - &id292
         data: &id027
         - _links: *id026
           api:
@@ -1672,7 +1675,7 @@ components:
         this deployment. The public catalog of importable-but-not-yet-imported APIs
         is a separate surface (``GET /catalog``); the two are not blended.
       examples:
-      - &id293
+      - &id295
         _links: *id026
         api: *id028
         catalog_api_id: stripe.com
@@ -1831,7 +1834,7 @@ components:
     ApiRevisionListResponse:
       description: Cursor-paginated list of API revisions.
       examples:
-      - &id302
+      - &id304
         data: &id031
         - _links: *id030
           api: *id028
@@ -1875,7 +1878,7 @@ components:
     ApiRevisionResponse:
       description: Full API revision response.
       examples:
-      - &id303
+      - &id305
         _links: *id030
         api: *id028
         archived_at: '2026-01-20T14:05:00Z'
@@ -2192,7 +2195,7 @@ components:
       additionalProperties: false
       description: Partial update payload for an API's presentation fields.
       examples:
-      - &id294
+      - &id296
         description: 'Online payments platform: charges, customers, subscriptions and payouts.'
         display_name: Stripe
         icon_url: https://stripe.com/favicon.ico
@@ -2231,7 +2234,7 @@ components:
     AuditListResponse:
       description: Paginated list of audit entries.
       examples:
-      - &id306
+      - &id308
         data: &id033
         - action: update
           actor_id: usr_6968b3987ee4c3ec0b4ee3b9
@@ -2291,7 +2294,7 @@ components:
     AuditResponse:
       description: Audit entry representation in API responses.
       examples:
-      - &id307
+      - &id309
         action: update
         actor_id: usr_6968b3987ee4c3ec0b4ee3b9
         actor_session_id: 5f0c2a9e-3b7d-4c1a-9e8f-2d6b4a1c7e30
@@ -2850,6 +2853,7 @@ components:
         digest: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
         expected_agent_id: agnt_6968b3984d1c238dbe7e2e29
         expires_at: '2026-12-31T23:59:00Z'
+        expires_in: P30D
         idle_warning: false
         kind: basic
         max_idle_period: P14D
@@ -2862,6 +2866,7 @@ components:
           methods: *id009
           operations: *id010
           path: /v1/charges
+        renewal_period: P30D
         revision_id: csr_6968b3983b8b91c75627bee6
         username: svc-reporting
       properties:
@@ -2893,10 +2898,18 @@ components:
           - string
           - 'null'
         expires_at:
-          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org''s default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
+          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org''s default policy. Prefer `expires_in`: with only `expires_at`, the binding''s `renewal_period` is the time from the server''s now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
           examples:
           - '2026-12-31T23:59:00Z'
           format: date-time
+          type:
+          - string
+          - 'null'
+        expires_in:
+          description: 'How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding''s `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.'
+          examples:
+          - P30D
+          format: duration
           type:
           - string
           - 'null'
@@ -2947,6 +2960,14 @@ components:
             $ref: '#/components/schemas/PermissionRuleSchema'
           maxItems: 100
           type: array
+        renewal_period:
+          description: How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
+          - 'null'
         revision_id:
           description: The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
           examples:
@@ -2978,6 +2999,7 @@ components:
         digest: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
         expected_agent_id: agnt_6968b3984d1c238dbe7e2e29
         expires_at: '2026-12-31T23:59:00Z'
+        expires_in: P30D
         idle_warning: false
         kind: bearer
         max_idle_period: P14D
@@ -2989,6 +3011,7 @@ components:
           methods: *id009
           operations: *id010
           path: /v1/charges
+        renewal_period: P30D
         revision_id: csr_6968b3983b8b91c75627bee6
         token: example-secret
       properties:
@@ -3020,10 +3043,18 @@ components:
           - string
           - 'null'
         expires_at:
-          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org''s default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
+          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org''s default policy. Prefer `expires_in`: with only `expires_at`, the binding''s `renewal_period` is the time from the server''s now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
           examples:
           - '2026-12-31T23:59:00Z'
           format: date-time
+          type:
+          - string
+          - 'null'
+        expires_in:
+          description: 'How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding''s `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.'
+          examples:
+          - P30D
+          format: duration
           type:
           - string
           - 'null'
@@ -3064,6 +3095,14 @@ components:
             $ref: '#/components/schemas/PermissionRuleSchema'
           maxItems: 100
           type: array
+        renewal_period:
+          description: How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
+          - 'null'
         revision_id:
           description: The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
           examples:
@@ -3216,7 +3255,7 @@ components:
     BindingAccessResponse:
       description: A binding's permission rules plus the rest of what it grants.
       examples:
-      - &id323
+      - &id325
         data: &id049
         - _comment: Read-only access to charges.
           _system: false
@@ -3496,7 +3535,7 @@ components:
     CatalogListResponse:
       description: List of catalog entries plus status fields for the Discover status row.
       examples:
-      - &id309
+      - &id311
         catalog_total: 5231
         data: []
         has_more: true
@@ -3555,7 +3594,7 @@ components:
     CatalogRefreshResponse:
       description: Acknowledgement of a manifest refresh.
       examples:
-      - &id311
+      - &id313
         count: 5231
         status: refreshed
       properties:
@@ -3622,7 +3661,7 @@ components:
     ClaimRequest:
       description: Request body for claiming ownership of a self-registered agent.
       examples:
-      - &id287
+      - &id289
         token: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
       properties:
         token:
@@ -3712,7 +3751,7 @@ components:
     ConnectRequestBody:
       description: Request body for initiating a credential connect flow.
       examples:
-      - &id329
+      - &id331
         extra: &id057
           prompt: consent
         scopes: &id058
@@ -3845,7 +3884,7 @@ components:
     ConnectSessionListResponse:
       description: Cursor-paginated envelope of connect-session summaries.
       examples:
-      - &id312
+      - &id314
         data: &id060
         - agent_id: agnt_6968b3984d1c238dbe7e2e29
           connected_as: octocat
@@ -4080,7 +4119,7 @@ components:
     CredentialAgentListResponse:
       description: Paginated list of agents directly bound to a credential.
       examples:
-      - &id322
+      - &id324
         data: &id061
         - after_expiry: hold
           agent_id: agnt_6968b3984d1c238dbe7e2e29
@@ -4091,11 +4130,12 @@ components:
           expires_at: '2026-12-31T23:59:00Z'
           idle_expires_at: '2026-12-31T23:59:00Z'
           idle_warning: false
-          last_used_at: '2026-02-03T14:05:00Z'
+          last_attempted_use_at: '2026-02-03T14:05:00Z'
           max_idle_period: P14D
           max_quota: 1
           owner_id: usr_6968b3987ee4c3ec0b4ee3b9
           quota_remaining: 1
+          renewal_period: P30D
           rule_set_id: prs_6968b3987c22b63e87e79f05
           status: active
           suspended: false
@@ -4138,11 +4178,12 @@ components:
         expires_at: '2026-12-31T23:59:00Z'
         idle_expires_at: '2026-12-31T23:59:00Z'
         idle_warning: false
-        last_used_at: '2026-02-03T14:05:00Z'
+        last_attempted_use_at: '2026-02-03T14:05:00Z'
         max_idle_period: P14D
         max_quota: 1
         owner_id: usr_6968b3987ee4c3ec0b4ee3b9
         quota_remaining: 1
+        renewal_period: P30D
         rule_set_id: prs_6968b3987c22b63e87e79f05
         status: active
         suspended: false
@@ -4172,7 +4213,7 @@ components:
           type: string
         expired:
           default: false
-          description: 'Whether `expires_at` has passed: the agent cannot execute through this credential until the binding is renewed.'
+          description: 'Whether any limit of the binding has been reached: the agent cannot execute through this credential until the binding is renewed.'
           examples:
           - false
           type: boolean
@@ -4205,8 +4246,8 @@ components:
           examples:
           - false
           type: boolean
-        last_used_at:
-          description: When the agent last made a call through this credential, whatever its outcome (RFC 3339); null if it never has.
+        last_attempted_use_at:
+          description: When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
           examples:
           - '2026-02-03T14:05:00Z'
           format: date-time
@@ -4241,6 +4282,14 @@ components:
           - 1
           type:
           - integer
+          - 'null'
+        renewal_period:
+          description: 'How long each renewal grants (an ISO 8601 duration): `:renew` moves `expires_at` to now plus this. Null: a renewal cannot extend the end date.'
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
           - 'null'
         rule_set_id:
           description: Shared permission rule set this binding points at, if any. While attached, the set's ordered list is the binding's effective policy; null means the binding's inline rules apply.
@@ -4280,9 +4329,11 @@ components:
         after_expiry: hold
         credential_id: cred_6968b39855d91a3561684b32
         expires_at: '2026-12-31T23:59:00Z'
+        expires_in: P30D
         idle_warning: false
         max_idle_period: P14D
         max_quota: 1
+        renewal_period: P30D
       properties:
         after_expiry:
           $ref: '#/components/schemas/AfterExpiry'
@@ -4298,10 +4349,18 @@ components:
           minLength: 1
           type: string
         expires_at:
-          description: When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it by setting a later time or null. Null for a binding that never expires (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org's default policy (`GET /agents/credentials:policy`; none unless the org sets one).
+          description: 'When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent''s calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it with `:renew`, or PATCHes a later time or null. Null for a binding that never expires (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org''s default policy (`GET /agents/credentials:policy`; none unless the org sets one). Prefer `expires_in`: with only `expires_at`, `renewal_period` is the time from the server''s now to it. Not allowed with `expires_in`.'
           examples:
           - '2026-12-31T23:59:00Z'
           format: date-time
+          type:
+          - string
+          - 'null'
+        expires_in:
+          description: 'How long the binding lasts from now, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (PT1S to P999D, e.g. P30D; no years or months). Preferred over `expires_at`: the server sets `expires_at` to now plus this and `renewal_period` to this, from one clock reading. Not nullable. Not allowed with `expires_at`.'
+          examples:
+          - P30D
+          format: duration
           type:
           - string
           - 'null'
@@ -4312,7 +4371,7 @@ components:
           - false
           type: boolean
         max_idle_period:
-          description: 'Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each call restarts the clock (counted at most about hourly), and so does every renewal; a binding that is never used ends one idle period after it was granted. Omit for no idle limit.'
+          description: 'Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Omit for no idle limit.'
           examples:
           - P14D
           format: duration
@@ -4320,13 +4379,21 @@ components:
           - string
           - 'null'
         max_quota:
-          description: How many calls the binding allows before it ends (1 is single use); each authorized call takes one, whatever the upstream answers, and renewing restores the count. Omit for unlimited calls.
+          description: How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Omit for unlimited calls.
           examples:
           - 1
           maximum: 2147483647.0
           minimum: 1.0
           type:
           - integer
+          - 'null'
+        renewal_period:
+          description: 'How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org''s maximum). Null: `:renew` cannot extend the end date. Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days.'
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
           - 'null'
       required:
       - credential_id
@@ -4343,11 +4410,12 @@ components:
         expires_at: '2026-12-31T23:59:00Z'
         idle_expires_at: '2026-12-31T23:59:00Z'
         idle_warning: false
-        last_used_at: '2026-11-20T10:00:00Z'
+        last_attempted_use_at: '2026-11-20T10:00:00Z'
         max_idle_period: P14D
         max_quota: 1
         name: Stripe production key
         quota_remaining: 1
+        renewal_period: P30D
         rule_set_id: prs_6968b3987c22b63e87e79f05
         serves: &id062
         - api_name: stripe
@@ -4376,7 +4444,7 @@ components:
           type: string
         expired:
           default: false
-          description: Whether `expires_at` has passed; the agent cannot execute through an expired binding until its operator renews it.
+          description: Whether any limit has been reached; the agent cannot execute through an expired binding until its operator renews it.
           examples:
           - false
           type: boolean
@@ -4409,8 +4477,8 @@ components:
           examples:
           - false
           type: boolean
-        last_used_at:
-          description: When this agent last made a call through the binding; null if never.
+        last_attempted_use_at:
+          description: When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
           examples:
           - '2026-11-20T10:00:00Z'
           format: date-time
@@ -4445,6 +4513,14 @@ components:
           - 1
           type:
           - integer
+          - 'null'
+        renewal_period:
+          description: 'How long your operator''s `:renew` would grant (an ISO 8601 duration, e.g. P30D): tell them this when your access has ended. Null: a renewal cannot extend the end date.'
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
           - 'null'
         rule_set_id:
           description: ID of the shared permission rule set attached; null when inline rules apply.
@@ -4500,13 +4576,14 @@ components:
           id: acb_6968b3989a4f1c2e7d3b5a60
           idle_expires_at: '2026-12-31T23:59:00Z'
           idle_warning: false
-          last_used_at: '2026-02-03T14:05:00Z'
+          last_attempted_use_at: '2026-02-03T14:05:00Z'
           last_used_by_api:
           - *id063
           max_idle_period: P14D
           max_quota: 1
           name: Stripe production key
           quota_remaining: 1
+          renewal_period: P30D
           renewed_at: '2026-12-31T23:59:00Z'
           rule_set_id: prs_6968b3987c22b63e87e79f05
           serves:
@@ -4529,20 +4606,23 @@ components:
     CredentialBindingPatchRequest:
       additionalProperties: false
       description: |-
-        Request body for renewing a credential binding: re-certify it, and change its limits.
+        Request body for editing a credential binding: change exactly the fields sent.
 
-        Every renewal restarts the binding's idle clock. Each limit sent is set, and
-        null clears it; an absent field is never read as clearing. A limit left out
-        stays as it is; a kept end date or idle limit is capped at the org's
-        maximum. An empty body re-certifies: it restarts the idle clock and
-        restores the uses, and leaves the end date alone.
+        A field left out is never touched, capped or defaulted. Where a field is
+        nullable, `null` clears it. PATCH never changes `renewed_at`, the idle clock,
+        `suspended` or `quota_remaining` (except to keep it within a new `max_quota`):
+        restarting a grant is `POST …:renew`. An empty body changes nothing, and is
+        refused (409) when the binding has ended.
       examples:
       - &id282
         after_expiry: refuse
         expires_at: '2026-12-31T23:59:00Z'
+        expires_in: P30D
         idle_warning: true
         max_idle_period: P14D
         max_quota: 1
+        quota_remaining: 3
+        renewal_period: P30D
       properties:
         after_expiry:
           anyOf:
@@ -4552,10 +4632,18 @@ components:
           examples:
           - refuse
         expires_at:
-          description: When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it by setting a later time or null. Send null to clear the end date. Left out, the binding keeps its end date, capped at the org's maximum from now; one with no end date takes the maximum, or keeps none without one. One that has passed must be replaced (422 grant_end_date_passed).
+          description: When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it with `:renew`, or PATCHes a later time or null. Send null to clear the end date; leave it out to keep it. Not allowed with `expires_in`.
           examples:
           - '2026-12-31T23:59:00Z'
           format: date-time
+          type:
+          - string
+          - 'null'
+        expires_in:
+          description: How long the binding lasts from now, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (PT1S to P999D, e.g. P30D; no years or months). Sets `expires_at` to now plus this. Not nullable; leave it out to keep the end date. Not allowed with `expires_at`.
+          examples:
+          - P30D
+          format: duration
           type:
           - string
           - 'null'
@@ -4567,7 +4655,7 @@ components:
           - boolean
           - 'null'
         max_idle_period:
-          description: 'Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each call restarts the clock (counted at most about hourly), and so does every renewal; a binding that is never used ends one idle period after it was granted. Send null to remove the idle limit; leave it out to keep it.'
+          description: 'Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Send null to remove the idle limit; leave it out to keep it.'
           examples:
           - P14D
           format: duration
@@ -4575,13 +4663,30 @@ components:
           - string
           - 'null'
         max_quota:
-          description: How many calls the binding allows before it ends (1 is single use); each authorized call takes one, whatever the upstream answers, and renewing restores the count. Send null to remove the count; leave it out to keep it (every renewal restores the uses left).
+          description: How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Send null to remove the count (this also clears `quota_remaining`); leave it out to keep it. If `quota_remaining` is above the new count it is lowered to match; a binding that had no count starts with every use left.
           examples:
           - 1
           maximum: 2147483647.0
           minimum: 1.0
           type:
           - integer
+          - 'null'
+        quota_remaining:
+          description: Set how many calls the binding still allows (0 to `max_quota`; 422 when the binding has no `max_quota`). Not nullable; leave it out to keep it. Setting 0 ends the binding.
+          examples:
+          - 3
+          maximum: 2147483647.0
+          minimum: 0.0
+          type:
+          - integer
+          - 'null'
+        renewal_period:
+          description: 'How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org''s maximum). Null: `:renew` cannot extend the end date. Send null to clear it; leave it out to keep it.'
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
           - 'null'
       type: object
     CredentialBindingResponse:
@@ -4598,13 +4703,14 @@ components:
         id: acb_6968b3989a4f1c2e7d3b5a60
         idle_expires_at: '2026-12-31T23:59:00Z'
         idle_warning: false
-        last_used_at: '2026-02-03T14:05:00Z'
+        last_attempted_use_at: '2026-02-03T14:05:00Z'
         last_used_by_api: &id065
         - *id063
         max_idle_period: P14D
         max_quota: 1
         name: Stripe production key
         quota_remaining: 1
+        renewal_period: P30D
         renewed_at: '2026-12-31T23:59:00Z'
         rule_set_id: prs_6968b3987c22b63e87e79f05
         serves: &id066
@@ -4638,7 +4744,7 @@ components:
           type: string
         expired:
           default: false
-          description: Whether `expires_at` has passed.
+          description: Whether any limit of the binding has been reached (see `expired_reason`).
           examples:
           - false
           type: boolean
@@ -4676,8 +4782,8 @@ components:
           examples:
           - false
           type: boolean
-        last_used_at:
-          description: When the agent last made a call through this credential, whatever its outcome (RFC 3339); null if it never has.
+        last_attempted_use_at:
+          description: When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
           examples:
           - '2026-02-03T14:05:00Z'
           format: date-time
@@ -4686,14 +4792,14 @@ components:
           - 'null'
         last_used_by_api:
           default: []
-          description: '`last_used_at` per API the agent called through this credential, most recent first; a vendor-wide credential has one entry per API used.'
+          description: '`last_used_at` per API the agent called through this credential, most recent first (from the recorded calls); a vendor-wide credential has one entry per API used.'
           examples:
           - *id065
           items:
             $ref: '#/components/schemas/ApiLastUseResponse'
           type: array
         max_idle_period:
-          description: 'Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each call restarts the clock (counted at most about hourly), and so does every renewal; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.'
+          description: 'Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.'
           examples:
           - P14D
           format: duration
@@ -4701,7 +4807,7 @@ components:
           - string
           - 'null'
         max_quota:
-          description: How many calls the binding allows before it ends (1 is single use); each authorized call takes one, whatever the upstream answers, and renewing restores the count. Null for unlimited calls.
+          description: How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Null for unlimited calls.
           examples:
           - 1
           type:
@@ -4721,8 +4827,16 @@ components:
           type:
           - integer
           - 'null'
+        renewal_period:
+          description: 'How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org''s maximum). Null: `:renew` cannot extend the end date.'
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
+          - 'null'
         renewed_at:
-          description: When the binding was granted or last renewed (RFC 3339); the idle clock restarts at the later of this and its last use.
+          description: When the binding was granted or last renewed with `:renew` (RFC 3339); the idle clock restarts at the later of this and `last_attempted_use_at`. PATCH never changes it.
           examples:
           - '2026-12-31T23:59:00Z'
           format: date-time
@@ -4766,7 +4880,7 @@ components:
     CredentialCreateResponse:
       description: 'Create response: redacted + secret shown once.'
       examples:
-      - &id320
+      - &id322
         credential:
           active: true
           api:
@@ -4837,7 +4951,7 @@ components:
     CredentialListResponse:
       description: Paginated list of credentials.
       examples:
-      - &id319
+      - &id321
         data: &id068
         - *id067
         has_more: true
@@ -5151,7 +5265,7 @@ components:
     DenyRequest:
       description: Request body for denying an agent.
       examples:
-      - &id288
+      - &id290
         reason: Requested permissions exceed the agent's stated purpose.
       properties:
         reason:
@@ -6059,13 +6173,14 @@ components:
           id: acb_6968b3989a4f1c2e7d3b5a60
           idle_expires_at: '2026-12-31T23:59:00Z'
           idle_warning: false
-          last_used_at: '2026-02-03T14:05:00Z'
+          last_attempted_use_at: '2026-02-03T14:05:00Z'
           last_used_by_api:
           - *id063
           max_idle_period: P14D
           max_quota: 1
           name: Stripe production key
           quota_remaining: 1
+          renewal_period: P30D
           renewed_at: '2026-12-31T23:59:00Z'
           rule_set_id: prs_6968b3987c22b63e87e79f05
           serves:
@@ -6101,13 +6216,14 @@ components:
         id: acb_6968b3989a4f1c2e7d3b5a60
         idle_expires_at: '2026-12-31T23:59:00Z'
         idle_warning: false
-        last_used_at: '2026-02-03T14:05:00Z'
+        last_attempted_use_at: '2026-02-03T14:05:00Z'
         last_used_by_api: &id093
         - *id063
         max_idle_period: P14D
         max_quota: 1
         name: Stripe production key
         quota_remaining: 1
+        renewal_period: P30D
         renewed_at: '2026-12-31T23:59:00Z'
         rule_set_id: prs_6968b3987c22b63e87e79f05
         serves: &id094
@@ -6160,7 +6276,7 @@ components:
           type: string
         expired:
           default: false
-          description: Whether `expires_at` has passed.
+          description: Whether any limit of the binding has been reached (see `expired_reason`).
           examples:
           - false
           type: boolean
@@ -6198,8 +6314,8 @@ components:
           examples:
           - false
           type: boolean
-        last_used_at:
-          description: When the agent last made a call through this credential, whatever its outcome (RFC 3339); null if it never has.
+        last_attempted_use_at:
+          description: When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
           examples:
           - '2026-02-03T14:05:00Z'
           format: date-time
@@ -6208,14 +6324,14 @@ components:
           - 'null'
         last_used_by_api:
           default: []
-          description: '`last_used_at` per API the agent called through this credential, most recent first; a vendor-wide credential has one entry per API used.'
+          description: '`last_used_at` per API the agent called through this credential, most recent first (from the recorded calls); a vendor-wide credential has one entry per API used.'
           examples:
           - *id093
           items:
             $ref: '#/components/schemas/ApiLastUseResponse'
           type: array
         max_idle_period:
-          description: 'Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each call restarts the clock (counted at most about hourly), and so does every renewal; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.'
+          description: 'Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.'
           examples:
           - P14D
           format: duration
@@ -6223,7 +6339,7 @@ components:
           - string
           - 'null'
         max_quota:
-          description: How many calls the binding allows before it ends (1 is single use); each authorized call takes one, whatever the upstream answers, and renewing restores the count. Null for unlimited calls.
+          description: How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Null for unlimited calls.
           examples:
           - 1
           type:
@@ -6243,8 +6359,16 @@ components:
           type:
           - integer
           - 'null'
+        renewal_period:
+          description: 'How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org''s maximum). Null: `:renew` cannot extend the end date.'
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
+          - 'null'
         renewed_at:
-          description: When the binding was granted or last renewed (RFC 3339); the idle clock restarts at the later of this and its last use.
+          description: When the binding was granted or last renewed with `:renew` (RFC 3339); the idle clock restarts at the later of this and `last_attempted_use_at`. PATCH never changes it.
           examples:
           - '2026-12-31T23:59:00Z'
           format: date-time
@@ -6829,6 +6953,7 @@ components:
         digest: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
         expected_agent_id: agnt_6968b3984d1c238dbe7e2e29
         expires_at: '2026-12-31T23:59:00Z'
+        expires_in: P30D
         idle_warning: false
         kind: existing_credential
         max_idle_period: P14D
@@ -6840,6 +6965,7 @@ components:
           methods: *id009
           operations: *id010
           path: /v1/charges
+        renewal_period: P30D
         revision_id: csr_6968b3983b8b91c75627bee6
       properties:
         after_expiry:
@@ -6877,10 +7003,18 @@ components:
           - string
           - 'null'
         expires_at:
-          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org''s default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
+          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org''s default policy. Prefer `expires_in`: with only `expires_at`, the binding''s `renewal_period` is the time from the server''s now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
           examples:
           - '2026-12-31T23:59:00Z'
           format: date-time
+          type:
+          - string
+          - 'null'
+        expires_in:
+          description: 'How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding''s `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.'
+          examples:
+          - P30D
+          format: duration
           type:
           - string
           - 'null'
@@ -6921,6 +7055,14 @@ components:
             $ref: '#/components/schemas/PermissionRuleSchema'
           maxItems: 100
           type: array
+        renewal_period:
+          description: How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
+          - 'null'
         revision_id:
           description: The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
           examples:
@@ -7121,13 +7263,17 @@ components:
     GrantRenewalRequest:
       additionalProperties: false
       description: |-
-        Re-grant access for an ended binding, as the binding's renew endpoint does.
+        Re-grant access for an ended binding: `:renew` it, then apply these overrides.
 
-        Each limit sent is set, and null clears it; a limit left out stays as it
-        is, a kept end date or idle limit capped at the org's maximum. An empty
-        renewal re-certifies: it restarts the idle clock and restores the uses. A
-        binding whose end date has passed must be given a new one (422
-        ``grant_end_date_passed`` otherwise).
+        Approving first renews the binding as its `:renew` endpoint does (restarting
+        the idle clock, restoring the uses, and moving the end date forward by its
+        `renewal_period`), then applies each limit sent as a PATCH would: it is set,
+        and null clears it where the field is nullable; a limit left out stays as the
+        renewal left it. An empty renewal is a plain `:renew`. If the binding would
+        still be ended (for example its end date has passed and it has no
+        `renewal_period`, so the reviewer must send `expires_at`), the decision is
+        409 `held_execution_renewal_conflict`, nothing is written and the hold stays
+        pending.
       examples:
       - after_expiry: hold
         expires_at: '2026-02-15T09:30:00Z'
@@ -7143,7 +7289,7 @@ components:
           examples:
           - hold
         expires_at:
-          description: New end date (RFC 3339, in the future); null for no end date. Left out, the binding keeps its end date, capped at the org's maximum from now (one with none takes the maximum, or keeps none without one); refused when that date has passed.
+          description: New end date (RFC 3339, in the future); null for no end date. Left out, the end date is what the renewal gave it (its `renewal_period` from now, never earlier than it was).
           examples:
           - '2026-02-15T09:30:00Z'
           format: date-time
@@ -7158,7 +7304,7 @@ components:
           - boolean
           - 'null'
         max_idle_period:
-          description: New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D); null for none. Left out, the binding keeps its own, capped at the org's maximum.
+          description: New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D); null for none. Left out, the binding keeps its own.
           examples:
           - P14D
           format: duration
@@ -7166,7 +7312,7 @@ components:
           - string
           - 'null'
         max_quota:
-          description: New use count (1 is single use); null for unlimited calls. Left out, the binding keeps its count (every renewal restores the uses left).
+          description: New use count (1 is single use); null for unlimited calls. Left out, the binding keeps its count (the renewal restored the uses left).
           examples:
           - 1
           maximum: 2147483647.0
@@ -7259,11 +7405,12 @@ components:
           expired_reason: idle
           expires_at: '2026-01-10T00:00:00Z'
           idle_warning: false
-          last_used_at: '2026-01-01T09:30:00Z'
+          last_attempted_use_at: '2026-01-01T09:30:00Z'
           max_idle_period: P14D
           max_quota: 1
           quota_remaining: 0
           renew_on_decide: true
+          renewal_period: P30D
         request: &id115
           body: charge=ch_3MmlLrLkdIwHu7ix0snN0B15
           body_truncated: false
@@ -7847,11 +7994,12 @@ components:
         expired_reason: idle
         expires_at: '2026-01-10T00:00:00Z'
         idle_warning: false
-        last_used_at: '2026-01-01T09:30:00Z'
+        last_attempted_use_at: '2026-01-01T09:30:00Z'
         max_idle_period: P14D
         max_quota: 1
         quota_remaining: 0
         renew_on_decide: true
+        renewal_period: P30D
       properties:
         after_expiry:
           $ref: '#/components/schemas/AfterExpiry'
@@ -7886,8 +8034,8 @@ components:
           examples:
           - false
           type: boolean
-        last_used_at:
-          description: Its last recorded use; null if never used.
+        last_attempted_use_at:
+          description: When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
           examples:
           - '2026-01-01T09:30:00Z'
           format: date-time
@@ -7918,10 +8066,18 @@ components:
           - 'null'
         renew_on_decide:
           default: true
-          description: 'Whether approving with `renewal` renews the binding here. False where this deployment''s admin surface cannot renew (it runs apart from the control database), and `can_renew` is then unknown: renew the binding through `PATCH /agents/{agent_id}/credentials/{credential_id}`, then approve without `renewal`.'
+          description: 'Whether approving with `renewal` renews the binding here. False where this deployment''s admin surface cannot renew (it runs apart from the control database), and `can_renew` is then unknown: renew the binding through `POST /agents/{agent_id}/credentials/{credential_id}:renew`, then approve without `renewal`.'
           examples:
           - true
           type: boolean
+        renewal_period:
+          description: 'How long a plain renewal grants (an ISO 8601 duration): approving moves the end date to now plus this, never earlier than it is. Null: a renewal cannot extend an end date that has passed, so the reviewer must set `expires_at`.'
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
+          - 'null'
       type: object
     HeldRequestResponse:
       description: The held call exactly as it runs if approved (credentials are injected at run time).
@@ -8427,7 +8583,7 @@ components:
         The JWKS must contain at least one Ed25519 public key and must not
         contain any private key material.
       examples:
-      - &id283
+      - &id285
         jwks: &id123
           keys:
           - crv: Ed25519
@@ -8447,7 +8603,7 @@ components:
     LoginRequest:
       description: Credentials for login.
       examples:
-      - &id308
+      - &id310
         email: ada@example.com
         password: example-password
       properties:
@@ -10426,6 +10582,7 @@ components:
         digest: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
         expected_agent_id: agnt_6968b3984d1c238dbe7e2e29
         expires_at: '2026-12-31T23:59:00Z'
+        expires_in: P30D
         idle_warning: false
         kind: oauth
         max_idle_period: P14D
@@ -10437,6 +10594,7 @@ components:
           methods: *id009
           operations: *id010
           path: /v1/charges
+        renewal_period: P30D
         revision_id: csr_6968b3983b8b91c75627bee6
       properties:
         after_expiry:
@@ -10476,10 +10634,18 @@ components:
           - string
           - 'null'
         expires_at:
-          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org''s default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
+          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org''s default policy. Prefer `expires_in`: with only `expires_at`, the binding''s `renewal_period` is the time from the server''s now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
           examples:
           - '2026-12-31T23:59:00Z'
           format: date-time
+          type:
+          - string
+          - 'null'
+        expires_in:
+          description: 'How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding''s `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.'
+          examples:
+          - P30D
+          format: duration
           type:
           - string
           - 'null'
@@ -10521,6 +10687,14 @@ components:
             $ref: '#/components/schemas/PermissionRuleSchema'
           maxItems: 100
           type: array
+        renewal_period:
+          description: How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
+          - 'null'
         revision_id:
           description: The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
           examples:
@@ -10718,7 +10892,7 @@ components:
     OAuthGrantListResponse:
       description: A paginated list of OAuth grants.
       examples:
-      - &id284
+      - &id286
         data: &id162
         - agent_id: agnt_6968b3984d1c238dbe7e2e29
           agent_status: active
@@ -11074,7 +11248,7 @@ components:
         document and is hard-capped at ``PREVIEW_MAX_OPERATIONS`` operations, so there
         is no large/mutating result set that would justify keyset cursors.
       examples:
-      - &id310
+      - &id312
         data: []
         info:
           description: Payments.
@@ -11239,7 +11413,7 @@ components:
     OperationSummaryListResponse:
       description: Cursor-paginated list of operations.
       examples:
-      - &id295
+      - &id297
         data: &id175
         - _links: *id174
           api: *id028
@@ -11359,7 +11533,7 @@ components:
       additionalProperties: false
       description: Payload for confirming an overlay.
       examples:
-      - &id300
+      - &id302
         execution_id: exec_6968b3982706c619fe73f0cf
       properties:
         execution_id:
@@ -11424,7 +11598,7 @@ components:
     OverlayListResponse:
       description: Cursor-paginated list of overlays.
       examples:
-      - &id296
+      - &id298
         data: &id178
         - _links: *id177
           api_id: debfc9ff-7c37-4a09-801a-575bd4963ddd
@@ -11479,7 +11653,7 @@ components:
     OverlayResponse:
       description: Full overlay resource response.
       examples:
-      - &id298
+      - &id300
         _links: *id177
         api_id: debfc9ff-7c37-4a09-801a-575bd4963ddd
         confirmed_at: '2026-01-15T10:05:00Z'
@@ -11619,7 +11793,7 @@ components:
       additionalProperties: false
       description: Payload for submitting a new overlay.
       examples:
-      - &id297
+      - &id299
         contributed_by: docs-review-agent
         document: &id180
           actions:
@@ -11659,7 +11833,7 @@ components:
       additionalProperties: false
       description: Payload for updating an existing overlay.
       examples:
-      - &id299
+      - &id301
         document: &id181
           actions:
           - target: $.paths['/v1/charges'].get
@@ -11710,6 +11884,7 @@ components:
         digest: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
         expected_agent_id: agnt_6968b3984d1c238dbe7e2e29
         expires_at: '2026-12-31T23:59:00Z'
+        expires_in: P30D
         idle_warning: false
         kind: own_oauth_client
         max_idle_period: P14D
@@ -11721,6 +11896,7 @@ components:
           methods: *id009
           operations: *id010
           path: /v1/charges
+        renewal_period: P30D
         revision_id: csr_6968b3983b8b91c75627bee6
         token_url: https://github.com/login/oauth/access_token
       properties:
@@ -11784,10 +11960,18 @@ components:
           - string
           - 'null'
         expires_at:
-          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org''s default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
+          description: 'When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org''s default policy. Prefer `expires_in`: with only `expires_at`, the binding''s `renewal_period` is the time from the server''s now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.'
           examples:
           - '2026-12-31T23:59:00Z'
           format: date-time
+          type:
+          - string
+          - 'null'
+        expires_in:
+          description: 'How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding''s `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.'
+          examples:
+          - P30D
+          format: duration
           type:
           - string
           - 'null'
@@ -11828,6 +12012,14 @@ components:
             $ref: '#/components/schemas/PermissionRuleSchema'
           maxItems: 100
           type: array
+        renewal_period:
+          description: How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+          examples:
+          - P30D
+          format: duration
+          type:
+          - string
+          - 'null'
         revision_id:
           description: The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
           examples:
@@ -11912,7 +12104,7 @@ components:
     PermissionRuleListResponse:
       description: List of permission rules.
       examples:
-      - &id325
+      - &id327
         data: &id186
         - _comment: Read-only access to charges.
           _system: false
@@ -12091,7 +12283,7 @@ components:
       additionalProperties: false
       description: Request body for :test — dry-run a request shape against the binding's rules.
       examples:
-      - &id326
+      - &id328
         method: GET
         operation_id: listCharges
         path: /v1/charges
@@ -12120,7 +12312,7 @@ components:
     PermissionTestResponse:
       description: Dry-run result matching :class:`PermissionTestResult`.
       examples:
-      - &id327
+      - &id329
         allowed: true
         credential_id: cred_6968b39855d91a3561684b32
         effect: allow
@@ -12201,7 +12393,7 @@ components:
     PermissionsPatchRequest:
       description: Patch permission rules — add and/or remove.
       examples:
-      - &id324
+      - &id326
         add: &id191
         - *id190
         remove: &id192
@@ -12364,7 +12556,7 @@ components:
 
         See: https://www.rfc-editor.org/rfc/rfc9457.html
       examples:
-      - &id304
+      - &id306
         detail: The request body is missing one or more required fields.
         errors:
         - detail: Field 'name' is required.
@@ -12583,7 +12775,7 @@ components:
     ProviderDiscoveryResponse:
       description: Discovery response listing all available credential providers.
       examples:
-      - &id321
+      - &id323
         providers: &id201
         - *id200
       properties:
@@ -13054,7 +13246,7 @@ components:
       type: object
     ReviewSessionResponse:
       examples:
-      - &id313
+      - &id315
         agent: *id213
         api_reference: &id219
           name: stripe
@@ -13335,7 +13527,7 @@ components:
     RuleSetAttachRequest:
       description: Point a direct agent↔credential binding at a shared rule set.
       examples:
-      - &id328
+      - &id330
         rule_set_id: prs_6968b3987c22b63e87e79f05
       properties:
         rule_set_id:
@@ -13779,7 +13971,7 @@ components:
     SecuritySchemeListResponse:
       description: List of security schemes for an API's current revision.
       examples:
-      - &id305
+      - &id307
         data: &id236
         - bearer_format: JWT
           description: Use your secret API key as the bearer token.
@@ -14016,7 +14208,7 @@ components:
     SessionRevisionListResponse:
       description: A session's revisions, oldest first, one page at a time.
       examples:
-      - &id314
+      - &id316
         data: &id238
         - created_at: '2026-01-15T09:30:00Z'
           created_by: agnt_6968b3984d1c238dbe7e2e29
@@ -14351,7 +14543,7 @@ components:
       type: object
     StatusResponse:
       examples:
-      - &id315
+      - &id317
         bound_scopes: &id245
         - repo
         - read:user
@@ -17018,11 +17210,11 @@ paths:
 
         Each binding names the credential, the API it serves, when it was bound,
         whether it is `suspended` (and why), any attached permission
-        `rule_set_id`, and `last_used_at`: when the agent last made a call through
-        the credential (null if never). Credential secrets are never returned. Readable like
-        `GET /agents/{agent_id}`: by the agent itself, its owner, `org:admin`, and a
-        caller holding `agents:read` (implied by `agents:write`); 404 otherwise.
-        The list is not paginated.
+        `rule_set_id`, and `last_attempted_use_at`: when the agent last attempted a
+        call through the credential (null if never). Credential secrets are never
+        returned. Readable like `GET /agents/{agent_id}`: by the agent itself, its
+        owner, `org:admin`, and a caller holding `agents:read` (implied by
+        `agents:write`); 404 otherwise. The list is not paginated.
       operationId: listAgentCredentials
       parameters:
       - description: ID of the agent.
@@ -17087,9 +17279,11 @@ paths:
         409 while it holds a suspended (`credential_binding_suspended`) or expired
         (`credential_binding_expired`) binding for an API the credential also
         serves: only the operator lifts that cut-off, and a second binding would
-        route around it (suspension is reported first). An optional `expires_at`
-        (future only, otherwise 422) ends the binding at that time; omit it for a
-        binding that never expires. Returns the new binding.
+        route around it (suspension is reported first). An optional `expires_in`
+        (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+        ends the binding then; omit both for a binding that never expires. The
+        binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+        by default, or the time from now to `expires_at`. Returns the new binding.
       operationId: bindAgentCredential
       parameters:
       - description: ID of the agent.
@@ -17244,30 +17438,39 @@ paths:
       summary: Suspend or remove a credential binding
       tags:
       - Agents
-    description: '`PATCH`: Renew a credential binding. `DELETE`: Suspend or remove a credential binding.'
+    description: '`PATCH`: Edit a credential binding''s limits. `DELETE`: Suspend or remove a credential binding.'
     patch:
       description: |-
-        Re-certify a binding: restart its idle clock, and set, extend or clear its limits.
+        Change exactly the limits sent; restarting a grant is `:renew`.
 
-        `expires_at` (future only, otherwise 422) sets or moves the end date; null
-        clears it. Left out, the binding keeps its end date, capped at the org's
-        maximum from now (one with no end date takes the maximum, or keeps none
-        without one); one that has passed is refused (422
-        `grant_end_date_passed`), since keeping it would leave the binding ended.
-        `max_idle_period` (an ISO 8601 duration, P1D to P999D)
-        sets the idle limit; null removes it. Left out, the binding keeps its own,
-        capped at the org's maximum idle limit (one with none takes the org's
-        default, or the maximum). Any other field left out stays as it is, and
-        every renewal restarts the idle clock, so an empty body re-certifies a
-        binding that is still needed. This is how an expired binding is
-        renewed, and it never changes `suspended`: renewing does not resume a
-        suspension, and resuming does not extend an expiry. Renewing re-grants the
-        credential, so it takes the same checks as `:resume`: the caller must own
-        the credential (or hold `org:admin`) as well as see the agent, and an agent
-        cannot renew its own binding. Audited; broker caches are invalidated, so
-        a shortened deadline is checked on every broker. A separate broker may cache a denial
-        until its binding-cache TTL elapses. Returns the binding.
-      operationId: renewAgentCredentialBinding
+        A field left out is never touched, capped or defaulted; `null` clears
+        `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+        `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+        now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+        left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+        date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+        requires, is 422 `grant_policy_limit_exceeded`.
+
+        PATCH never changes `renewed_at`, the idle clock, `suspended` or
+        `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+        that is live afterwards returns 200, including when this write ends it (a
+        shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+        A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+        `quota_remaining` on an ended binding that stays ended is 409
+        `credential_binding_still_expired` (`expired_reason` says which limit), and an
+        empty body on an ended binding is the same 409, since nothing in it revives
+        the binding: use `POST …:renew`. A body setting only `idle_warning`,
+        `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+        `expired: true`. Everything is checked and written in one transaction, so a
+        refused PATCH writes nothing.
+
+        It takes the same checks as `:resume`: the caller must own the credential (or
+        hold `org:admin`) as well as see the agent. An agent cannot edit its own
+        binding (403 `credential_binding_self_renewal`). Audited; broker caches are
+        invalidated, so a shortened deadline is checked on every broker. A separate
+        broker may cache a denial until its binding-cache TTL elapses. Returns the
+        binding.
+      operationId: updateAgentCredentialBinding
       parameters:
       - description: ID of the agent.
         examples:
@@ -17304,13 +17507,13 @@ paths:
             schema:
               $ref: '#/components/schemas/CredentialBindingPatchRequest'
         description: |-
-          Request body for renewing a credential binding: re-certify it, and change its limits.
+          Request body for editing a credential binding: change exactly the fields sent.
 
-          Every renewal restarts the binding's idle clock. Each limit sent is set, and
-          null clears it; an absent field is never read as clearing. A limit left out
-          stays as it is; a kept end date or idle limit is capped at the org's
-          maximum. An empty body re-certifies: it restarts the idle clock and
-          restores the uses, and leaves the end date alone.
+          A field left out is never touched, capped or defaulted. Where a field is
+          nullable, `null` clears it. PATCH never changes `renewed_at`, the idle clock,
+          `suspended` or `quota_remaining` (except to keep it within a new `max_quota`):
+          restarting a grant is `POST …:renew`. An empty body changes nothing, and is
+          refused (409) when the binding has ended.
         required: true
       responses:
         '200':
@@ -17325,16 +17528,137 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          content:
+            application/problem+json:
+              example: *id283
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+          description: The caller is the agent itself (`credential_binding_self_renewal`, with a `prompt_human` directive), or lacks the permission
         '404':
           content:
             application/problem+json:
               example: *id276
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
-          description: No binding exists (`credential_binding_not_found`), the agent is not visible to the caller (`actor_not_found`), or the credential is not owned by the caller — including an agent renewing its own binding (`credential_not_found`)
+          description: No binding exists (`credential_binding_not_found`), the agent is not visible to the caller (`actor_not_found`), or the credential is not owned by the caller (`credential_not_found`)
+        '409':
+          content:
+            application/problem+json:
+              example: *id275
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+          description: The binding has ended and the body would not revive it (`credential_binding_still_expired`; `expired_reason` names the limit still reached). Nothing is written.
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+      security:
+      - BearerAuth: []
+      - OAuth2: []
+      summary: Edit a credential binding's limits
+      tags:
+      - Agents
+    summary: Edit a credential binding's limits; Suspend or remove a credential binding
+  /agents/{agent_id}/credentials/{credential_id}:renew:
+    description: '`POST`: Renew a credential binding.'
+    post:
+      description: |-
+        Restart a binding's grant: the one action that does. Takes no body.
+
+        In one transaction: `renewed_at` becomes now (restarting the idle clock),
+        `quota_remaining` is restored to `max_quota`, and, when `renewal_period` is
+        set, `expires_at` becomes the later of its current value and now plus
+        `renewal_period`. Renewing never shortens a grant, so a binding that a PATCH
+        extended to 90 days keeps its 90 days. Calling it again is safe: each call
+        restarts the grant from now.
+
+        If the org has lowered `max_expires_in` below the binding's `renewal_period`,
+        the renewal is refused (422 `grant_policy_limit_exceeded`) and nothing is
+        written, rather than granting less than the period says: PATCH a shorter
+        `renewal_period`, then renew.
+
+        It never changes `suspended`: a suspended binding is 409
+        `credential_binding_suspended` (use `:resume`), since a 200 would read as
+        "works again" while the broker still refuses every call. A binding whose end
+        date has passed and that has no `renewal_period` is 409
+        `credential_binding_no_renewal_period`: PATCH `expires_at` or
+        `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
+        renew its own binding (403 `credential_binding_self_renewal`). Audited; broker
+        caches are invalidated. Returns the binding.
+      operationId: renewAgentCredentialBinding
+      parameters:
+      - description: ID of the agent.
+        examples:
+          example:
+            summary: Agent ID
+            value: agnt_6968b3984d1c238dbe7e2e29
+        in: path
+        name: agent_id
+        required: true
+        schema:
+          description: ID of the agent.
+          examples:
+          - agnt_6968b3984d1c238dbe7e2e29
+          title: Agent Id
+          type: string
+      - description: ID of the credential bound to the agent.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential bound to the agent.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              example: *id281
+              schema:
+                $ref: '#/components/schemas/CredentialBindingResponse'
+          description: Successful Response
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          content:
+            application/problem+json:
+              example: *id283
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+          description: The caller is the agent itself (`credential_binding_self_renewal`, with a `prompt_human` directive), or lacks the permission
+        '404':
+          content:
+            application/problem+json:
+              example: *id276
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+          description: No binding exists (`credential_binding_not_found`), the agent is not visible to the caller (`actor_not_found`), or the credential is not owned by the caller (`credential_not_found`)
+        '409':
+          content:
+            application/problem+json:
+              example: *id275
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+          description: The binding is suspended (`credential_binding_suspended`; use `:resume`), or its end date has passed and it has no `renewal_period` to move it by (`credential_binding_no_renewal_period`; PATCH `expires_at` or `renewal_period`). Nothing is written.
+        '422':
+          content:
+            application/problem+json:
+              example: *id284
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+          description: 'The binding''s `renewal_period` is longer than the org''s current `max_expires_in` (`grant_policy_limit_exceeded`): PATCH a shorter `renewal_period`, then renew. Nothing is written.'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
@@ -17347,7 +17671,7 @@ paths:
       summary: Renew a credential binding
       tags:
       - Agents
-    summary: Renew a credential binding; Suspend or remove a credential binding
+    summary: Renew a credential binding
   /agents/{agent_id}/credentials/{credential_id}:resume:
     description: '`POST`: Resume a suspended credential binding.'
     post:
@@ -17453,7 +17777,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id283
+            example: *id285
             schema:
               $ref: '#/components/schemas/JwksUpdateRequest'
         description: |-
@@ -17571,7 +17895,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id284
+              example: *id286
               schema:
                 $ref: '#/components/schemas/OAuthGrantListResponse'
           description: Successful Response
@@ -17622,7 +17946,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id285
+              example: *id287
               schema:
                 $ref: '#/components/schemas/AgentPermissionsResponse'
           description: Successful Response
@@ -17672,7 +17996,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id286
+            example: *id288
             schema:
               $ref: '#/components/schemas/AgentPermissionsRequest'
         description: Request body for replacing an agent's permissions.
@@ -17681,7 +18005,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id285
+              example: *id287
               schema:
                 $ref: '#/components/schemas/AgentPermissionsResponse'
           description: Successful Response
@@ -17827,7 +18151,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id287
+            example: *id289
             schema:
               $ref: '#/components/schemas/ClaimRequest'
         description: Request body for claiming ownership of a self-registered agent.
@@ -17884,7 +18208,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id288
+            example: *id290
             schema:
               $ref: '#/components/schemas/DenyRequest'
         description: Request body for denying an agent.
@@ -18032,7 +18356,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id289
+              example: *id291
               schema:
                 $ref: '#/components/schemas/ApiKeyResponse'
           description: Successful Response
@@ -18165,7 +18489,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id290
+              example: *id292
               schema:
                 $ref: '#/components/schemas/ApiListResponse'
           description: Successful Response
@@ -18201,7 +18525,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id291
+            example: *id293
             schema:
               $ref: '#/components/schemas/ApiImportRequest'
         description: Wrapper for a batch of import sources.
@@ -18210,7 +18534,7 @@ paths:
         '202':
           content:
             application/json:
-              example: *id292
+              example: *id294
               schema:
                 $ref: '#/components/schemas/ApiImportResponse'
           description: Successful Response
@@ -18299,7 +18623,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id293
+              example: *id295
               schema:
                 $ref: '#/components/schemas/ApiResponse'
           description: Successful Response
@@ -18333,7 +18657,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id294
+            example: *id296
             schema:
               $ref: '#/components/schemas/ApiUpdateRequest'
         description: Partial update payload for an API's presentation fields.
@@ -18342,7 +18666,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id293
+              example: *id295
               schema:
                 $ref: '#/components/schemas/ApiResponse'
           description: Successful Response
@@ -18483,7 +18807,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id295
+              example: *id297
               schema:
                 $ref: '#/components/schemas/OperationSummaryListResponse'
           description: Successful Response
@@ -18584,7 +18908,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id296
+              example: *id298
               schema:
                 $ref: '#/components/schemas/OverlayListResponse'
           description: Successful Response
@@ -18627,7 +18951,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id297
+            example: *id299
             schema:
               $ref: '#/components/schemas/OverlaySubmitRequest'
         description: Payload for submitting a new overlay.
@@ -18636,7 +18960,7 @@ paths:
         '201':
           content:
             application/json:
-              example: *id298
+              example: *id300
               schema:
                 $ref: '#/components/schemas/OverlayResponse'
           description: Successful Response
@@ -18712,7 +19036,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id298
+              example: *id300
               schema:
                 $ref: '#/components/schemas/OverlayResponse'
           description: Successful Response
@@ -18761,7 +19085,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id299
+            example: *id301
             schema:
               $ref: '#/components/schemas/OverlayUpdateRequest'
         description: Payload for updating an existing overlay.
@@ -18770,7 +19094,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id298
+              example: *id300
               schema:
                 $ref: '#/components/schemas/OverlayResponse'
           description: Successful Response
@@ -18827,7 +19151,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id300
+            example: *id302
             schema:
               $ref: '#/components/schemas/OverlayConfirmRequest'
         description: Payload for confirming an overlay.
@@ -18836,7 +19160,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id298
+              example: *id300
               schema:
                 $ref: '#/components/schemas/OverlayResponse'
           description: Successful Response
@@ -18944,7 +19268,7 @@ paths:
         examples:
           example:
             summary: Example query value for `state`
-            value: &id301
+            value: &id303
             - published
         in: query
         name: state
@@ -18952,7 +19276,7 @@ paths:
         schema:
           description: Only return revisions in these states; repeat to match several.
           examples:
-          - *id301
+          - *id303
           items:
             examples:
             - published
@@ -18998,7 +19322,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id302
+              example: *id304
               schema:
                 $ref: '#/components/schemas/ApiRevisionListResponse'
           description: Successful Response
@@ -19087,7 +19411,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id303
+              example: *id305
               schema:
                 $ref: '#/components/schemas/ApiRevisionResponse'
           description: Successful Response
@@ -19178,7 +19502,7 @@ paths:
         '406':
           content:
             application/json:
-              example: *id304
+              example: *id306
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: '`Accept` names none of the supported media types — `application/json`, `application/openapi+yaml`, `application/yaml` (or `*/*`) — so the document cannot be served in a format the caller asked for (type `not_acceptable`).'
@@ -19250,7 +19574,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id295
+              example: *id297
               schema:
                 $ref: '#/components/schemas/OperationSummaryListResponse'
           description: Successful Response
@@ -19303,7 +19627,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id303
+              example: *id305
               schema:
                 $ref: '#/components/schemas/ApiRevisionResponse'
           description: Successful Response
@@ -19356,7 +19680,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id293
+              example: *id295
               schema:
                 $ref: '#/components/schemas/ApiResponse'
           description: Successful Response
@@ -19394,7 +19718,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id305
+              example: *id307
               schema:
                 $ref: '#/components/schemas/SecuritySchemeListResponse'
           description: Successful Response
@@ -19566,7 +19890,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id306
+              example: *id308
               schema:
                 $ref: '#/components/schemas/AuditListResponse'
           description: Successful Response
@@ -19615,7 +19939,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id307
+              example: *id309
               schema:
                 $ref: '#/components/schemas/AuditResponse'
           description: Successful Response
@@ -19682,7 +20006,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id308
+            example: *id310
             schema:
               $ref: '#/components/schemas/LoginRequest'
         description: Credentials for login.
@@ -19697,7 +20021,7 @@ paths:
         '429':
           content:
             application/problem+json:
-              example: &id318
+              example: &id320
                 detail: Too many requests; retry after the indicated delay.
                 instance: /example/path
                 status: 429
@@ -19883,7 +20207,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id309
+              example: *id311
               schema:
                 $ref: '#/components/schemas/CatalogListResponse'
           description: Successful Response
@@ -20026,7 +20350,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id310
+              example: *id312
               schema:
                 $ref: '#/components/schemas/OperationPreviewListResponse'
           description: Successful Response
@@ -20062,7 +20386,7 @@ paths:
         '202':
           content:
             application/json:
-              example: *id292
+              example: *id294
               schema:
                 $ref: '#/components/schemas/ApiImportResponse'
           description: Successful Response
@@ -20181,7 +20505,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id311
+              example: *id313
               schema:
                 $ref: '#/components/schemas/CatalogRefreshResponse'
           description: Successful Response
@@ -20292,7 +20616,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id312
+              example: *id314
               schema:
                 $ref: '#/components/schemas/ConnectSessionListResponse'
           description: Successful Response
@@ -20338,7 +20662,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id313
+              example: *id315
               schema:
                 $ref: '#/components/schemas/ReviewSessionResponse'
           description: Successful Response
@@ -20420,7 +20744,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id314
+              example: *id316
               schema:
                 $ref: '#/components/schemas/SessionRevisionListResponse'
           description: Successful Response
@@ -20471,7 +20795,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id315
+              example: *id317
               schema:
                 $ref: '#/components/schemas/StatusResponse'
           description: Successful Response
@@ -20517,7 +20841,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id316
+            example: *id318
             schema:
               $ref: '#/components/schemas/AmendSessionRequest'
         description: Change an open session's ask; fields sent replace those parts, the rest stay.
@@ -20526,7 +20850,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id317
+              example: *id319
               schema:
                 $ref: '#/components/schemas/AmendSessionResponse'
           description: Successful Response
@@ -20550,7 +20874,7 @@ paths:
         '429':
           content:
             application/problem+json:
-              example: *id318
+              example: *id320
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: Rate limit
@@ -20708,7 +21032,7 @@ paths:
         '429':
           content:
             application/problem+json:
-              example: *id318
+              example: *id320
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: Rate limit
@@ -20747,7 +21071,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id317
+              example: *id319
               schema:
                 $ref: '#/components/schemas/AmendSessionResponse'
           description: Successful Response
@@ -20771,7 +21095,7 @@ paths:
         '429':
           content:
             application/problem+json:
-              example: *id318
+              example: *id320
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: Rate limit
@@ -20887,7 +21211,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id319
+              example: *id321
               schema:
                 $ref: '#/components/schemas/CredentialListResponse'
           description: Successful Response
@@ -20941,7 +21265,7 @@ paths:
         '201':
           content:
             application/json:
-              example: *id320
+              example: *id322
               schema:
                 $ref: '#/components/schemas/CredentialCreateResponse'
           description: Successful Response
@@ -20975,7 +21299,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id321
+              example: *id323
               schema:
                 $ref: '#/components/schemas/ProviderDiscoveryResponse'
           description: Successful Response
@@ -21005,7 +21329,20 @@ paths:
       description: Delete a credential.
       operationId: deleteCredential
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       responses:
         '204':
           $ref: '#/components/responses/Status204'
@@ -21036,7 +21373,20 @@ paths:
       description: Get a single credential with redacted secrets.
       operationId: getCredential
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       responses:
         '200':
           content:
@@ -21071,7 +21421,20 @@ paths:
       description: Update or rotate a credential.
       operationId: updateCredential
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       requestBody:
         content:
           application/json:
@@ -21138,11 +21501,25 @@ paths:
         Suspended bindings are included with their flag set and, when known, the
         reason (`api_deleted` when the credential's API was deleted).
         Expired bindings are included too, with `expires_at` and `expired` set.
-        Each row carries `last_used_at`: when that agent last made a call through
-        this credential (null if never).
+        Each row carries `last_attempted_use_at`: when that agent last attempted a
+        call through this credential (null if never), and `renewal_period`: what
+        `:renew` would grant.
       operationId: listCredentialAgents
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       - description: Opaque cursor from a previous page's next_cursor; omit for the first page.
         examples:
           example:
@@ -21180,7 +21557,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id322
+              example: *id324
               schema:
                 $ref: '#/components/schemas/CredentialAgentListResponse'
           description: Successful Response
@@ -21219,7 +21596,20 @@ paths:
         suspended. The bound agent can read its own binding.
       operationId: listAgentCredentialPermissions
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       - description: ID of the agent bound to the credential.
         examples:
           example:
@@ -21238,7 +21628,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id323
+              example: *id325
               schema:
                 $ref: '#/components/schemas/BindingAccessResponse'
           description: Successful Response
@@ -21268,7 +21658,20 @@ paths:
       description: Additively add and/or remove permission rules on a binding.
       operationId: patchAgentCredentialPermissions
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       - description: ID of the agent bound to the credential.
         examples:
           example:
@@ -21286,7 +21689,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id324
+            example: *id326
             schema:
               $ref: '#/components/schemas/PermissionsPatchRequest'
         description: Patch permission rules — add and/or remove.
@@ -21295,7 +21698,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id325
+              example: *id327
               schema:
                 $ref: '#/components/schemas/PermissionRuleListResponse'
           description: Successful Response
@@ -21325,7 +21728,20 @@ paths:
       description: Replace the full set of permission rules for a binding (idempotent PUT).
       operationId: replaceAgentCredentialPermissions
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       - description: ID of the agent bound to the credential.
         examples:
           example:
@@ -21355,7 +21771,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id325
+              example: *id327
               schema:
                 $ref: '#/components/schemas/PermissionRuleListResponse'
           description: Successful Response
@@ -21393,7 +21809,20 @@ paths:
         exactly this binding's policy. Default-deny when nothing matches.
       operationId: testAgentCredentialPermissions
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       - description: ID of the agent bound to the credential.
         examples:
           example:
@@ -21411,7 +21840,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id326
+            example: *id328
             schema:
               $ref: '#/components/schemas/PermissionTestRequest'
         description: Request body for :test — dry-run a request shape against the binding's rules.
@@ -21420,7 +21849,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id327
+              example: *id329
               schema:
                 $ref: '#/components/schemas/PermissionTestResponse'
           description: Successful Response
@@ -21455,7 +21884,20 @@ paths:
         Idempotent: detaching a binding already on inline rules is a no-op 204.
       operationId: detachAgentCredentialRuleSet
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       - description: ID of the agent bound to the credential.
         examples:
           example:
@@ -21509,7 +21951,20 @@ paths:
         binding already points at is a no-op.
       operationId: attachAgentCredentialRuleSet
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       - description: ID of the agent bound to the credential.
         examples:
           example:
@@ -21527,7 +21982,7 @@ paths:
       requestBody:
         content:
           application/json:
-            example: *id328
+            example: *id330
             schema:
               $ref: '#/components/schemas/RuleSetAttachRequest'
         description: Point a direct agent↔credential binding at a shared rule set.
@@ -21582,11 +22037,24 @@ paths:
         that opens the ``authorize_url``.
       operationId: connectCredential
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       requestBody:
         content:
           application/json:
-            example: *id329
+            example: *id331
             schema:
               $ref: '#/components/schemas/ConnectRequestBody'
         description: Request body for initiating a credential connect flow.
@@ -21613,7 +22081,7 @@ paths:
         '403':
           content:
             application/problem+json:
-              example: *id330
+              example: *id283
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: Connecting this credential requires human review
@@ -21629,7 +22097,7 @@ paths:
         '422':
           content:
             application/problem+json:
-              example: *id331
+              example: *id284
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: Request validation failed or scope widening requires review
@@ -21652,7 +22120,20 @@ paths:
       description: Read one flow's committed outcome, not a credential-wide timestamp.
       operationId: getConnectFlowStatus
       parameters:
-      - $ref: '#/components/parameters/PathCredentialId'
+      - description: ID of the credential.
+        examples:
+          example:
+            summary: Credential ID
+            value: cred_6968b39855d91a3561684b32
+        in: path
+        name: credential_id
+        required: true
+        schema:
+          description: ID of the credential.
+          examples:
+          - cred_6968b39855d91a3561684b32
+          title: Credential Id
+          type: string
       - description: Opaque identifier returned by begin connect.
         examples:
           example:
@@ -23099,7 +23580,7 @@ paths:
         '406':
           content:
             application/json:
-              example: *id304
+              example: *id306
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: 'The `Accept` header asked for a media type this endpoint cannot render. It serves `application/json`, `text/markdown` and `application/openapi+yaml` only (plus `*/*` and an absent header, which both get JSON). Nothing is resolved: re-request with one of those three.'
@@ -23314,7 +23795,7 @@ paths:
         '429':
           content:
             application/problem+json:
-              example: *id318
+              example: *id320
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: Rate limit, open-session cap, or a recent rejection
@@ -23388,7 +23869,7 @@ paths:
         '429':
           content:
             application/problem+json:
-              example: *id318
+              example: *id320
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: Rate limit or open-session cap
@@ -25849,7 +26330,7 @@ paths:
         '200':
           content:
             application/json:
-              example: *id325
+              example: *id327
               schema:
                 $ref: '#/components/schemas/PermissionRuleListResponse'
           description: Successful Response
@@ -25945,7 +26426,7 @@ paths:
         '429':
           content:
             application/problem+json:
-              example: *id318
+              example: *id320
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: Too Many Requests
@@ -25987,7 +26468,7 @@ paths:
         '403':
           content:
             application/problem+json:
-              example: *id330
+              example: *id283
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: 'Client deletion is not supported. This endpoint exists to refuse the RFC 7592 delete call, so it has no success response: every request answers 403 and the registration remains. Archive the agent instead.'
@@ -26074,7 +26555,7 @@ paths:
         '403':
           content:
             application/problem+json:
-              example: *id330
+              example: *id283
               schema:
                 $ref: '#/components/schemas/ProblemDetail'
           description: 'Client update is not supported. This endpoint exists to refuse the RFC 7592 update call, so it has no success response: every request answers 403 and nothing is changed. Re-register instead.'

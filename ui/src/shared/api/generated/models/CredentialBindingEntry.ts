@@ -22,7 +22,7 @@ export type CredentialBindingEntry = {
      */
     credential_id: string;
     /**
-     * Whether `expires_at` has passed; the agent cannot execute through an expired binding until its operator renews it.
+     * Whether any limit has been reached; the agent cannot execute through an expired binding until its operator renews it.
      */
     expired?: boolean;
     /**
@@ -42,9 +42,9 @@ export type CredentialBindingEntry = {
      */
     idle_warning?: boolean;
     /**
-     * When this agent last made a call through the binding; null if never.
+     * When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
      */
-    last_used_at?: (string | null);
+    last_attempted_use_at?: (string | null);
     /**
      * Idle limit (an ISO 8601 duration, e.g. P14D): the binding ends once it goes this long without a call; null when it has none.
      */
@@ -61,6 +61,10 @@ export type CredentialBindingEntry = {
      * How many calls it still allows; null without a use count.
      */
     quota_remaining?: (number | null);
+    /**
+     * How long your operator's `:renew` would grant (an ISO 8601 duration, e.g. P30D): tell them this when your access has ended. Null: a renewal cannot extend the end date.
+     */
+    renewal_period?: (string | null);
     /**
      * ID of the shared permission rule set attached; null when inline rules apply.
      */

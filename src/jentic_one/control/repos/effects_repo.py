@@ -13,7 +13,12 @@ from typing import NamedTuple
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from jentic_one.shared.auth.grant_policy import GRANT_POLICY_COLUMNS, GrantPolicy, grant_ended
+from jentic_one.shared.auth.grant_policy import (
+    GRANT_POLICY_COLUMNS,
+    GrantPolicy,
+    derived_renewal_period,
+    grant_ended,
+)
 from jentic_one.shared.db.ids import generate_ksuid
 from jentic_one.shared.db.locks import lock_agent_bindings, lock_credential_bindings
 
@@ -73,6 +78,7 @@ class EffectsRepository:
         rule_set_id: str | None,
         created_by: str,
         expires_at: datetime | None = None,
+        renewal_period: int | None = None,
         max_idle_period: int | None = None,
         idle_warning: bool = False,
         max_quota: int | None = None,
@@ -84,21 +90,24 @@ class EffectsRepository:
         untouched (its ``rule_set_id``/``suspended`` state and its policy are
         authoritative) — the retry/reconcile path must converge without
         clobbering operator edits made between attempts. ``expires_at`` is the
-        end date the approver chose, ``max_idle_period`` the idle limit and
+        end date the approver chose, ``renewal_period`` how long a renewal grants
+        (defaulting to the time from now to ``expires_at``, from the same clock
+        reading as ``renewed_at``), ``max_idle_period`` the idle limit and
         ``max_quota`` the use count; they apply only to a new binding.
         """
         await lock_agent_bindings(session, agent_id)
         await lock_credential_bindings(session, credential_id)
         binding_id = generate_ksuid("acb")
+        now = datetime.now(UTC)
         result = await session.execute(
             text(
                 "INSERT INTO agent_credential_bindings "
                 "(id, agent_id, credential_id, rule_set_id, created_by, expires_at, "
-                "max_idle_period, renewed_at, idle_warning, max_quota, quota_remaining, "
-                "after_expiry) "
+                "renewal_period, max_idle_period, renewed_at, idle_warning, max_quota, "
+                "quota_remaining, after_expiry) "
                 "VALUES (:id, :agent_id, :credential_id, :rule_set_id, :created_by, :expires_at, "
-                ":max_idle_period, :renewed_at, :idle_warning, :max_quota, :max_quota, "
-                ":after_expiry) "
+                ":renewal_period, :max_idle_period, :renewed_at, :idle_warning, :max_quota, "
+                ":max_quota, :after_expiry) "
                 "ON CONFLICT (agent_id, credential_id) DO NOTHING "
                 "RETURNING id"
             ),
@@ -109,12 +118,13 @@ class EffectsRepository:
                 "rule_set_id": rule_set_id,
                 "created_by": created_by,
                 "expires_at": expires_at,
+                "renewal_period": derived_renewal_period(expires_at, renewal_period, now=now),
                 "max_idle_period": max_idle_period,
                 "idle_warning": idle_warning,
                 "max_quota": max_quota,
                 "after_expiry": after_expiry,
                 # Granting starts the idle clock.
-                "renewed_at": datetime.now(UTC),
+                "renewed_at": now,
             },
         )
         inserted_id = result.scalar_one_or_none()

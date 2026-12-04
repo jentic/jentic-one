@@ -936,3 +936,68 @@ async def test_not_provisioned_event_names_the_caller(monkeypatch: pytest.Monkey
     assert kwargs["type"] == "credential.not_provisioned"
     assert kwargs["actor_id"] == "agent_42"
     assert kwargs["created_by"] == "agent_42"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resolved", "refresh_error", "expected"),
+    [
+        (_resolved_oauth2(), RefreshInvalidGrantError("cred_oauth"), CredentialNeedsReconnectError),
+        (
+            _resolved_oauth2(),
+            RefreshTransientError("cred_oauth", "502 from idp"),
+            CredentialRefreshTransientError,
+        ),
+        (_resolved_oauth2(), RefreshUndecryptableError("cred_oauth"), CredentialUndecryptableError),
+    ],
+    ids=["invalid_grant", "transient", "undecryptable"],
+)
+async def test_a_failed_refresh_still_stamps_the_attempt_and_takes_no_use(
+    monkeypatch: pytest.MonkeyPatch,
+    resolved: ResolvedCredential,
+    refresh_error: Exception,
+    expected: type[Exception],
+) -> None:
+    """A call through a binding keeps it from idling even when the token refresh fails."""
+    record_use = AsyncMock(return_value=True)
+    take_use = AsyncMock(return_value=True)
+    prefix = "jentic_one.broker.services.credentials.orchestrator.BindingUseRepository"
+    monkeypatch.setattr(f"{prefix}.record_use", record_use)
+    monkeypatch.setattr(f"{prefix}.take_use", take_use)
+    _patch_resolved(monkeypatch, resolved)
+    _patch_refresher(monkeypatch, refresh_error)
+
+    with pytest.raises(expected):
+        await _service(_ctx()).inject(
+            api_vendor="stripe", api_name="", api_version="", identity=_IDENTITY
+        )
+
+    record_use.assert_awaited_once()
+    assert record_use.await_args is not None
+    assert record_use.await_args.kwargs["credential_id"] == resolved.credential_id
+    take_use.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_decryption_still_stamps_the_attempt_and_takes_no_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record_use = AsyncMock(return_value=True)
+    take_use = AsyncMock(return_value=True)
+    prefix = "jentic_one.broker.services.credentials.orchestrator.BindingUseRepository"
+    monkeypatch.setattr(f"{prefix}.record_use", record_use)
+    monkeypatch.setattr(f"{prefix}.take_use", take_use)
+    _patch_resolved(monkeypatch, _resolved())
+
+    def _boom(*args: object, **kwargs: object) -> None:
+        raise DecryptionError("Decryption failed: authentication error")
+
+    monkeypatch.setattr("jentic_one.broker.services.credentials.orchestrator.inject_auth", _boom)
+
+    with pytest.raises(CredentialUndecryptableError):
+        await _service(_ctx()).inject(
+            api_vendor="stripe", api_name="", api_version="", identity=_IDENTITY
+        )
+
+    record_use.assert_awaited_once()
+    take_use.assert_not_awaited()

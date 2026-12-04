@@ -12,9 +12,8 @@ from jentic_one.shared.auth.grant_limits import (
     check_grant_limits,
     default_grant_policy,
     duration_label,
-    kept_expiry,
     new_grant_policy,
-    renewal_idle_period,
+    renewed_expiry,
 )
 from jentic_one.shared.auth.grant_policy import UNSET
 from jentic_one.shared.config import GrantExpiryConfig
@@ -112,24 +111,57 @@ def test_org_limits_are_iso_8601_durations() -> None:
             GrantExpiryConfig.model_validate(bad)
 
 
-def test_a_renewal_keeps_its_idle_limit_within_the_maximum() -> None:
-    assert renewal_idle_period(GrantExpiryConfig(), current=90 * DAY) is UNSET
-    capped = GrantExpiryConfig.model_validate({"max_idle_period": "P14D"})
-    assert renewal_idle_period(capped, current=90 * DAY) == 14 * DAY
-    assert renewal_idle_period(capped, current=7 * DAY) == 7 * DAY
-    assert renewal_idle_period(capped, current=None) == 14 * DAY
-    with_default = GrantExpiryConfig.model_validate(
-        {"max_idle_period": "P14D", "default_idle_period": "P10D"}
-    )
-    assert renewal_idle_period(with_default, current=None) == 10 * DAY
-
-
-def test_a_renewal_keeps_its_end_date_within_the_maximum() -> None:
+def test_a_renewal_moves_the_end_date_forward_by_the_renewal_period() -> None:
     now = datetime(2026, 6, 1, tzinfo=UTC)
-    in_ninety = now + timedelta(days=90)
-    assert kept_expiry(GrantExpiryConfig(), now=now, expires_at=in_ninety) is UNSET
-    assert kept_expiry(GrantExpiryConfig(), now=now, expires_at=None) is UNSET
+    soon = now + timedelta(days=1)
+    config = GrantExpiryConfig()
+    assert renewed_expiry(config, now=now, expires_at=soon, renewal_period=30 * DAY) == (
+        now + timedelta(days=30)
+    )
+    # Never shorter: a grant a PATCH extended to 90 days keeps its 90 days.
+    ninety = now + timedelta(days=90)
+    assert renewed_expiry(config, now=now, expires_at=ninety, renewal_period=30 * DAY) == ninety
+    # Nothing to move: no period, or no end date.
+    assert renewed_expiry(config, now=now, expires_at=soon, renewal_period=None) == soon
+    assert renewed_expiry(config, now=now, expires_at=None, renewal_period=30 * DAY) is None
+
+
+def test_a_renewal_is_capped_at_the_org_maximum_from_now() -> None:
+    now = datetime(2026, 6, 1, tzinfo=UTC)
     capped = GrantExpiryConfig.model_validate({"max_expires_in": "P30D"})
-    assert kept_expiry(capped, now=now, expires_at=in_ninety) == now + timedelta(days=30)
-    assert kept_expiry(capped, now=now, expires_at=now + timedelta(days=7)) is UNSET
-    assert kept_expiry(capped, now=now, expires_at=None) == now + timedelta(days=30)
+    assert renewed_expiry(
+        capped, now=now, expires_at=now + timedelta(days=1), renewal_period=90 * DAY
+    ) == now + timedelta(days=30)
+
+
+def test_a_new_grant_stores_the_lifetime_it_was_asked_for_as_its_renewal_period() -> None:
+    config = GrantExpiryConfig()
+    by_lifetime = new_grant_policy(config, now=NOW, expires_in=30 * DAY)
+    assert by_lifetime.expires_at == NOW + timedelta(days=30)
+    assert by_lifetime.renewal_period == 30 * DAY
+    # With only an end date, the period is the time from the server's now to it.
+    by_date = new_grant_policy(config, now=NOW, expires_at=NOW + timedelta(days=7, seconds=0.4))
+    assert by_date.renewal_period == 7 * DAY
+    # An explicit period wins: a one-hour first grant renewing for thirty days.
+    explicit = new_grant_policy(config, now=NOW, expires_in=3_600, renewal_period=30 * DAY)
+    assert explicit.expires_at == NOW + timedelta(hours=1)
+    assert explicit.renewal_period == 30 * DAY
+    # No end date, no period.
+    assert new_grant_policy(config, now=NOW, expires_at=None).renewal_period is None
+
+
+def test_the_org_default_lifetime_sets_both_the_end_date_and_the_renewal_period() -> None:
+    config = GrantExpiryConfig.model_validate({"default_expires_in": "P7D"})
+    policy = new_grant_policy(config, now=NOW)
+    assert policy.expires_at == NOW + timedelta(days=7)
+    assert policy.renewal_period == 7 * DAY
+
+
+def test_a_renewal_period_beyond_the_org_maximum_is_refused() -> None:
+    capped = GrantExpiryConfig.model_validate({"max_expires_in": "P30D"})
+    check_grant_limits(capped, now=NOW, renewal_period=30 * DAY)
+    with pytest.raises(GrantPolicyLimitError) as raised:
+        check_grant_limits(capped, now=NOW, renewal_period=31 * DAY)
+    assert raised.value.field == "renewal_period"
+    # Left out, it is never checked.
+    check_grant_limits(capped, now=NOW, renewal_period=UNSET)

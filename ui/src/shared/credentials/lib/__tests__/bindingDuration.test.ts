@@ -6,6 +6,8 @@ import {
 	bindingDurationError,
 	expiresAtFromDuration,
 	expiresAtIso,
+	expiresInSeconds,
+	lifetimeMembers,
 	parseDurationAmount,
 	type CustomDurationUnit,
 } from '@/shared/credentials/lib/bindingDuration';
@@ -129,6 +131,23 @@ describe('expiresAtIso', () => {
 		expect(expiresAtIso(null, NOW)).toBeUndefined();
 		expect(expiresAtIso(custom('', 'never'), NOW)).toBeNull();
 		expect(expiresAtIso(custom('', 'days'), NOW)).toBeUndefined();
+	});
+});
+
+describe('expiresInSeconds', () => {
+	it('is whole seconds for a duration, null for No expiry, undefined for none or a bad amount', () => {
+		expect(expiresInSeconds({ kind: 'preset', preset: '1h' })).toBe(3600);
+		expect(expiresInSeconds(custom('90', 'minutes'))).toBe(5400);
+		expect(expiresInSeconds(custom('', 'never'))).toBeNull();
+		expect(expiresInSeconds(null)).toBeUndefined();
+		expect(expiresInSeconds(custom('', 'days'))).toBeUndefined();
+	});
+});
+
+describe('lifetimeMembers', () => {
+	it('sends expires_in for a duration and an explicit null end date for No expiry', () => {
+		expect(lifetimeMembers({ kind: 'preset', preset: '30d' })).toEqual({ expires_in: 'P30D' });
+		expect(lifetimeMembers(custom('', 'never'))).toEqual({ expires_at: null });
 	});
 });
 

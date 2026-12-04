@@ -794,7 +794,7 @@ describe('last used on tiles', () => {
 
 	it("gives each tile of a vendor-wide binding its own API's last use", () => {
 		const binding = makeBinding({
-			lastUsedAt: '2026-03-05T00:00:00Z',
+			lastAttemptedUseAt: '2026-03-06T00:00:00Z',
 			lastUsedByApi: [
 				{
 					vendor: 'slack.com',
@@ -818,7 +818,7 @@ describe('last used on tiles', () => {
 	});
 
 	it('reads "never used" when the binding has no recorded call', () => {
-		const binding = makeBinding({ lastUsedAt: null, lastUsedByApi: [] });
+		const binding = makeBinding({ lastAttemptedUseAt: null, lastUsedByApi: [] });
 		const tiles = composeApiTiles([binding], [makeCredential()], apis);
 		expect(tiles.every((t) => t.lastUsedAt === null)).toBe(true);
 	});
@@ -828,8 +828,8 @@ describe('last used on tiles', () => {
 		expect(tiles.every((t) => !('lastUsedAt' in t))).toBe(true);
 	});
 
-	it("uses the whole binding's last use for a tile with no API name", () => {
-		const binding = { lastUsedAt: '2026-03-05T00:00:00Z', lastUsedByApi: [] };
-		expect(tileLastUsedAt(binding, 'slack.com', null)).toBe('2026-03-05T00:00:00Z');
+	it("does not stand the binding's last attempt in for a call to a tile with no API name", () => {
+		const binding = { lastUsedByApi: [] };
+		expect(tileLastUsedAt(binding, 'slack.com', null)).toBeUndefined();
 	});
 });

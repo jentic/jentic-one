@@ -7,8 +7,12 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Discriminator, Field
 
-from jentic_one.shared.auth.grant_policy import AfterExpiry, GrantEndReason
-from jentic_one.shared.iso_duration import IdlePeriodResponse
+from jentic_one.shared.auth.grant_policy import (
+    LAST_ATTEMPTED_USE_DESCRIPTION,
+    AfterExpiry,
+    GrantEndReason,
+)
+from jentic_one.shared.iso_duration import IdlePeriodResponse, IsoDurationResponse
 from jentic_one.shared.schemas import ServedApiRef
 from jentic_one.shared.web import openapi_examples as ex
 
@@ -69,10 +73,19 @@ class CredentialBindingEntry(BaseModel):
         ),
         examples=["2026-12-31T23:59:00Z"],
     )
+    renewal_period: IsoDurationResponse | None = Field(
+        default=None,
+        description=(
+            "How long your operator's `:renew` would grant (an ISO 8601 duration, e.g. P30D):"
+            " tell them this when your access has ended. Null: a renewal cannot extend the"
+            " end date."
+        ),
+        examples=["P30D"],
+    )
     expired: bool = Field(
         default=False,
         description=(
-            "Whether `expires_at` has passed; the agent cannot execute through an expired"
+            "Whether any limit has been reached; the agent cannot execute through an expired"
             " binding until its operator renews it."
         ),
         examples=[False],
@@ -126,9 +139,9 @@ class CredentialBindingEntry(BaseModel):
         description="How many calls it still allows; null without a use count.",
         examples=[1],
     )
-    last_used_at: datetime | None = Field(
+    last_attempted_use_at: datetime | None = Field(
         default=None,
-        description="When this agent last made a call through the binding; null if never.",
+        description=LAST_ATTEMPTED_USE_DESCRIPTION,
         examples=["2026-11-20T10:00:00Z"],
     )
     # Shared permission rule set this binding points at (None = inline rules)

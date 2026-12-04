@@ -219,7 +219,6 @@ export type { OverlaySubmitRequest } from './models/OverlaySubmitRequest';
 export type { OverlayUpdateRequest } from './models/OverlayUpdateRequest';
 export type { OwnOAuthClientConfirmSessionRequest } from './models/OwnOAuthClientConfirmSessionRequest';
 export type { PathApiId } from './models/PathApiId';
-export type { PathCredentialId } from './models/PathCredentialId';
 export type { PathHeldExecutionId } from './models/PathHeldExecutionId';
 export type { PathName } from './models/PathName';
 export type { PathOverlayId } from './models/PathOverlayId';

@@ -1,17 +1,18 @@
-"""Record that an agent used a credential binding (admin DB, raw SQL).
+"""Record that an agent attempted a call through a credential binding (admin DB, raw SQL).
 
 The broker may not import the admin ORM, so like the binding resolver this
-runs as raw SQL. ``last_attempted_use_at`` restarts a binding's idle clock; it is
-written at most once per interval (an hour by default), so tracking use
+runs as raw SQL. ``last_attempted_use_at`` restarts a binding's idle clock; it
+is written at most once per interval (an hour by default), so tracking attempts
 never turns every broker call into a row write.
 
-A binding with a use count (``max_quota``) is different: every call takes a
-use with one atomic decrement, so two concurrent calls can never both take
-the last one.
+A binding with a use count (``max_quota``) is different: every call that goes
+out to the upstream takes a use with one atomic decrement, so two concurrent
+calls can never both take the last one. Taking a use also stamps, unthrottled.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import text
@@ -30,8 +31,8 @@ _USE_COUNT = text(
     "WHERE agent_id = :agent_id AND credential_id = :credential_id"
 )
 
-_AFTER_EXPIRY = text(
-    "SELECT after_expiry FROM agent_credential_bindings "
+_ENDED_TERMS = text(
+    "SELECT after_expiry, renewal_period FROM agent_credential_bindings "
     "WHERE agent_id = :agent_id AND credential_id = :credential_id"
 )
 
@@ -43,6 +44,14 @@ _TAKE_USE = text(
     "WHERE agent_id = :agent_id AND credential_id = :credential_id "
     "AND max_quota IS NOT NULL AND quota_remaining > 0"
 )
+
+
+@dataclass(frozen=True, slots=True)
+class EndedTerms:
+    """How an ended binding answers a call, and what a renewal of it would grant."""
+
+    after_expiry: str
+    renewal_period: int | None
 
 
 class BindingUseRepository:
@@ -91,13 +100,18 @@ class BindingUseRepository:
         return bool(getattr(result, "rowcount", 0))
 
     @staticmethod
-    async def after_expiry(
+    async def ended_terms(
         session: AsyncSession, *, agent_id: str, credential_id: str
-    ) -> str | None:
-        """What a call gets once the binding ends (``hold`` or ``refuse``); ``None`` if gone."""
+    ) -> EndedTerms | None:
+        """What a call gets once the binding ends, and what renewing it grants.
+
+        ``after_expiry`` is ``hold`` or ``refuse``; ``None`` when the binding is gone.
+        """
         row = (
             await session.execute(
-                _AFTER_EXPIRY, {"agent_id": agent_id, "credential_id": credential_id}
+                _ENDED_TERMS, {"agent_id": agent_id, "credential_id": credential_id}
             )
         ).first()
-        return None if row is None else str(row.after_expiry)
+        if row is None:
+            return None
+        return EndedTerms(after_expiry=str(row.after_expiry), renewal_period=row.renewal_period)

@@ -144,7 +144,8 @@ code:
   ended: its end date passed, it went unused for its idle limit, or its uses
   ran out (`expired_reason` says which). Do not run `jentic connect` for it
   (it is refused with 409 `connect_session_binding_expired`); ask your
-  operator to renew the binding, then retry. By default the **first** call
+  operator to renew the binding (the error's `renewal_period`, if present, is
+  how long a renewal gives you), then retry. By default the **first** call
   through an ended binding is not a 403 but a held call (exit 3,
   `TIMEOUT_PENDING`, with `body.held_execution_id` and `body.review_url`):
   show the user the link, then `jentic executions poll <held_execution_id>`

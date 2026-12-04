@@ -36,7 +36,7 @@ import {
 import { isHttpsVendorUrl, openVendorUrl } from '@/shared/credentials/lib/safe-navigation';
 import {
 	expiresAtFromDuration,
-	expiresAtIso,
+	lifetimeMembers,
 	type BindingDuration,
 } from '@/shared/credentials/lib/bindingDuration';
 import { idleLimitError, idleSeconds, type IdleLimit } from '@/shared/credentials/lib/idleLimit';
@@ -361,7 +361,7 @@ export function VendorSelfConnectFlow({
 				// Worked out now, as the user confirms: the duration runs from here.
 				...(agentId
 					? {
-							expires_at: expiresAtIso(duration) ?? null,
+							...lifetimeMembers(duration),
 							max_idle_period: idleSeconds(idle),
 							...(expiryWarning(
 								warn,

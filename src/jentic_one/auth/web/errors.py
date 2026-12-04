@@ -16,7 +16,11 @@ from jentic_one.auth.services.errors import (
     ClaimActorNotAllowedError,
     ClaimTokenInvalidError,
     CredentialBindingConflictError,
+    CredentialBindingNoRenewalPeriodError,
     CredentialBindingNotFoundError,
+    CredentialBindingSelfRenewalError,
+    CredentialBindingStillExpiredError,
+    CredentialBindingSuspendedForRenewalError,
     CredentialNotVisibleError,
     InvalidClientMetadataError,
     InvalidGrantError,
@@ -68,6 +72,13 @@ _ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     SelfBindOverSuspendedBindingError: (409, "credential_binding_suspended"),
     SelfBindOverExpiredBindingError: (409, "credential_binding_expired"),
     CredentialBindingNotFoundError: (404, "credential_binding_not_found"),
+    # Renew and PATCH: an agent never edits its own binding (403); a body that
+    # leaves the binding ended, or a renewal with nothing to renew by, conflicts
+    # with the binding's state (409), whatever the body says.
+    CredentialBindingSelfRenewalError: (403, "credential_binding_self_renewal"),
+    CredentialBindingStillExpiredError: (409, "credential_binding_still_expired"),
+    CredentialBindingNoRenewalPeriodError: (409, "credential_binding_no_renewal_period"),
+    CredentialBindingSuspendedForRenewalError: (409, "credential_binding_suspended"),
     CredentialNotVisibleError: (404, "credential_not_found"),
     RateLimitExceededError: (429, "rate_limit_exceeded"),
     RegistrationAccessDeniedError: (401, "registration_access_denied"),

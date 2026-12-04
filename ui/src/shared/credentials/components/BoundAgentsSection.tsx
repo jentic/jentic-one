@@ -8,7 +8,7 @@
  * Read-mostly by design: binding/rule management belongs to each agent's API
  * sidebar on the Agents surface (ApiAccessSidebar), so each row just shows
  * the agent name, suspended state (and why, when its API was deleted), when
- * its access ends (or ended), when it last used the credential, bound-at time
+ * its access ends (or ended), when it last attempted a call, bound-at time
  * and links to that agent AS SELECTED on the flat surface — the tab whose
  * tiles hold the bindings this list is talking about, not a separate per-agent
  * page.
@@ -216,9 +216,9 @@ function BoundAgentRow({
 				</span>
 				<span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-[11px]">
 					<span>
-						{row.last_used_at !== undefined && (
+						{row.last_attempted_use_at !== undefined && (
 							<span data-testid="bound-agent-last-used">
-								{lastUsedText(row.last_used_at)}
+								{lastAttemptedText(row.last_attempted_use_at)}
 								{' · '}
 							</span>
 						)}
@@ -286,16 +286,18 @@ function expiryFields(row: CredentialAgentResponse): BindingExpiryFields {
 	};
 }
 
-/** "used 3d ago" / "used just now" / "never used" for a bound agent's last call. */
-function lastUsedText(lastUsedAt: string | null): string {
-	if (lastUsedAt === null) return 'never used';
-	const age = timeAgo(lastUsedAt);
-	return age === 'now' ? 'used just now' : `used ${age} ago`;
+/** "last attempted 3d ago" / "last attempted just now" / "never attempted": the idle clock's stamp. */
+function lastAttemptedText(lastAttemptedAt: string | null): string {
+	if (lastAttemptedAt === null) return 'never attempted';
+	const age = timeAgo(lastAttemptedAt);
+	return age === 'now' ? 'last attempted just now' : `last attempted ${age} ago`;
 }
 
-/** Never used first, then the oldest last use first. */
+/** Never attempted first, then the oldest last attempt first. */
 function byLongestUnused(a: CredentialAgentResponse, b: CredentialAgentResponse): number {
 	const at = (row: CredentialAgentResponse): number =>
-		row.last_used_at ? Date.parse(row.last_used_at) : Number.NEGATIVE_INFINITY;
+		row.last_attempted_use_at
+			? Date.parse(row.last_attempted_use_at)
+			: Number.NEGATIVE_INFINITY;
 	return at(a) - at(b);
 }

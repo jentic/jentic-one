@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from jentic_one.shared.auth.grant_policy import (
     GrantEndReason,
@@ -75,9 +75,11 @@ class CredentialBindingView(BaseModel):
     # When the binding stops authorizing calls; None never expires. Independent
     # of ``suspended``.
     expires_at: datetime | None = None
+    # How long ``:renew`` grants, in seconds (None: a renewal cannot extend the end date).
+    renewal_period: int | None = None
     # Idle limit in seconds (None = none), and when the binding was granted or
-    # last renewed — the idle clock restarts at the later of that and the
-    # column ``last_attempted_use_at`` (``idle_clock_used_at`` below).
+    # last renewed — the idle clock restarts at the later of that and
+    # ``last_attempted_use_at`` below.
     max_idle_period: int | None = None
     renewed_at: datetime | None = None
     # Opt-in warning to the owner before the binding ends (idle limit or end date).
@@ -87,21 +89,16 @@ class CredentialBindingView(BaseModel):
     # Use count (None = unlimited) and the uses left; a renewal restores it.
     max_quota: int | None = None
     quota_remaining: int | None = None
-    # The binding's own ``last_attempted_use_at`` column, read from the row: the idle
-    # clock's use stamp. ``last_used_at`` below is the display value.
-    idle_clock_used_at: datetime | None = Field(
-        default=None, validation_alias=AliasChoices("idle_clock_used_at", "last_attempted_use_at")
-    )
+    # When the agent last attempted a call through the binding (refused and failed
+    # attempts included): the idle clock's use stamp, from the row. Stamped about hourly.
+    last_attempted_use_at: datetime | None = None
     # Shared permission rule set the binding points at (control DB, Q-04).
     # None means the binding's inline rules apply.
     rule_set_id: str | None = None
     # The API the bound credential serves (control DB) — the credential-side
     # analogue of the toolkit `serves` list (issue #686).
     serves: list[ServedApiRef] = []
-    # Latest recorded execution by this agent through this credential (admin
-    # ``execution_records``); None when it has never been used.
-    last_used_at: datetime | None = None
-    # The same, per API the agent called through the credential (most recent
+    # The latest recorded execution per API the agent called through the credential (most recent
     # first). A vendor-wide binding fans out to one entry per API used.
     last_used_by_api: list[ApiLastUseView] = []
 
@@ -111,7 +108,7 @@ class CredentialBindingView(BaseModel):
         return GrantPolicy(
             expires_at=self.expires_at,
             max_idle_period=self.max_idle_period,
-            last_attempted_use_at=self.idle_clock_used_at,
+            last_attempted_use_at=self.last_attempted_use_at,
             renewed_at=self.renewed_at,
             bound_at=self.bound_at,
             max_quota=self.max_quota,

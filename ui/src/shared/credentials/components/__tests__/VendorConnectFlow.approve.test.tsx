@@ -168,8 +168,6 @@ async function continueFromReview(user: ReturnType<typeof userEvent.setup>): Pro
 }
 
 describe('VendorConnectFlow approve — how long the access lasts', () => {
-	const DAY = 86_400_000;
-
 	it('preselects what the request asked for and sends it as the end date on confirm', async () => {
 		const seeded = seedManualSession({ requested_expires_in: 'P7D' });
 		renderApprove(seeded.session_id);
@@ -185,14 +183,16 @@ describe('VendorConnectFlow approve — how long the access lasts', () => {
 		await continueFromReview(user);
 		await user.click(screen.getByRole('button', { name: /^continue$/i }));
 		await user.type(await screen.findByLabelText(/^API key/), 'sk_live_123');
-		const before = Date.now();
 		await user.click(screen.getByRole('button', { name: 'Connect' }));
 
 		expect(await screen.findByText('Connected to acme-com')).toBeInTheDocument();
-		const body = getMockConnectSessions()[0].confirmBodies[0] as { expires_at?: string };
-		const end = Date.parse(String(body.expires_at));
-		expect(end).toBeGreaterThanOrEqual(before + DAY);
-		expect(end).toBeLessThanOrEqual(Date.now() + DAY);
+		// The lifetime goes as chosen: the server works out the end date as it lands.
+		const body = getMockConnectSessions()[0].confirmBodies[0] as unknown as Record<
+			string,
+			unknown
+		>;
+		expect(body.expires_in).toBe('P1D');
+		expect(body).not.toHaveProperty('expires_at');
 	});
 
 	it("preselects a requested idle limit and sends the approver's choice", async () => {
@@ -394,7 +394,7 @@ describe('VendorConnectFlow approve — manual_* sessions', () => {
 			digest: 'dig_manual',
 			revision_id: expect.stringMatching(/^csr_/),
 			// The end date chosen on the review, worked out on confirm.
-			expires_at: expect.any(String),
+			expires_in: 'P7D',
 			max_idle_period: null,
 		});
 		// Not persisted client-side anywhere the browser keeps across loads.
@@ -742,7 +742,7 @@ describe('VendorConnectFlow approve — awaiting_app', () => {
 			digest: 'dig_awaiting',
 			revision_id: expect.stringMatching(/^csr_/),
 			// The end date chosen on the review, worked out on confirm.
-			expires_at: expect.any(String),
+			expires_in: 'P7D',
 			max_idle_period: null,
 		});
 	});
@@ -833,7 +833,7 @@ describe('VendorConnectFlow approve — awaiting_app', () => {
 			digest: 'dig_awaiting',
 			revision_id: expect.stringMatching(/^csr_/),
 			// The end date chosen on the review, worked out on confirm.
-			expires_at: expect.any(String),
+			expires_in: 'P7D',
 			max_idle_period: null,
 		});
 	});
@@ -1032,6 +1032,7 @@ describe('VendorConnectFlow approve — a credential the agent already holds', (
 		});
 		for (const field of [
 			'expires_at',
+			'expires_in',
 			'max_idle_period',
 			'max_quota',
 			'idle_warning',

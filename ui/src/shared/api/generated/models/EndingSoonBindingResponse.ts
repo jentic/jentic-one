@@ -39,7 +39,7 @@ export type EndingSoonBindingResponse = {
      */
     ends_at: string;
     /**
-     * Whether `expires_at` has passed.
+     * Whether any limit of the binding has been reached (see `expired_reason`).
      */
     expired?: boolean;
     /**
@@ -63,19 +63,19 @@ export type EndingSoonBindingResponse = {
      */
     idle_warning?: boolean;
     /**
-     * When the agent last made a call through this credential, whatever its outcome (RFC 3339); null if it never has.
+     * When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
      */
-    last_used_at?: (string | null);
+    last_attempted_use_at?: (string | null);
     /**
-     * `last_used_at` per API the agent called through this credential, most recent first; a vendor-wide credential has one entry per API used.
+     * `last_used_at` per API the agent called through this credential, most recent first (from the recorded calls); a vendor-wide credential has one entry per API used.
      */
     last_used_by_api?: Array<ApiLastUseResponse>;
     /**
-     * Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each call restarts the clock (counted at most about hourly), and so does every renewal; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.
+     * Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.
      */
     max_idle_period?: (string | null);
     /**
-     * How many calls the binding allows before it ends (1 is single use); each authorized call takes one, whatever the upstream answers, and renewing restores the count. Null for unlimited calls.
+     * How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Null for unlimited calls.
      */
     max_quota?: (number | null);
     /**
@@ -87,7 +87,11 @@ export type EndingSoonBindingResponse = {
      */
     quota_remaining?: (number | null);
     /**
-     * When the binding was granted or last renewed (RFC 3339); the idle clock restarts at the later of this and its last use.
+     * How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org's maximum). Null: `:renew` cannot extend the end date.
+     */
+    renewal_period?: (string | null);
+    /**
+     * When the binding was granted or last renewed with `:renew` (RFC 3339); the idle clock restarts at the later of this and `last_attempted_use_at`. PATCH never changes it.
      */
     renewed_at?: (string | null);
     /**

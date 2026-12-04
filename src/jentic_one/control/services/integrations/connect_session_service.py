@@ -641,8 +641,10 @@ class ConfirmChecks:
     digest: str | None
     agent_id: str | None = None
     revision_id: str | None = None
-    # The new binding's end date as the approver chose it (None = no expiry).
+    # The new binding's end date as the approver chose it (None = no expiry), and how
+    # long each ``:renew`` grants (seconds; None = a renewal cannot extend it).
     expires_at: datetime | None = None
+    renewal_period: int | None = None
     # The new binding's idle limit in seconds (None = none).
     max_idle_period: int | None = None
     # Whether the owner is warned before that idle limit is reached.
@@ -4405,8 +4407,10 @@ class ConnectSessionService:
         # The approver's browser: an authorization-code flow binds its
         # callback to it, since the approver is the one who goes to the vendor.
         browser_binding: BrowserBindingClaim | None = None,
-        # The new binding's end date as the approver chose it (None = none).
+        # The new binding's end date as the approver chose it (None = none), and how
+        # long each ``:renew`` of it grants (seconds; None = cannot extend it).
         expires_at: datetime | None = None,
+        renewal_period: int | None = None,
         # The new binding's idle limit in seconds (None = none).
         max_idle_period: int | None = None,
         idle_warning: bool = False,
@@ -4478,7 +4482,11 @@ class ConnectSessionService:
         late_bound = row.agent_id is None and agent_id is not None
         effective_agent_id = row.agent_id if row.agent_id is not None else agent_id
         if effective_agent_id is not None:
-            self._enforce_grant_limits(expires_at=expires_at, max_idle_period=max_idle_period)
+            self._enforce_grant_limits(
+                expires_at=expires_at,
+                max_idle_period=max_idle_period,
+                renewal_period=renewal_period,
+            )
 
         # The agent named on the session (agent-initiated) or in the
         # payload (late-bind) has never been validated — it must exist
@@ -4598,6 +4606,7 @@ class ConnectSessionService:
                         credential_id=row.credential_id,
                         created_by=identity.sub,
                         expires_at=expires_at,
+                        renewal_period=renewal_period,
                         max_idle_period=max_idle_period,
                         idle_warning=idle_warning,
                         after_expiry=after_expiry,
@@ -4697,7 +4706,9 @@ class ConnectSessionService:
         effective_agent_id = row.agent_id if row.agent_id is not None else checks.agent_id
         if effective_agent_id is not None:
             self._enforce_grant_limits(
-                expires_at=checks.expires_at, max_idle_period=checks.max_idle_period
+                expires_at=checks.expires_at,
+                max_idle_period=checks.max_idle_period,
+                renewal_period=checks.renewal_period,
             )
         if isinstance(variant, ExistingCredentialConfirm) and effective_agent_id is None:
             # Binding an existing credential needs an agent to bind it to.
@@ -4836,7 +4847,11 @@ class ConnectSessionService:
         return view
 
     def _enforce_grant_limits(
-        self, *, expires_at: datetime | None, max_idle_period: int | None
+        self,
+        *,
+        expires_at: datetime | None,
+        max_idle_period: int | None,
+        renewal_period: int | None = None,
     ) -> None:
         """Refuse a grant beyond the org's maximums (422), wherever the confirm came from.
 
@@ -4848,6 +4863,7 @@ class ConnectSessionService:
             self._ctx.config.grant_expiry,
             now=datetime.now(UTC),
             expires_at=expires_at,
+            renewal_period=renewal_period,
             max_idle_period=max_idle_period,
         )
 
@@ -4860,6 +4876,7 @@ class ConnectSessionService:
         created_by: str,
         control_session: Any | None = None,
         expires_at: datetime | None = None,
+        renewal_period: int | None = None,
         max_idle_period: int | None = None,
         idle_warning: bool = False,
         after_expiry: str = "hold",
@@ -4881,6 +4898,7 @@ class ConnectSessionService:
                 rule_set_id=None,
                 created_by=created_by,
                 expires_at=expires_at,
+                renewal_period=renewal_period,
                 max_idle_period=max_idle_period,
                 idle_warning=idle_warning,
                 after_expiry=after_expiry,
@@ -4902,6 +4920,7 @@ class ConnectSessionService:
         *,
         created_by: str,
         expires_at: datetime | None = None,
+        renewal_period: int | None = None,
         max_idle_period: int | None = None,
         idle_warning: bool = False,
         after_expiry: str = "hold",
@@ -4920,6 +4939,7 @@ class ConnectSessionService:
                 credential_id=credential_id,
                 created_by=created_by,
                 expires_at=expires_at,
+                renewal_period=renewal_period,
                 max_idle_period=max_idle_period,
                 idle_warning=idle_warning,
                 after_expiry=after_expiry,
@@ -5004,6 +5024,7 @@ class ConnectSessionService:
                 row.credential_id,
                 created_by=identity.sub,
                 expires_at=variant.checks.expires_at,
+                renewal_period=variant.checks.renewal_period,
                 max_idle_period=variant.checks.max_idle_period,
                 idle_warning=variant.checks.idle_warning,
                 after_expiry=variant.checks.after_expiry,
@@ -5112,6 +5133,7 @@ class ConnectSessionService:
             chosen.credential_id,
             created_by=identity.sub,
             expires_at=variant.checks.expires_at,
+            renewal_period=variant.checks.renewal_period,
             max_idle_period=variant.checks.max_idle_period,
             idle_warning=variant.checks.idle_warning,
             after_expiry=variant.checks.after_expiry,
@@ -5208,6 +5230,7 @@ class ConnectSessionService:
                 if variant.checks.expires_at is not None
                 else None
             ),
+            "renewal_period": variant.checks.renewal_period,
             "max_idle_period": variant.checks.max_idle_period,
             "idle_warning": variant.checks.idle_warning,
             "after_expiry": variant.checks.after_expiry,
@@ -5376,6 +5399,7 @@ class ConnectSessionService:
                         credential_id=row.credential_id,
                         created_by=identity.sub,
                         expires_at=variant.checks.expires_at,
+                        renewal_period=variant.checks.renewal_period,
                         max_idle_period=variant.checks.max_idle_period,
                         idle_warning=variant.checks.idle_warning,
                         after_expiry=variant.checks.after_expiry,
@@ -6133,6 +6157,7 @@ class ConnectSessionService:
                                 if change.get("expires_at")
                                 else None
                             ),
+                            renewal_period=change.get("renewal_period"),
                             max_idle_period=change.get("max_idle_period"),
                             idle_warning=bool(change.get("idle_warning", False)),
                             after_expiry=str(change.get("after_expiry") or "hold"),

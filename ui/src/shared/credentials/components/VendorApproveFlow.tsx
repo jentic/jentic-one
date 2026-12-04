@@ -47,7 +47,7 @@ import {
 	durationLabel,
 	durationSeconds,
 	expiresAtFromDuration,
-	expiresAtIso,
+	lifetimeMembers,
 	type BindingDuration,
 } from '@/shared/credentials/lib/bindingDuration';
 import {
@@ -440,7 +440,7 @@ export function VendorApproveFlow({
 		revision_id: review?.revision?.id ?? null,
 		...(review?.agent && limitsApply
 			? {
-					expires_at: expiresAtIso(duration) ?? null,
+					...lifetimeMembers(duration),
 					max_idle_period: idleSeconds(idle),
 					...(expiryWarning(warn, expiresAtFromDuration(duration), idleSeconds(idle))
 						? { idle_warning: true }

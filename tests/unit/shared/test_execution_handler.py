@@ -108,16 +108,17 @@ class _FakeInjector:
         trace_id: str | None = None,
         request_server_variables: Any = None,
         server_variables_unresolved: bool = False,
-        use_key: str | None = None,
     ) -> InjectedAuth:
         self.last_trace_id = trace_id
-        self.last_use_key = use_key
         self.last_identity = identity
         self.last_allowed_credential_ids = allowed_credential_ids
         self.last_credential_id = credential_id
         self.last_request_server_variables = request_server_variables
         self.last_server_variables_unresolved = server_variables_unresolved
         return self._injection
+
+    async def take_use(self, *, use_key: str | None = None, **_: Any) -> None:
+        self.last_use_key = use_key
 
 
 class _FakeAuthorizer:
@@ -1610,8 +1611,10 @@ async def test_handler_audit_failure_before_dispatch_propagates(error: Exception
 
 
 async def test_the_job_id_is_the_use_key_so_a_retry_is_never_charged_twice() -> None:
-    """The binding's use is charged once per queued job, however often it is attempted."""
-    injector = _FakeInjector(InjectedAuth(headers={}, query_params={}, cookies={}))
+    """The binding's use is taken once per queued job, just before the call goes out."""
+    injector = _FakeInjector(
+        InjectedAuth(headers={}, query_params={}, cookies={}, credential_id="crd_charged")
+    )
     handler = ExecutionHandler(
         executor=_RecordingExecutor(
             UpstreamExecResult(status_code=200, body=b"", content_type=None, duration_ms=1)

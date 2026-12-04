@@ -25,9 +25,13 @@ export type BearerConfirmSessionRequest = {
      */
     expected_agent_id?: (string | null);
     /**
-     * When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org's default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.
+     * When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.
      */
     expires_at?: (string | null);
+    /**
+     * How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.
+     */
+    expires_in?: (string | null);
     /**
      * Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set. Applies to the new binding.
      */
@@ -48,6 +52,10 @@ export type BearerConfirmSessionRequest = {
      * Permission rules to bind for the agent (at most 100).
      */
     permission_rules: Array<PermissionRuleSchema>;
+    /**
+     * How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+     */
+    renewal_period?: (string | null);
     /**
      * The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
      */

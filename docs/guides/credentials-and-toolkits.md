@@ -124,7 +124,7 @@ The outcomes:
   until the binding is resumed or removed. When the binding has *expired*
   (its `expires_at` has passed), the refusal is
   `403 credential_binding_expired`, shaped the same way: only the operator
-  can renew it (`PATCH /agents/{agent_id}/credentials/{credential_id}`), a
+  can renew it (`POST /agents/{agent_id}/credentials/{credential_id}:renew`), a
   new connect answers `409 connect_session_binding_expired`, and the agent
   can no longer read the credential through the expired binding. Where the
   broker can hold calls, an agent's call through an ended binding is held
@@ -153,10 +153,33 @@ The outcomes:
   policy granted (a renewal with its before and after). Binding responses and
   `/me` report `expired` with `expired_reason`, naming
   the limit that ended it (`end_date`, `idle` or `uses`), and
-  `idle_expires_at` for when an unused binding would end. Renewing (`PATCH`)
-  restarts the idle clock and restores the use count, even with an empty
-  body; a renewal that sends no `expires_at` keeps the binding's end date
-  (capped at the org's maximum from now).
+  `idle_expires_at` for when an unused binding would end.
+  **Renewing** (`POST …:renew`, no body) is the one action that restarts a
+  grant: it restarts the idle clock, restores the use count and moves the end
+  date to `max(current end date, now + renewal_period)`. It never shortens a
+  grant, and calling it again restarts the grant from now. If the org has
+  since lowered `max_expires_in` below the binding's `renewal_period`, renewing
+  is refused (`422 grant_policy_limit_exceeded`, nothing changed), and so is
+  approving a held renewal, which stays pending: PATCH a shorter
+  `renewal_period`, then renew. `renewal_period` is set when the binding is
+  created, from `expires_in` (preferred: a lifetime such as `P30D`), from the time between now
+  and `expires_at`, or explicitly; a binding without one cannot move a passed
+  end date by renewing (`409 credential_binding_no_renewal_period`). A
+  suspended binding cannot be renewed (`409 credential_binding_suspended`), and
+  an agent can never renew or edit its own binding
+  (`403 credential_binding_self_renewal`).
+  **Editing** (`PATCH`) changes exactly the fields sent (`expires_at` or
+  `expires_in`, `renewal_period`, `max_idle_period`, `max_quota`,
+  `quota_remaining`, `idle_warning`, `after_expiry`): it never restarts the
+  idle clock or refills uses, except that lowering or clearing `max_quota`
+  keeps the uses left within it. An edit that leaves an ended binding ended is
+  `409 credential_binding_still_expired`. The org's maximums apply to the
+  fields sent, never to the others.
+  A binding's use count is spent by calls that go out to the upstream
+  (whatever it answers); a call refused by a permission rule, or that fails
+  before sending, takes no use but still counts as an attempt that restarts
+  the idle clock (`last_attempted_use_at`). Under a use count of one, two
+  concurrent calls may both refresh a token before one loses the last use.
   An org can set defaults and maximums for these limits in config
   (`grant_expiry.default_expires_in`, `max_expires_in`,
   `default_idle_period`, `max_idle_period`, `single_use_by_default`), each an

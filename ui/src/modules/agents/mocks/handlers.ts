@@ -180,6 +180,8 @@ interface CredentialBindingRow {
 	bound_at: string;
 	/** When the binding stops authorizing calls; null = never. */
 	expires_at?: string | null;
+	/** What `:renew` grants, in seconds; null = a renewal cannot extend the end date. */
+	renewal_period?: number | null;
 	/** Idle limit in seconds; null = none. */
 	max_idle_period?: number | null;
 	/** Whether the owner is warned before it ends (its end date or idle limit). */
@@ -191,9 +193,9 @@ interface CredentialBindingRow {
 	quota_remaining?: number | null;
 	/** When it was granted or last renewed (restarts the idle clock). */
 	renewed_at?: string | null;
-	/** Last call through the credential; null = never used. */
-	last_used_at: string | null;
-	/** Per-API last use; derived from `last_used_at` and `serves` when absent. */
+	/** When the agent last attempted a call through the credential; null = never. */
+	last_attempted_use_at: string | null;
+	/** Per-API last use; derived from `last_attempted_use_at` and `serves` when absent. */
 	last_used_by_api?: Array<{
 		api_vendor: string;
 		api_name: string | null;
@@ -223,7 +225,9 @@ function seedBinding(
 		suspended: false,
 		rule_set_id: null,
 		bound_at: now(-30),
-		last_used_at: null,
+		// What a renewal grants: a seeded binding can be renewed unless a test clears this.
+		renewal_period: 30 * 86_400,
+		last_attempted_use_at: null,
 		serves: [],
 		permissions: [],
 		...over,
@@ -392,12 +396,12 @@ function bindingJson(row: CredentialBindingRow) {
 	// binding's last use.
 	const last_used_by_api =
 		row.last_used_by_api ??
-		(row.last_used_at
+		(row.last_attempted_use_at
 			? row.serves.map((s) => ({
 					api_vendor: s.api_vendor,
 					api_name: s.api_name ?? null,
 					api_version: s.api_version,
-					last_used_at: row.last_used_at,
+					last_used_at: row.last_attempted_use_at,
 				}))
 			: []);
 	return { ...enriched, ...bindingExpiryJson(row), last_used_by_api };
@@ -408,6 +412,7 @@ function bindingExpiryJson(row: CredentialBindingRow): {
 	expires_at: string | null;
 	expired: boolean;
 	expired_reason: 'end_date' | 'idle' | 'uses' | null;
+	renewal_period: string | null;
 	max_idle_period: string | null;
 	idle_expires_at: string | null;
 	renewed_at: string | null;
@@ -420,7 +425,7 @@ function bindingExpiryJson(row: CredentialBindingRow): {
 	const limit = row.max_idle_period ?? null;
 	// The idle clock: the later of the last use and the last grant or renewal.
 	const start = Math.max(
-		...[row.last_used_at, row.renewed_at ?? row.bound_at]
+		...[row.last_attempted_use_at, row.renewed_at ?? row.bound_at]
 			.filter((t): t is string => Boolean(t))
 			.map((t) => Date.parse(t)),
 	);
@@ -443,6 +448,7 @@ function bindingExpiryJson(row: CredentialBindingRow): {
 					: endedByDate
 						? 'end_date'
 						: null,
+		renewal_period: isoDurationOrNull(row.renewal_period ?? null),
 		max_idle_period: isoDurationOrNull(limit),
 		idle_expires_at: idleEnd != null ? new Date(idleEnd).toISOString() : null,
 		renewed_at: row.renewed_at ?? null,
@@ -906,7 +912,7 @@ export function resetAgentsStore(): void {
 			agent_id: 'agnt_active_1',
 			credential_id: 'cred_slack_1',
 			name: 'Slack bot token',
-			last_used_at: now(-12),
+			last_attempted_use_at: now(-12),
 			// Execution records name the resolved API, never the wildcard.
 			last_used_by_api: [
 				{
@@ -927,7 +933,7 @@ export function resetAgentsStore(): void {
 			name: 'GitHub PAT',
 			suspended: true,
 			// Idle for weeks: the kind of access the "last used" view surfaces.
-			last_used_at: now(-60 * 24 * 23),
+			last_attempted_use_at: now(-60 * 24 * 23),
 			last_used_by_api: [
 				{
 					api_vendor: 'github',
@@ -2273,6 +2279,8 @@ export const agentsHandlers = [
 		const body = (await request.json().catch(() => ({}))) as {
 			credential_id?: string;
 			expires_at?: string | null;
+			expires_in?: string | null;
+			renewal_period?: string | null;
 			max_idle_period?: string | null;
 			idle_warning?: boolean;
 			max_quota?: number | null;
@@ -2280,6 +2288,17 @@ export const agentsHandlers = [
 		};
 		const pastExpiry = pastExpiryError(body.expires_at);
 		if (pastExpiry) return pastExpiry;
+		// `expires_in` is the lifetime: the end date is now plus it, and so is each renewal.
+		const lifetime = isoDurationSeconds(body.expires_in ?? null);
+		const bindEnd =
+			lifetime != null ? new Date(Date.now() + lifetime * 1000).toISOString() : null;
+		const bindRenewal =
+			'renewal_period' in body
+				? isoDurationSeconds(body.renewal_period ?? null)
+				: (lifetime ??
+					(body.expires_at
+						? Math.max(1, Math.round((Date.parse(body.expires_at) - Date.now()) / 1000))
+						: null));
 		if (!body.credential_id) {
 			return HttpResponse.json(
 				{ detail: [{ loc: ['body', 'credential_id'], msg: 'Field required' }] },
@@ -2305,7 +2324,8 @@ export const agentsHandlers = [
 			agent_id: params.id as string,
 			credential_id: body.credential_id,
 			bound_at: now(),
-			expires_at: body.expires_at ?? null,
+			expires_at: bindEnd ?? body.expires_at ?? null,
+			renewal_period: bindRenewal,
 			max_idle_period: isoDurationSeconds(body.max_idle_period),
 			idle_warning: body.idle_warning ?? false,
 			after_expiry: body.after_expiry ?? 'hold',
@@ -2343,19 +2363,21 @@ export const agentsHandlers = [
 		}
 		return new HttpResponse(null, { status: 204 });
 	}),
-	// Renew: set, move or clear the end date. Never touches `suspended`.
+	// Edit: change exactly the fields sent. Restarts nothing (that is `:renew`) and
+	// never touches `suspended`.
 	http.patch('/agents/:id/credentials/:cid', async ({ params, request }) => {
 		const row = credentialBindings.find(
 			(b) => b.agent_id === params.id && b.credential_id === params.cid,
 		);
 		if (!row) return new HttpResponse(null, { status: 404 });
-		// A field left out stays as it is (the end date included); null clears
-		// it. Every renewal restarts the idle clock, so an empty body re-certifies it.
 		const body = (await request.json().catch(() => ({}))) as {
 			expires_at?: string | null;
+			expires_in?: string | null;
+			renewal_period?: string | null;
 			max_idle_period?: string | null;
 			idle_warning?: boolean;
 			max_quota?: number | null;
+			quota_remaining?: number;
 			after_expiry?: 'hold' | 'refuse' | null;
 		};
 		if ('expires_at' in body) {
@@ -2363,12 +2385,61 @@ export const agentsHandlers = [
 			if (pastExpiry) return pastExpiry;
 			row.expires_at = body.expires_at ?? null;
 		}
+		if (body.expires_in) {
+			row.expires_at = new Date(
+				Date.now() + (isoDurationSeconds(body.expires_in) ?? 0) * 1000,
+			).toISOString();
+		}
+		if ('renewal_period' in body)
+			row.renewal_period = isoDurationSeconds(body.renewal_period ?? null);
 		if ('max_idle_period' in body)
 			row.max_idle_period = isoDurationSeconds(body.max_idle_period);
 		if (body.idle_warning !== undefined) row.idle_warning = body.idle_warning;
 		if (body.after_expiry) row.after_expiry = body.after_expiry;
-		if ('max_quota' in body) row.max_quota = body.max_quota ?? null;
-		// Every renewal restores the uses left.
+		if ('max_quota' in body) {
+			row.max_quota = body.max_quota ?? null;
+			// Uses left stay within the new count; none without one.
+			row.quota_remaining =
+				row.max_quota === null
+					? null
+					: Math.min(row.quota_remaining ?? row.max_quota, row.max_quota);
+		}
+		if (body.quota_remaining !== undefined) row.quota_remaining = body.quota_remaining;
+		return HttpResponse.json(bindingJson(row));
+	}),
+	// Renew: restart the grant (idle clock, uses, end date by the renewal period).
+	http.post('/agents/:id/credentials/:cid\\:renew', ({ params }) => {
+		const row = credentialBindings.find(
+			(b) => b.agent_id === params.id && b.credential_id === params.cid,
+		);
+		if (!row) return new HttpResponse(null, { status: 404 });
+		if (row.suspended) {
+			return HttpResponse.json(
+				{
+					type: 'credential_binding_suspended',
+					status: 409,
+					detail: 'The binding is suspended.',
+				},
+				{ status: 409 },
+			);
+		}
+		const period = row.renewal_period ?? null;
+		const passed = row.expires_at != null && Date.parse(row.expires_at) <= Date.now();
+		if (passed && period === null) {
+			return HttpResponse.json(
+				{
+					type: 'credential_binding_no_renewal_period',
+					status: 409,
+					detail: 'The binding has no renewal period to move its passed end date by.',
+				},
+				{ status: 409 },
+			);
+		}
+		if (row.expires_at != null && period !== null) {
+			row.expires_at = new Date(
+				Math.max(Date.parse(row.expires_at), Date.now() + period * 1000),
+			).toISOString();
+		}
 		row.quota_remaining = row.max_quota ?? null;
 		row.renewed_at = now();
 		return HttpResponse.json(bindingJson(row));
@@ -2399,7 +2470,7 @@ export const agentsHandlers = [
 					status: agent?.status ?? 'active',
 					suspended: b.suspended,
 					...bindingExpiryJson(b),
-					last_used_at: b.last_used_at,
+					last_attempted_use_at: b.last_attempted_use_at,
 				};
 			});
 		return HttpResponse.json({ data: rows, has_more: false, next_cursor: null });

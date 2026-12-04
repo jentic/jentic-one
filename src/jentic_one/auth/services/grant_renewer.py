@@ -1,8 +1,9 @@
 """The agents service's side of ``shared.auth.grant_renewal``.
 
 Deciding a ``grant_renewal`` hold renews the binding through the same
-:meth:`AgentService.renew_credential` the console's renew endpoint calls, so
-the two can never disagree about who may renew.
+:meth:`AgentService.renew_credential` the ``:renew`` endpoint calls (the
+decision's fresh limits are its overrides, applied with PATCH rules), so the
+two can never disagree about who may renew.
 """
 
 from __future__ import annotations
@@ -12,10 +13,18 @@ from typing import Any
 from jentic_one.auth.services.agent_service import AgentService
 from jentic_one.auth.services.errors import (
     ActorNotFoundError,
+    CredentialBindingNoRenewalPeriodError,
     CredentialBindingNotFoundError,
+    CredentialBindingSelfRenewalError,
+    CredentialBindingStillExpiredError,
+    CredentialBindingSuspendedForRenewalError,
     CredentialNotVisibleError,
 )
-from jentic_one.shared.auth.grant_renewal import GrantRenewalPolicy, GrantRenewalRefusedError
+from jentic_one.shared.auth.grant_renewal import (
+    GrantRenewalConflictError,
+    GrantRenewalPolicy,
+    GrantRenewalRefusedError,
+)
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import AGENTS_WRITE, ORG_ADMIN, compute_effective
 from jentic_one.shared.context import Context
@@ -36,7 +45,7 @@ class AgentGrantRenewer:
             await self._agents.require_renewable(
                 agent_id, credential_id=credential_id, identity=identity
             )
-        except (ActorNotFoundError, CredentialNotVisibleError):
+        except (ActorNotFoundError, CredentialNotVisibleError, CredentialBindingSelfRenewalError):
             return False
         return True
 
@@ -60,11 +69,7 @@ class AgentGrantRenewer:
                 agent_id,
                 credential_id=credential_id,
                 identity=identity,
-                expires_at=policy.expires_at,
-                max_idle_period=policy.max_idle_period,
-                idle_warning=policy.idle_warning,
-                max_quota=policy.max_quota,
-                after_expiry=policy.after_expiry,
+                overrides=policy,
                 session=session,
             )
         except (
@@ -73,3 +78,11 @@ class AgentGrantRenewer:
             CredentialBindingNotFoundError,
         ) as exc:
             raise GrantRenewalRefusedError(str(exc)) from exc
+        except (
+            CredentialBindingStillExpiredError,
+            CredentialBindingNoRenewalPeriodError,
+            CredentialBindingSuspendedForRenewalError,
+        ) as exc:
+            raise GrantRenewalConflictError(
+                str(exc), extensions=getattr(exc, "problem_extensions", None)
+            ) from exc

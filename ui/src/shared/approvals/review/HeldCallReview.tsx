@@ -267,6 +267,7 @@ export function HeldCallReview({
 				{
 					agentId: target.agent_id,
 					credentialId: target.credential_id,
+					renew: true,
 					// Only what the reviewer changed: the rest stays as the binding has it.
 					...(policy.expires_at !== undefined ? { expiresAt: policy.expires_at } : {}),
 					...(policy.max_idle_period !== undefined

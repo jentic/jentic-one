@@ -397,18 +397,25 @@ async def test_credential_binding_last_used(
     binding_agent_id: str,
     control_credential_id: str,
 ) -> None:
-    """A binding reports when the agent last called through it, overall and per
-    API; one never used reads null with no per-API entries."""
+    """A binding reports when the agent last attempted a call through it (its own
+    stamp) and, per API, when a call was last recorded; one never used reads null
+    with no per-API entries."""
     agent_id = binding_agent_id
     resp = admin_client.post(
         f"/agents/{agent_id}/credentials", json={"credential_id": control_credential_id}
     )
     assert resp.status_code == 201
-    assert resp.json()["last_used_at"] is None
+    assert resp.json()["last_attempted_use_at"] is None
     assert resp.json()["last_used_by_api"] == []
 
     latest = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)
     async with web_context.admin_db.transaction() as session:
+        # The attempt stamp is the broker's, not derived from the records below.
+        await session.execute(
+            update(AgentCredentialBinding)
+            .where(AgentCredentialBinding.agent_id == agent_id)
+            .values(last_attempted_use_at=latest)
+        )
         for started_at, api_name, status in (
             (latest - timedelta(days=2), "payments", "completed"),
             (latest - timedelta(days=1), "payments", "failed"),
@@ -431,7 +438,7 @@ async def test_credential_binding_last_used(
         resp = admin_client.get(f"/agents/{agent_id}/credentials")
         assert resp.status_code == 200
         (binding,) = resp.json()["data"]
-        assert datetime.fromisoformat(binding["last_used_at"]) == latest
+        assert datetime.fromisoformat(binding["last_attempted_use_at"]) == latest
         by_api = [
             (u["api_vendor"], u["api_name"], datetime.fromisoformat(u["last_used_at"]))
             for u in binding["last_used_by_api"]
@@ -768,30 +775,43 @@ def test_renew_missing_binding_is_404(
     assert resp.json()["type"] == "credential_binding_not_found"
 
 
-def test_renew_without_expires_at_keeps_the_end_date_and_restarts_the_idle_clock(
+def test_renew_restarts_the_grant_and_moves_the_end_date_by_the_renewal_period(
     admin_client: TestClient, binding_agent_id: str, control_credential_id: str
 ) -> None:
-    """An empty body re-certifies: the idle clock restarts, the end date stays."""
+    """``:renew`` restarts the idle clock and moves the end date to now + the renewal period.
+
+    The period was set at bind time from the one lifetime asked for. An empty
+    PATCH changes nothing.
+    """
     url = f"/agents/{binding_agent_id}/credentials"
-    expires = datetime.now(UTC) + timedelta(days=1)
     resp = admin_client.post(
         url,
         json={
             "credential_id": control_credential_id,
-            "expires_at": expires.isoformat(),
+            "expires_in": "P1D",
             "max_idle_period": "P7D",
         },
     )
-    assert resp.status_code == 201
+    assert resp.status_code == 201, resp.text
     granted = datetime.fromisoformat(resp.json()["renewed_at"])
     end = datetime.fromisoformat(resp.json()["expires_at"])
+    assert resp.json()["renewal_period"] == "P1D"
 
     resp = admin_client.patch(f"{url}/{control_credential_id}", json={})
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
+    assert datetime.fromisoformat(resp.json()["renewed_at"]) == granted
+    assert datetime.fromisoformat(resp.json()["expires_at"]) == end
+
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 200, resp.text
     body = resp.json()
     renewed = datetime.fromisoformat(body["renewed_at"])
-    assert renewed >= granted
-    assert datetime.fromisoformat(body["expires_at"]) == end
+    assert renewed > granted
+    assert datetime.fromisoformat(body["expires_at"]) >= end
+    assert datetime.fromisoformat(body["expires_at"]) == renewed + timedelta(days=1) or (
+        abs(datetime.fromisoformat(body["expires_at"]) - (renewed + timedelta(days=1)))
+        < timedelta(seconds=5)
+    )
     assert body["max_idle_period"] == "P7D"
     assert datetime.fromisoformat(body["idle_expires_at"]) == renewed + timedelta(days=7)
 
@@ -799,41 +819,79 @@ def test_renew_without_expires_at_keeps_the_end_date_and_restarts_the_idle_clock
     assert resp.status_code == 422
 
 
-async def test_renew_without_expires_at_refuses_an_end_date_that_has_passed(
+async def test_an_ended_binding_is_revived_by_renew_not_by_an_empty_patch(
     admin_client: TestClient,
     web_context: Context,
     binding_agent_id: str,
     control_credential_id: str,
 ) -> None:
-    """Keeping a passed end date would leave the binding ended: choose a new one."""
+    """PATCH that leaves an ended binding ended is refused; ``:renew`` restarts it."""
     url = f"/agents/{binding_agent_id}/credentials"
-    end = datetime.now(UTC) + timedelta(days=1)
     resp = admin_client.post(
-        url, json={"credential_id": control_credential_id, "expires_at": end.isoformat()}
+        url, json={"credential_id": control_credential_id, "expires_in": "P1D"}
     )
     assert resp.status_code == 201
-    async with web_context.admin_db.transaction() as session:
-        await session.execute(
-            update(AgentCredentialBinding)
-            .where(AgentCredentialBinding.agent_id == binding_agent_id)
-            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
-        )
 
+    async def end_it() -> None:
+        async with web_context.admin_db.transaction() as session:
+            await session.execute(
+                update(AgentCredentialBinding)
+                .where(AgentCredentialBinding.agent_id == binding_agent_id)
+                .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+            )
+
+    await end_it()
     resp = admin_client.patch(f"{url}/{control_credential_id}", json={})
-    assert resp.status_code == 422, resp.text
-    assert resp.json()["type"].endswith("grant_end_date_passed")
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["type"].endswith("credential_binding_still_expired")
+    assert resp.json()["expired_reason"] == "end_date"
+    # A setting that is not a limit may be edited; it leaves the binding ended.
+    resp = admin_client.patch(f"{url}/{control_credential_id}", json={"idle_warning": True})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["expired"] is True
+    # A limit that leaves it ended is refused.
+    resp = admin_client.patch(f"{url}/{control_credential_id}", json={"max_idle_period": "P7D"})
+    assert resp.status_code == 409, resp.text
     later = (datetime.now(UTC) + timedelta(days=2)).isoformat()
     resp = admin_client.patch(f"{url}/{control_credential_id}", json={"expires_at": later})
     assert resp.status_code == 200, resp.text
     assert resp.json()["expired"] is False
 
+    await end_it()
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["expired"] is False
 
-def test_renew_without_expires_at_keeps_no_end_date_without_a_maximum(
+
+async def test_renew_with_no_renewal_period_cannot_move_a_passed_end_date(
+    admin_client: TestClient,
+    web_context: Context,
+    binding_agent_id: str,
+    control_credential_id: str,
+) -> None:
+    url = f"/agents/{binding_agent_id}/credentials"
+    assert admin_client.post(url, json={"credential_id": control_credential_id}).status_code == 201
+    async with web_context.admin_db.transaction() as session:
+        await session.execute(
+            update(AgentCredentialBinding)
+            .where(AgentCredentialBinding.agent_id == binding_agent_id)
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1), renewal_period=None)
+        )
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["type"].endswith("credential_binding_no_renewal_period")
+    # Setting the end date (PATCH) is the way out.
+    later = (datetime.now(UTC) + timedelta(days=2)).isoformat()
+    resp = admin_client.patch(f"{url}/{control_credential_id}", json={"expires_at": later})
+    assert resp.status_code == 200, resp.text
+
+
+def test_renew_keeps_no_end_date_when_the_binding_has_none(
     admin_client: TestClient, binding_agent_id: str, control_credential_id: str
 ) -> None:
     url = f"/agents/{binding_agent_id}/credentials"
     assert admin_client.post(url, json={"credential_id": control_credential_id}).status_code == 201
-    resp = admin_client.patch(f"{url}/{control_credential_id}", json={})
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
     assert resp.status_code == 200, resp.text
     assert resp.json()["expires_at"] is None
 
@@ -968,7 +1026,7 @@ async def test_bindings_ending_soon_lists_warned_bindings_near_their_idle_limit(
     # A renewal restarts the idle clock, which takes it off the list too.
     await set_binding(idle_warning=True)
     assert len(admin_client.get(ending_soon).json()["data"]) == 1
-    assert admin_client.patch(f"{url}/{control_credential_id}", json={}).status_code == 200
+    assert admin_client.post(f"{url}/{control_credential_id}:renew").status_code == 200
     assert admin_client.get(ending_soon).json()["data"] == []
 
 
@@ -1052,12 +1110,16 @@ async def test_single_use_is_set_on_bind_and_restored_on_renewal(
     row = _binding_row(admin_client, binding_agent_id, control_credential_id)
     assert (row["expired"], row["expired_reason"], row["quota_remaining"]) == (True, "uses", 0)
 
-    # An empty renewal restores the count.
+    # An empty PATCH changes nothing, so it cannot bring the binding back.
     resp = admin_client.patch(f"{url}/{control_credential_id}", json={})
+    assert resp.status_code == 409, resp.text
+    # A renewal restores the count.
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
     assert (resp.json()["quota_remaining"], resp.json()["expired"]) == (1, False)
-    # A new count replaces it; null removes it.
+    # A new count replaces the cap and leaves the uses left alone (no more than the cap); null
+    # removes the count.
     resp = admin_client.patch(f"{url}/{control_credential_id}", json={"max_quota": 5})
-    assert (resp.json()["max_quota"], resp.json()["quota_remaining"]) == (5, 5)
+    assert (resp.json()["max_quota"], resp.json()["quota_remaining"]) == (5, 1)
     resp = admin_client.patch(f"{url}/{control_credential_id}", json={"max_quota": None})
     assert (resp.json()["max_quota"], resp.json()["quota_remaining"]) == (None, None)
 
@@ -1118,11 +1180,10 @@ def test_an_org_maximum_refuses_no_end_date_and_longer_ones(
     assert admin_client.post(url, json={"credential_id": control_credential_id}).status_code == 201
     monkeypatch.setattr(web_context.config.grant_expiry, "max_expires_in", 30 * 86_400)
 
-    # A renewal that chooses no end date brings it under the maximum.
+    # An edit that sends no end date leaves it alone: the maximum applies to what is sent.
     resp = admin_client.patch(f"{url}/{control_credential_id}", json={"idle_warning": True})
     assert resp.status_code == 200, resp.text
-    left = datetime.fromisoformat(resp.json()["expires_at"]) - datetime.now(UTC)
-    assert timedelta(days=29, hours=23) < left <= timedelta(days=30)
+    assert resp.json()["expires_at"] is None
     # One that clears it, or sets it past the maximum, is refused.
     for expires_at in (None, (datetime.now(UTC) + timedelta(days=31)).isoformat()):
         resp = admin_client.patch(f"{url}/{control_credential_id}", json={"expires_at": expires_at})
@@ -1133,7 +1194,48 @@ def test_an_org_maximum_refuses_no_end_date_and_longer_ones(
     assert resp.status_code == 200, resp.text
 
 
-def test_a_renewal_that_leaves_the_end_date_out_is_held_to_the_maximum(
+def test_a_renewal_is_refused_when_its_period_exceeds_a_lowered_maximum(
+    admin_client: TestClient,
+    web_context: Context,
+    binding_agent_id: str,
+    control_credential_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = f"/agents/{binding_agent_id}/credentials"
+    ten = (datetime.now(UTC) + timedelta(days=10)).isoformat()
+    resp = admin_client.post(
+        url,
+        json={"credential_id": control_credential_id, "expires_at": ten, "renewal_period": "P90D"},
+    )
+    assert resp.status_code == 201, resp.text
+    before = resp.json()
+    monkeypatch.setattr(web_context.config.grant_expiry, "max_expires_in", 30 * 86_400)
+
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 422, resp.text
+    body = resp.json()
+    assert body["type"].endswith("grant_policy_limit_exceeded")
+    assert "renewal_period with PATCH" in body["detail"]
+    assert "then renew" in body["detail"]
+    # Nothing changed: not the end date, the renewal period, nor renewed_at.
+    after = next(
+        b
+        for b in admin_client.get(url).json()["data"]
+        if b["credential_id"] == control_credential_id
+    )
+    for key in ("expires_at", "renewal_period", "renewed_at"):
+        assert after[key] == before[key]
+
+    # The operator shortens the period with PATCH, then renews.
+    resp = admin_client.patch(f"{url}/{control_credential_id}", json={"renewal_period": "P30D"})
+    assert resp.status_code == 200, resp.text
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 200, resp.text
+    left = datetime.fromisoformat(resp.json()["expires_at"]) - datetime.now(UTC)
+    assert timedelta(days=29, hours=23) < left <= timedelta(days=30)
+
+
+def test_a_renewal_never_shortens_a_grant(
     admin_client: TestClient,
     web_context: Context,
     binding_agent_id: str,
@@ -1143,54 +1245,50 @@ def test_a_renewal_that_leaves_the_end_date_out_is_held_to_the_maximum(
     url = f"/agents/{binding_agent_id}/credentials"
     ninety = (datetime.now(UTC) + timedelta(days=90)).isoformat()
     resp = admin_client.post(
-        url, json={"credential_id": control_credential_id, "expires_at": ninety}
+        url,
+        json={
+            "credential_id": control_credential_id,
+            "expires_at": ninety,
+            "renewal_period": "P1D",
+        },
     )
     assert resp.status_code == 201, resp.text
     monkeypatch.setattr(web_context.config.grant_expiry, "max_expires_in", 30 * 86_400)
-
-    # A kept end date beyond the maximum is capped at it.
-    resp = admin_client.patch(f"{url}/{control_credential_id}", json={})
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
     assert resp.status_code == 200, resp.text
-    capped = datetime.fromisoformat(resp.json()["expires_at"])
-    left = capped - datetime.now(UTC)
-    assert timedelta(days=29, hours=23) < left <= timedelta(days=30)
-    # One within it is kept as it is.
-    resp = admin_client.patch(f"{url}/{control_credential_id}", json={})
-    assert datetime.fromisoformat(resp.json()["expires_at"]) == capped
+    assert datetime.fromisoformat(resp.json()["expires_at"]) == datetime.fromisoformat(ninety)
 
 
-@pytest.mark.parametrize(
-    ("bound_idle", "default", "renewed_idle"),
-    [
-        pytest.param("P90D", None, "P14D", id="longer-is-capped"),
-        pytest.param("P7D", None, "P7D", id="shorter-is-kept"),
-        pytest.param(None, None, "P14D", id="none-takes-the-maximum"),
-        pytest.param(None, "P10D", "P10D", id="none-takes-the-default"),
-    ],
-)
-def test_a_renewal_that_leaves_the_idle_limit_out_is_held_to_the_maximum(
+@pytest.mark.parametrize("bound_idle", ["P90D", "P7D", None])
+def test_a_renewal_leaves_the_idle_limit_as_it_was(
     admin_client: TestClient,
     web_context: Context,
     binding_agent_id: str,
     control_credential_id: str,
     monkeypatch: pytest.MonkeyPatch,
     bound_idle: str | None,
-    default: str | None,
-    renewed_idle: str,
 ) -> None:
-    """A binding made before the org set an idle maximum can't keep a longer one."""
+    """A binding made before the org set an idle maximum keeps its limit through a
+    renewal and an edit that does not send one; only a limit sent is checked."""
     url = f"/agents/{binding_agent_id}/credentials"
     body: dict[str, object] = {"credential_id": control_credential_id, "expires_at": None}
     if bound_idle:
         body["max_idle_period"] = bound_idle
     assert admin_client.post(url, json=body).status_code == 201
-    limits = web_context.config.grant_expiry
-    monkeypatch.setattr(limits, "max_idle_period", 14 * 86_400)
-    monkeypatch.setattr(limits, "default_idle_period", 10 * 86_400 if default else None)
+    monkeypatch.setattr(web_context.config.grant_expiry, "max_idle_period", 14 * 86_400)
 
-    resp = admin_client.patch(f"{url}/{control_credential_id}", json={})
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
     assert resp.status_code == 200, resp.text
-    assert resp.json()["max_idle_period"] == renewed_idle
+    assert resp.json()["max_idle_period"] == bound_idle
+    resp = admin_client.patch(f"{url}/{control_credential_id}", json={"idle_warning": True})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["max_idle_period"] == bound_idle
+
+    too_long = admin_client.patch(
+        f"{url}/{control_credential_id}", json={"max_idle_period": "P30D"}
+    )
+    assert too_long.status_code == 422, too_long.text
+    assert too_long.json()["type"].endswith("grant_policy_limit_exceeded")
 
 
 def test_renew_does_not_resume_a_suspended_binding(
@@ -1203,6 +1301,10 @@ def test_renew_does_not_resume_a_suspended_binding(
     resp = admin_client.patch(f"{url}/{control_credential_id}", json={"expires_at": future})
     assert resp.status_code == 200
     assert resp.json()["suspended"] is True
+    # Renewing does not resume it either: a suspended binding cannot be renewed.
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["type"].endswith("credential_binding_suspended")
 
 
 def test_agent_cannot_renew_its_own_binding(
@@ -1211,7 +1313,7 @@ def test_agent_cannot_renew_its_own_binding(
     binding_agent_id: str,
     control_credential_id: str,
 ) -> None:
-    """Renewal is re-certification: the agent cannot extend its own binding (404)."""
+    """Renewal is re-certification: the agent can neither renew nor edit its own binding (403)."""
     url = f"/agents/{binding_agent_id}/credentials"
     soon = (datetime.now(UTC) + timedelta(hours=1)).replace(microsecond=0)
     assert (
@@ -1222,8 +1324,11 @@ def test_agent_cannot_renew_its_own_binding(
     )
     later = (datetime.now(UTC) + timedelta(days=90)).isoformat()
     resp = self_agent_client.patch(f"{url}/{control_credential_id}", json={"expires_at": later})
-    assert resp.status_code == 404
-    assert resp.json()["type"] == "credential_not_found"
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "credential_binding_self_renewal"
+    resp = self_agent_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "credential_binding_self_renewal"
     row = _binding_row(owner_client, binding_agent_id, control_credential_id)
     assert datetime.fromisoformat(row["expires_at"]) == soon
 
@@ -1339,8 +1444,8 @@ async def test_an_org_admin_agent_cannot_renew_its_own_ended_binding_by_purging_
             .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
         )
 
-    renew = admin_agent_client.patch(f"{url}/{control_credential_id}", json={})
-    assert renew.status_code == 404, renew.text
+    renew = admin_agent_client.post(f"{url}/{control_credential_id}:renew")
+    assert renew.status_code == 403, renew.text
     purge = admin_agent_client.delete(f"{url}/{control_credential_id}", params={"purge": "true"})
     assert purge.status_code == 404, purge.text
     # The ended binding is still there, so binding again over it is refused too.
@@ -1908,3 +2013,93 @@ def test_list_agents_wrong_shape_cursor_returns_400(admin_client: TestClient, cu
     resp = admin_client.get("/agents", params={"cursor": cursor})
     assert resp.status_code == 400
     assert resp.json()["type"] == "invalid_cursor"
+
+
+def test_bind_with_expires_in_sets_the_end_date_and_the_renewal_period_from_one_clock(
+    admin_client: TestClient, binding_agent_id: str, control_credential_id: str
+) -> None:
+    url = f"/agents/{binding_agent_id}/credentials"
+    before = datetime.now(UTC)
+    resp = admin_client.post(
+        url, json={"credential_id": control_credential_id, "expires_in": "PT1H"}
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    end = datetime.fromisoformat(body["expires_at"])
+    assert before + timedelta(hours=1) <= end <= datetime.now(UTC) + timedelta(hours=1)
+    assert body["renewal_period"] == "PT1H"
+
+
+def test_bind_with_expires_at_derives_the_renewal_period_and_an_explicit_one_wins(
+    admin_client: TestClient,
+    binding_agent_id: str,
+    control_credential_id: str,
+    test_agent_id: str,
+) -> None:
+    url = f"/agents/{binding_agent_id}/credentials"
+    end = (datetime.now(UTC) + timedelta(days=2)).isoformat()
+    resp = admin_client.post(url, json={"credential_id": control_credential_id, "expires_at": end})
+    assert resp.status_code == 201, resp.text
+    # The time from the server's now to the end date, to the second.
+    assert resp.json()["renewal_period"] in {"P2D", "P1DT23H59M59S", "P1DT23H59M58S"}
+    assert (
+        admin_client.delete(f"{url}/{control_credential_id}", params={"purge": "true"}).status_code
+        == 204
+    )
+
+    resp = admin_client.post(
+        url,
+        json={
+            "credential_id": control_credential_id,
+            "expires_in": "PT1H",
+            "renewal_period": "P30D",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["renewal_period"] == "P30D"
+
+
+def test_patch_can_change_the_renewal_period_and_never_the_renewed_at(
+    admin_client: TestClient, binding_agent_id: str, control_credential_id: str
+) -> None:
+    url = f"/agents/{binding_agent_id}/credentials"
+    resp = admin_client.post(
+        url, json={"credential_id": control_credential_id, "expires_in": "P1D"}
+    )
+    assert resp.status_code == 201
+    renewed_at = resp.json()["renewed_at"]
+    resp = admin_client.patch(f"{url}/{control_credential_id}", json={"renewal_period": "P7D"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["renewal_period"] == "P7D"
+    assert resp.json()["renewed_at"] == renewed_at
+    resp = admin_client.patch(f"{url}/{control_credential_id}", json={"renewal_period": None})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["renewal_period"] is None
+
+
+def test_renewing_twice_restarts_the_grant_from_now_each_time(
+    admin_client: TestClient, binding_agent_id: str, control_credential_id: str
+) -> None:
+    url = f"/agents/{binding_agent_id}/credentials"
+    resp = admin_client.post(
+        url, json={"credential_id": control_credential_id, "expires_in": "PT1H"}
+    )
+    assert resp.status_code == 201
+    first = admin_client.post(f"{url}/{control_credential_id}:renew").json()
+    second = admin_client.post(f"{url}/{control_credential_id}:renew").json()
+    assert datetime.fromisoformat(second["renewed_at"]) > datetime.fromisoformat(
+        first["renewed_at"]
+    )
+    assert datetime.fromisoformat(second["expires_at"]) >= datetime.fromisoformat(
+        first["expires_at"]
+    )
+
+
+def test_renewing_a_binding_that_does_not_exist_is_404(
+    admin_client: TestClient, binding_agent_id: str, control_credential_id: str
+) -> None:
+    resp = admin_client.post(
+        f"/agents/{binding_agent_id}/credentials/{control_credential_id}:renew"
+    )
+    assert resp.status_code == 404
+    assert resp.json()["type"] == "credential_binding_not_found"

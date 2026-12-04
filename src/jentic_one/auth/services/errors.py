@@ -45,6 +45,81 @@ class CredentialBindingNotFoundError(AuthServiceError):
         self.credential_id = credential_id
 
 
+class CredentialBindingSelfRenewalError(AuthServiceError):
+    """Raised when an agent tries to renew or edit its own binding.
+
+    Only a human operator grants an agent access, so the answer is a 403 that
+    tells the agent to ask its operator (``prompt_human``).
+    """
+
+    def __init__(self, agent_id: str, credential_id: str) -> None:
+        super().__init__(
+            f"Agent '{agent_id}' cannot renew or edit its own binding to credential "
+            f"'{credential_id}': ask your operator to"
+        )
+        self.agent_id = agent_id
+        self.credential_id = credential_id
+        self.problem_extensions: dict[str, object] = {
+            "agent_directive": {
+                "strategy": "prompt_human",
+                "parameters": {"agent_id": agent_id, "credential_id": credential_id},
+                "human_readable_instruction": (
+                    "Only your operator can renew or change your access to this credential. "
+                    "Ask them to renew it (POST "
+                    f"/agents/{agent_id}/credentials/{credential_id}:renew); do not try to "
+                    "renew it yourself."
+                ),
+            }
+        }
+
+
+class CredentialBindingStillExpiredError(AuthServiceError):
+    """Raised when a change would leave an ended binding ended.
+
+    The body is valid; the binding's state is what conflicts (409), and
+    ``expired_reason`` names the limit still reached.
+    """
+
+    def __init__(self, agent_id: str, credential_id: str, expired_reason: str) -> None:
+        super().__init__(
+            f"The binding of agent '{agent_id}' to credential '{credential_id}' would still be "
+            f"ended by its {_REASON_LABELS.get(expired_reason, expired_reason)}: change that "
+            "limit too, or renew the binding with POST …:renew"
+        )
+        self.agent_id = agent_id
+        self.credential_id = credential_id
+        self.expired_reason = expired_reason
+        self.problem_extensions: dict[str, object] = {"expired_reason": expired_reason}
+
+
+class CredentialBindingNoRenewalPeriodError(AuthServiceError):
+    """Raised when ``:renew`` meets a passed end date and the binding has no renewal period."""
+
+    def __init__(self, agent_id: str, credential_id: str) -> None:
+        super().__init__(
+            f"The binding of agent '{agent_id}' to credential '{credential_id}' has no "
+            "renewal_period to renew its passed end date by: set `expires_at` or "
+            "`renewal_period` with PATCH"
+        )
+        self.agent_id = agent_id
+        self.credential_id = credential_id
+
+
+class CredentialBindingSuspendedForRenewalError(AuthServiceError):
+    """Raised when ``:renew`` meets a suspended binding: renewing does not resume it."""
+
+    def __init__(self, agent_id: str, credential_id: str) -> None:
+        super().__init__(
+            f"The binding of agent '{agent_id}' to credential '{credential_id}' is suspended: "
+            "renewing does not resume it. Use POST …:resume"
+        )
+        self.agent_id = agent_id
+        self.credential_id = credential_id
+
+
+_REASON_LABELS = {"end_date": "end date", "idle": "idle limit", "uses": "use count"}
+
+
 class CredentialBindingCutOffError(AuthServiceError):
     """Raised when an agent binds itself over its own suspended or expired binding.
 

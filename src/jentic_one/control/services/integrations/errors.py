@@ -94,7 +94,7 @@ class BindingExpiredError(ConnectSessionServiceError):
     Shaped like :class:`BindingSuspendedError`: an expired binding no longer
     authorizes calls, and a new connect for the same pair would hand the
     agent that access again beside it, routing around the expiry. Refused
-    until the operator renews (``PATCH``) or removes the expired binding.
+    until the operator renews (``POST …:renew``) or removes the expired binding.
     """
 
     def __init__(self, agent_id: str) -> None:

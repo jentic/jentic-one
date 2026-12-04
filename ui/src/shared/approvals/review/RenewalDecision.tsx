@@ -16,7 +16,7 @@
  * Where the deployment can't tell who may renew from here (`renewElsewhere`),
  * everyone sees the choices, and the renewal itself says if they may not.
  *
- * `AccessEndedSection` says why the access ended and when it was last used,
+ * `AccessEndedSection` says why the access ended and when the agent last attempted a call,
  * above the request in the review pop-up.
  */
 import { useId, useRef, useState } from 'react';
@@ -315,7 +315,7 @@ export function endedText(renewal: RenewalContext): string {
 	}
 }
 
-/** "Why access ended" and "Last used", for a call held because the agent's access ended. */
+/** "Why access ended" and "Last attempted", for a call held because the agent's access ended. */
 export function AccessEndedSection({ call }: { call: HeldCallDetail }) {
 	const renewal = call.renewal;
 	if (!isRenewalCall(call) || !renewal) return null;
@@ -332,10 +332,10 @@ export function AccessEndedSection({ call }: { call: HeldCallDetail }) {
 				</span>
 			</p>
 			<p className="text-foreground-sub" data-testid="renewal-last-used">
-				Last used:{' '}
-				{renewal.last_used_at ? (
-					<Tooltip content={formatTimestamp(renewal.last_used_at)}>
-						<span>{waitingSince(renewal.last_used_at)}</span>
+				Last attempted:{' '}
+				{renewal.last_attempted_use_at ? (
+					<Tooltip content={formatTimestamp(renewal.last_attempted_use_at)}>
+						<span>{waitingSince(renewal.last_attempted_use_at)}</span>
 					</Tooltip>
 				) : (
 					'Never'

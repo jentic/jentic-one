@@ -766,12 +766,11 @@ describe('BindAgentDialog — how long the access lasts', () => {
 		expect(screen.getByTestId('bind-agent-confirm')).toBeDisabled();
 
 		await user.selectOptions(preset, '30d');
-		const before = Date.now();
 		await user.click(screen.getByTestId('bind-agent-confirm'));
 		await waitFor(() => expect(bodies).toHaveLength(1));
-		const at = Date.parse(String(bodies[0].body.expires_at));
-		expect(at).toBeGreaterThanOrEqual(before + 30 * DAY);
-		expect(at).toBeLessThanOrEqual(Date.now() + 30 * DAY);
+		// The lifetime goes as is: the server works out the end date.
+		expect(bodies[0].body.expires_in).toBe('P30D');
+		expect(bodies[0].body).not.toHaveProperty('expires_at');
 		expect(screen.queryByTestId('no-expiry-warning')).not.toBeInTheDocument();
 		expect(await screen.findByText(/with access rules, until /)).toBeInTheDocument();
 	});

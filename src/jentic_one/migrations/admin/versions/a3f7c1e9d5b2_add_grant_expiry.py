@@ -4,11 +4,14 @@ How an agent's access to a credential (its binding) ends on its own:
 
 - ``agent_credential_bindings``:
   - ``expires_at``: the end date (``NULL``: none);
+  - ``renewal_period``: how long a renewal grants, in whole seconds (``NULL``:
+    a renewal cannot extend the end date);
   - ``max_idle_period``: the idle limit in whole seconds (``NULL``: none); the
     binding ends once it goes this long without a use. The API carries it as
     an ISO 8601 duration; storage keeps seconds so SQL can compare it;
-  - ``last_attempted_use_at``: the agent's last call through the binding (stamped at
-    most about hourly), backfilled from the latest execution record;
+  - ``last_attempted_use_at``: the agent's last attempted call through the binding,
+    refused and failed attempts included (stamped at most about hourly),
+    backfilled from the latest execution record;
   - ``renewed_at``: when it was granted or last renewed (backfilled from
     ``bound_at``); the idle clock runs from the later of this and
     ``last_attempted_use_at``;
@@ -96,6 +99,7 @@ def _binding_columns() -> tuple[sa.Column[Any], ...]:
     """Fresh column objects (a Column belongs to one table once added)."""
     return (
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("renewal_period", sa.Integer(), nullable=True),
         sa.Column("max_idle_period", sa.Integer(), nullable=True),
         sa.Column("last_attempted_use_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("renewed_at", sa.DateTime(timezone=True), nullable=True),

@@ -10,7 +10,6 @@ import { PostConnectBindMore } from '@/shared/credentials/components';
  * chosen here, and binding with none asks first.
  */
 describe('PostConnectBindMore — how long the access lasts', () => {
-	const DAY = 86_400_000;
 	let posts: { agent: string; body: Record<string, unknown> }[] = [];
 
 	beforeEach(() => {
@@ -50,14 +49,14 @@ describe('PostConnectBindMore — how long the access lasts', () => {
 		renderCta();
 		await user.click(await screen.findByText('agent_extra'));
 		await user.selectOptions(screen.getByTestId('bind-more-duration-preset'), '1d');
-		const before = Date.now();
 		await user.click(screen.getByRole('button', { name: 'Bind to 1 agent' }));
 
 		await waitFor(() => expect(posts).toHaveLength(1));
 		expect(posts[0].agent).toBe('agent_extra');
-		const at = Date.parse(String(posts[0].body.expires_at));
-		expect(at).toBeGreaterThanOrEqual(before + DAY);
-		expect(at).toBeLessThanOrEqual(Date.now() + DAY);
+		// The lifetime goes as is: the server works out the end date (and keeps
+		// the same period for each renewal).
+		expect(posts[0].body.expires_in).toBe('P1D');
+		expect(posts[0].body).not.toHaveProperty('expires_at');
 		expect(screen.queryByTestId('no-expiry-warning')).not.toBeInTheDocument();
 		expect(await screen.findByText('Bound to selected agents.')).toBeVisible();
 	});

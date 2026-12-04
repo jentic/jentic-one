@@ -30,7 +30,7 @@ import {
 import {
 	bindingDurationError,
 	expiresAtFromDuration,
-	expiresAtIso,
+	expiresInSeconds,
 	type BindingDuration,
 } from '@/shared/credentials/lib/bindingDuration';
 import {
@@ -180,14 +180,21 @@ export function RenewBindingControl({
 		onRenewed?.();
 	};
 
+	// An ended binding is renewed (its idle clock, its uses and its end date restart),
+	// and so is a save with nothing changed (Re-certify). Changing a live binding's
+	// limits is an edit: it restarts nothing.
+	const restarts = expired || (!chosen && !limitsChanged);
+
 	const save = (): void => {
-		// Worked out now, as the operator confirms: the duration runs from here.
-		const at = durationChosen(duration) ? expiresAtIso(duration) : undefined;
+		// The server works the end date out as this lands: the duration runs from there.
+		const lifetime = durationChosen(duration) ? expiresInSeconds(duration) : undefined;
+		const at = lifetime === undefined ? undefined : lifetime === null ? null : end;
 		renew.mutate(
 			{
 				agentId,
 				credentialId,
-				...(at !== undefined ? { expiresAt: at } : {}),
+				renew: restarts,
+				...(lifetime !== undefined ? { expiresIn: lifetime } : {}),
 				...(limitChanged ? { maxIdlePeriod: idleNow } : {}),
 				...(warnChanged ? { idleWarning: warnNow } : {}),
 				...(usesChanged ? { maxQuota: uses } : {}),
@@ -202,10 +209,10 @@ export function RenewBindingControl({
 								? `${isolateText(agentName)} keeps this access until someone removes it.`
 								: `${isolateText(agentName)} keeps this access while it uses it.`,
 						);
-					} else if (at) {
+					} else if (at instanceof Date) {
 						done(
-							'Access renewed',
-							`${isolateText(agentName)} has access until ${formatDurationEnd(new Date(at))}.`,
+							restarts ? 'Access renewed' : 'Expiry changed',
+							`${isolateText(agentName)} has access until ${formatDurationEnd(at)}.`,
 						);
 					} else {
 						done(
@@ -214,7 +221,9 @@ export function RenewBindingControl({
 								: limitChanged && !usesChanged
 									? 'Idle limit saved'
 									: 'Access limits saved',
-							`${isolateText(agentName)}'s access was re-certified${renewedUntil(end)}.`,
+							restarts
+								? `${isolateText(agentName)}'s access was re-certified${renewedUntil(end)}.`
+								: `${isolateText(agentName)}'s access limits were saved.`,
 						);
 					}
 				},

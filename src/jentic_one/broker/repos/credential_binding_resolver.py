@@ -55,7 +55,8 @@ _CANDIDATE_POLICIES = text(
 # only so a denial can tell them from a missing binding. The policy is
 # evaluated in Python against the injectable clock, never in SQL.
 _AGENT_CREDENTIALS = text(
-    f"SELECT credential_id, rule_set_id, suspended, after_expiry, {GRANT_POLICY_COLUMNS} "
+    "SELECT credential_id, rule_set_id, suspended, after_expiry, renewal_period, "
+    f"{GRANT_POLICY_COLUMNS} "
     "FROM agent_credential_bindings WHERE agent_id = :agent_id"
 )
 
@@ -189,6 +190,7 @@ class CredentialBindingResolver:
         expiries: dict[str, datetime] = {}
         expired_reasons: dict[str, GrantEndReason] = {}
         refuse_ids: set[str] = set()
+        renewal_periods: dict[str, int | None] = {}
         suspended_ids: set[str] = set()
         use_counted: set[str] = set()
         for row in binding_rows:
@@ -199,6 +201,7 @@ class CredentialBindingResolver:
             reason = grant_end_reason(policy, now=now)
             if reason is not None:
                 expired_reasons[row.credential_id] = reason
+                renewal_periods[row.credential_id] = row.renewal_period
                 if row.after_expiry == AfterExpiry.REFUSE:
                     refuse_ids.add(row.credential_id)
                 continue
@@ -253,7 +256,12 @@ class CredentialBindingResolver:
         ended: tuple[EndedBinding, ...] = ()
         if expired_reasons:
             ended = await self._ended_covering(
-                expired_reasons, refuse_ids, vendor=vendor, name=name, version=version
+                expired_reasons,
+                refuse_ids,
+                renewal_periods,
+                vendor=vendor,
+                name=name,
+                version=version,
             )
         # The one ended binding a hold could be for, when there is exactly one
         # eligible (active); the denial path narrows by the caller's selector.
@@ -278,6 +286,7 @@ class CredentialBindingResolver:
             expired_credential_id=expired_covering,
             expired_reason=ended[0].reason if denied else None,
             expired_holds=expired_covering is not None and expired_covering not in refuse_ids,
+            expired_renewal_period=renewal_periods.get(expired_covering or ""),
             ended_bindings=ended,
             # The earliest moment a candidate binding lapses: a cache must not
             # serve this derivation at or after it.
@@ -322,6 +331,7 @@ class CredentialBindingResolver:
         self,
         expired_reasons: dict[str, GrantEndReason],
         refuse_ids: set[str],
+        renewal_periods: dict[str, int | None],
         *,
         vendor: str,
         name: str,
@@ -347,6 +357,7 @@ class CredentialBindingResolver:
                 reason=expired_reasons[str(row[0])].value,
                 holds=str(row[0]) not in refuse_ids,
                 active=bool(row[2]),
+                renewal_period=renewal_periods.get(str(row[0])),
             )
             for row in rows
         )

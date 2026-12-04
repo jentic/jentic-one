@@ -151,23 +151,25 @@ export function startEditConnection(body: EditConnectionBody): Promise<EditConne
  * domain feature but touches an agent-owned endpoint — can compose it
  * without crossing the module-vs-module boundary. Uses the generated
  * ``AgentsService`` (allowed at this repository tier) so a schema
- * change lands automatically. ``expiresAt`` (RFC 3339, in the future) ends
- * the binding then. ``null`` is the operator's confirmed "No expiry" and is
- * sent as such, so it stays distinct from a request that names no end date
- * (``undefined``, left out), which an org default will fill once there is one.
+ * change lands automatically. ``expiresIn`` (seconds) is how long the binding
+ * lasts, sent as ``expires_in`` so the server works the end date out from its
+ * own clock and keeps the same period for each renewal. ``null`` is the
+ * operator's confirmed "No expiry" and is sent as such, so it stays distinct
+ * from a request that names no lifetime (``undefined``, left out), which an org
+ * default fills.
  */
 export async function bindCredentialToAgentBlocked(
 	agentId: string,
 	credentialId: string,
 	policy: BindingPolicy = {},
 ): Promise<void> {
-	const { expiresAt, maxIdlePeriod, idleWarning, maxQuota, afterExpiry } = policy;
+	const { expiresIn, maxIdlePeriod, idleWarning, maxQuota, afterExpiry } = policy;
 	try {
 		await AgentsService.bindAgentCredential({
 			agentId,
 			requestBody: {
 				credential_id: credentialId,
-				...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
+				...lifetimeBody(expiresIn),
 				...(maxIdlePeriod != null ? { max_idle_period: isoDuration(maxIdlePeriod) } : {}),
 				...(idleWarning ? { idle_warning: true } : {}),
 				...(maxQuota != null ? { max_quota: maxQuota } : {}),
@@ -187,8 +189,8 @@ export async function bindCredentialToAgentBlocked(
 
 /** A new binding's policy; a field left out sets no such limit. */
 export interface BindingPolicy {
-	/** RFC 3339, in the future; `null` is a confirmed "No expiry". */
-	expiresAt?: string | null;
+	/** How long it lasts, in seconds; `null` is a confirmed "No expiry". */
+	expiresIn?: number | null;
 	/** The idle limit in seconds. */
 	maxIdlePeriod?: number | null;
 	/** Warn the owner before the access ends (its end date or idle limit). */
@@ -199,8 +201,22 @@ export interface BindingPolicy {
 	afterExpiry?: 'hold' | 'refuse';
 }
 
-/** What a renewal changes: a field left out stays as it is; `null` clears that limit. */
-export interface BindingRenewal {
+/**
+ * The request body members for a lifetime: `expires_in` for a duration, an
+ * explicit `expires_at: null` for "No expiry", nothing when none was chosen.
+ */
+function lifetimeBody(
+	expiresIn: number | null | undefined,
+): { expires_in: string } | { expires_at: null } | Record<string, never> {
+	if (expiresIn === undefined) return {};
+	return expiresIn === null ? { expires_at: null } : { expires_in: isoDuration(expiresIn) };
+}
+
+/** What an edit changes: a field left out stays as it is; `null` clears that limit. */
+export interface BindingChange {
+	/** A new lifetime from now, in seconds (also the new renewal period); `null` removes the end date. */
+	expiresIn?: number | null;
+	/** A new end date (RFC 3339, in the future), for a reviewer's own choice; `null` removes it. */
 	expiresAt?: string | null;
 	/** The idle limit in seconds. */
 	maxIdlePeriod?: number | null;
@@ -212,44 +228,95 @@ export interface BindingRenewal {
 	afterExpiry?: 'hold' | 'refuse';
 }
 
+/** The PATCH body for a change: only the fields it sets. */
+function changeBody(change: BindingChange) {
+	return {
+		// A new lifetime is also what each later renewal grants.
+		...(typeof change.expiresIn === 'number'
+			? {
+					expires_in: isoDuration(change.expiresIn),
+					renewal_period: isoDuration(change.expiresIn),
+				}
+			: change.expiresIn === null
+				? { expires_at: null }
+				: change.expiresAt !== undefined
+					? { expires_at: change.expiresAt }
+					: {}),
+		...(change.maxIdlePeriod !== undefined
+			? { max_idle_period: isoDurationOrNull(change.maxIdlePeriod) }
+			: {}),
+		...(change.idleWarning !== undefined ? { idle_warning: change.idleWarning } : {}),
+		...(change.maxQuota !== undefined ? { max_quota: change.maxQuota } : {}),
+		...(change.afterExpiry !== undefined
+			? { after_expiry: change.afterExpiry as AfterExpiry }
+			: {}),
+	};
+}
+
+/** The 409 types that say a bare `:renew` has no end date to move and needs the limits set first. */
+function renewNeedsLimitsFirst(err: unknown): boolean {
+	const type = (err as { body?: { type?: unknown } })?.body?.type;
+	return (
+		(err as { status?: unknown })?.status === 409 &&
+		typeof type === 'string' &&
+		type.endsWith('credential_binding_no_renewal_period')
+	);
+}
+
 /**
- * Renew a binding (`PATCH /agents/{id}/credentials/{cid}`): re-certify it,
- * restarting its idle clock, and set, move or clear its limits (an empty
- * renewal re-certifies it). A renewal that sends no end date runs the
- * binding again for as long as it was granted for, capped at the org's
- * maximum, so it resolves to the binding's new end date (null: none).
- * Renewing restores an expired binding; it never resumes a suspended one.
- * The caller must own the credential (or hold ``org:admin``), as for
- * ``:resume``.
+ * Renew and/or edit a binding. Two different actions on the server:
+ *
+ * - `renew` (`POST /agents/{id}/credentials/{cid}:renew`) restarts the grant:
+ *   the idle clock, the uses left and the end date (now plus the binding's
+ *   renewal period, never earlier than it was). It never resumes a suspended
+ *   binding.
+ * - the edit (`PATCH /agents/{id}/credentials/{cid}`) sets exactly the fields in
+ *   `change` and restarts nothing.
+ *
+ * With both, the renewal goes first so an ended binding is live when the new
+ * limits land; where the binding's passed end date has no renewal period to
+ * renew by, the limits go first instead. Resolves to the binding's end date
+ * afterwards (null: none). The caller must own the credential (or hold
+ * ``org:admin``), as for ``:resume``.
  */
-export async function renewCredentialBinding(
+export async function changeCredentialBinding(
 	agentId: string,
 	credentialId: string,
-	renewal: BindingRenewal,
+	change: BindingChange,
+	{ renew }: { renew: boolean },
 ): Promise<string | null> {
+	const body = changeBody(change);
+	const edits = Object.keys(body).length > 0;
+	const renewIt = () => AgentsService.renewAgentCredentialBinding({ agentId, credentialId });
+	const editIt = () =>
+		AgentsService.updateAgentCredentialBinding({ agentId, credentialId, requestBody: body });
+	let renewed = false;
 	try {
-		const binding = await AgentsService.renewAgentCredentialBinding({
-			agentId,
-			credentialId,
-			requestBody: {
-				...(renewal.expiresAt !== undefined ? { expires_at: renewal.expiresAt } : {}),
-				...(renewal.maxIdlePeriod !== undefined
-					? { max_idle_period: isoDurationOrNull(renewal.maxIdlePeriod) }
-					: {}),
-				...(renewal.idleWarning !== undefined ? { idle_warning: renewal.idleWarning } : {}),
-				...(renewal.maxQuota !== undefined ? { max_quota: renewal.maxQuota } : {}),
-				...(renewal.afterExpiry !== undefined
-					? { after_expiry: renewal.afterExpiry as AfterExpiry }
-					: {}),
-			},
-		});
-		return binding.expires_at ?? null;
+		if (renew && !edits) return (await renewIt()).expires_at ?? null;
+		if (!renew) return (await editIt()).expires_at ?? null;
+		try {
+			await renewIt();
+			renewed = true;
+		} catch (err) {
+			if (!renewNeedsLimitsFirst(err)) throw err;
+			await editIt();
+			return (await renewIt()).expires_at ?? null;
+		}
+		return (await editIt()).expires_at ?? null;
 	} catch (err) {
 		// The server's own words (a credential the viewer may not renew, say), or
 		// what an end date it refused means: either reads better than a status line.
 		const detail =
 			problemDetailText((err as { body?: unknown })?.body) ??
 			(expiryRejected(err) ? LAPSED_EXPIRY_MESSAGE : null);
+		if (renewed) {
+			// Renewed already: say so, so a retry does not look like it starts from nothing.
+			throw generatedCallError(
+				err,
+				`The access was renewed, but the new limits were not saved: ${detail ?? 'try again.'}`,
+				true,
+			);
+		}
 		throw generatedCallError(err, detail ?? 'Failed to renew the binding.', detail != null);
 	}
 }

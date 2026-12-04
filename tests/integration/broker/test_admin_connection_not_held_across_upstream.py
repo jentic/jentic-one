@@ -408,10 +408,11 @@ async def test_slow_upstream_holds_no_admin_connection(
     assert len(upstream.seen) == 1
     _assert_no_admin_hold(upstream.seen, seeded_credential)
     assert upstream.seen[0].committed_access_events == 1
-    # The access audit, the binding's use stamp (the first call through it this
-    # hour restarts its idle clock), and the execution record — none of them
-    # held across the upstream call.
-    assert transactions.count - upstream.probe_transactions == 3, transactions
+    # The binding's attempt stamp (the first call through it this hour restarts
+    # its idle clock), the access audit, the use taken just before sending (a
+    # no-op here: no use count), and the execution record — none of them held
+    # across the upstream call.
+    assert transactions.count - upstream.probe_transactions == 4, transactions
 
     record = await _execution(admin_db, trace_id)
     assert record is not None and record.status == ExecutionStatus.COMPLETED
@@ -560,9 +561,9 @@ async def test_single_use_binding_is_sent_once_then_refused(
     seeded_credential: str,
     trace_id: str,
 ) -> None:
-    """The use is taken in the access-audit transaction, atomically: once the
-    last one is gone, a call that got past authorization is refused before
-    the credential leaves the broker, and its access is not audited."""
+    """The use is taken atomically, just before the call is sent: once the last
+    one is gone, a call that got past authorization is refused before it goes
+    out, and nothing more is sent upstream."""
     admin_db = integration_context.admin_db
 
     async def _drop_binding() -> None:
@@ -593,12 +594,12 @@ async def test_single_use_binding_is_sent_once_then_refused(
             first = await _call(app, "/buffered")
             # A second call that got past authorization (racing the first, say).
             with pytest.raises(CredentialBindingExpiredError) as refused:
-                await CredentialService(integration_context).inject(
+                await CredentialService(integration_context).take_use(
+                    identity=_IDENTITY,
+                    credential_id=_CREDENTIAL_ID,
                     api_vendor=_VENDOR,
                     api_name=_API_NAME,
                     api_version=_API_VERSION,
-                    identity=_IDENTITY,
-                    trace_id=trace_id,
                 )
         async with admin_db.session() as session:
             left = await session.scalar(

@@ -25,7 +25,7 @@ function seedBoundAgents(
 		owner_id?: string | null;
 		suspended?: boolean;
 		suspended_reason?: string | null;
-		last_used_at?: string | null;
+		last_attempted_use_at?: string | null;
 		expires_at?: string | null;
 		expired?: boolean;
 		expired_reason?: string | null;
@@ -52,7 +52,9 @@ function seedBoundAgents(
 					status: 'active',
 					suspended: r.suspended ?? false,
 					suspended_reason: r.suspended_reason ?? null,
-					...('last_used_at' in r && { last_used_at: r.last_used_at }),
+					...('last_attempted_use_at' in r && {
+						last_attempted_use_at: r.last_attempted_use_at,
+					}),
 					...('max_idle_period' in r && {
 						max_idle_period: r.max_idle_period,
 						idle_expires_at: r.idle_expires_at ?? null,
@@ -122,7 +124,7 @@ describe('BoundAgentsSection (edit-credential sheet)', () => {
 		await checkA11y(container);
 	});
 
-	it('shows when each agent last used the credential, and which never have', async () => {
+	it('shows when each agent last attempted a call through the credential, and which never have', async () => {
 		resetCredentialsStore([
 			makeMockCredential({ credential_id: 'cred_slack_1', name: 'Slack bot token' }),
 		]);
@@ -130,9 +132,9 @@ describe('BoundAgentsSection (edit-credential sheet)', () => {
 			{
 				agent_id: 'agnt_active_1',
 				agent_name: 'support-agent',
-				last_used_at: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+				last_attempted_use_at: new Date(Date.now() - 3 * 86_400_000).toISOString(),
 			},
-			{ agent_id: 'agnt_idle_1', agent_name: 'idle-agent', last_used_at: null },
+			{ agent_id: 'agnt_idle_1', agent_name: 'idle-agent', last_attempted_use_at: null },
 			// An older server that doesn't report it: nothing is claimed.
 			{ agent_id: 'agnt_old_1', agent_name: 'legacy-agent' },
 		]);
@@ -142,9 +144,9 @@ describe('BoundAgentsSection (edit-credential sheet)', () => {
 		const rowFor = (name: string) => rows.find((r) => within(r).queryByText(name))!;
 		expect(
 			within(rowFor('support-agent')).getByTestId('bound-agent-last-used'),
-		).toHaveTextContent(/^used 3d ago ·/);
+		).toHaveTextContent(/^last attempted 3d ago ·/);
 		expect(within(rowFor('idle-agent')).getByTestId('bound-agent-last-used')).toHaveTextContent(
-			/^never used ·/,
+			/^never attempted ·/,
 		);
 		expect(
 			within(rowFor('legacy-agent')).queryByTestId('bound-agent-last-used'),
@@ -358,10 +360,25 @@ describe('BoundAgentsSection — when access ends', () => {
 		]);
 	});
 
-	/** Records each renewal's body. */
+	/**
+	 * Records what each save sends: the body of every edit (`PATCH`), and the
+	 * string `'renew'` for a renewal (`POST …:renew`).
+	 */
 	function watchRenewals(): unknown[] {
 		const bodies: unknown[] = [];
 		worker.use(
+			http.post('/agents/:aid/credentials/:cid\\:renew', ({ params }) => {
+				bodies.push('renew');
+				return HttpResponse.json({
+					id: 'acb_1',
+					agent_id: params.aid,
+					credential_id: params.cid,
+					bound_at: '2026-05-02T09:00:00Z',
+					suspended: false,
+					expires_at: null,
+					expired: false,
+				});
+			}),
 			http.patch('/agents/:aid/credentials/:cid', async ({ params, request }) => {
 				const body = (await request.json()) as { expires_at: string | null };
 				bodies.push(body);
@@ -371,7 +388,7 @@ describe('BoundAgentsSection — when access ends', () => {
 					credential_id: params.cid,
 					bound_at: '2026-05-02T09:00:00Z',
 					suspended: false,
-					expires_at: body.expires_at,
+					expires_at: body.expires_at ?? null,
 					expired: false,
 				});
 			}),
@@ -447,10 +464,12 @@ describe('BoundAgentsSection — when access ends', () => {
 		);
 		const before = Date.now();
 		await user.click(save);
-		await vi.waitFor(() => expect(renewals).toHaveLength(1));
-		const at = Date.parse((renewals[0] as { expires_at: string }).expires_at);
-		expect(at).toBeGreaterThanOrEqual(before + 30 * DAY);
-		expect(at).toBeLessThanOrEqual(Date.now() + 30 * DAY);
+		// An ended binding is renewed, then given the lifetime chosen (which is also
+		// what each later renewal grants): the server works the end date out.
+		await vi.waitFor(() => expect(renewals).toHaveLength(2));
+		expect(renewals[0]).toBe('renew');
+		expect(renewals[1]).toEqual({ expires_in: 'P30D', renewal_period: 'P30D' });
+		expect(Date.now()).toBeGreaterThanOrEqual(before);
 		// The row's control closes once the renewal lands.
 		await vi.waitFor(() =>
 			expect(screen.queryByTestId('bound-agent-renew-control')).not.toBeInTheDocument(),
@@ -525,10 +544,9 @@ describe('BoundAgentsSection — when access ends', () => {
 		await user.clear(amount);
 		await user.type(amount, '12{Enter}');
 
+		// A live binding's new expiry is an edit: nothing restarts.
 		await vi.waitFor(() => expect(renewals).toHaveLength(1));
-		const at = Date.parse((renewals[0] as { expires_at: string }).expires_at);
-		expect(at - Date.now()).toBeGreaterThan(11 * DAY);
-		expect(at - Date.now()).toBeLessThanOrEqual(12 * DAY);
+		expect(renewals[0]).toEqual({ expires_in: 'P12D', renewal_period: 'P12D' });
 		expect(credentialSaves).toBe(0);
 	});
 
@@ -603,8 +621,9 @@ describe('BoundAgentsSection — when access ends', () => {
 			'30d',
 		);
 		await user.click(screen.getByTestId('bound-agent-renew-control-save'));
-		await vi.waitFor(() => expect(renewals).toHaveLength(1));
-		expect(renewals[0]).toHaveProperty('expires_at');
+		await vi.waitFor(() => expect(renewals).toHaveLength(2));
+		expect(renewals[0]).toBe('renew');
+		expect(renewals[1]).toHaveProperty('expires_in');
 	});
 
 	it('starts the warning box on the binding and saves only a change to it', async () => {
@@ -719,15 +738,16 @@ describe('BoundAgentsSection — when access ends', () => {
 			'30d',
 		);
 		await user.click(screen.getByTestId('bound-agent-renew-control-save'));
-		await vi.waitFor(() => expect(renewals).toHaveLength(1));
-		expect(renewals[0]).toHaveProperty('expires_at');
+		await vi.waitFor(() => expect(renewals).toHaveLength(2));
+		expect(renewals[0]).toBe('renew');
+		expect(renewals[1]).toHaveProperty('expires_in');
 	});
 
 	it('sorts the longest-unused first on request', async () => {
 		seedBoundAgents('cred_gh_1', [
-			{ agent_id: 'agnt_recent', agent_name: 'recent', last_used_at: inDays(-1) },
-			{ agent_id: 'agnt_never', agent_name: 'never', last_used_at: null },
-			{ agent_id: 'agnt_old', agent_name: 'old', last_used_at: inDays(-40) },
+			{ agent_id: 'agnt_recent', agent_name: 'recent', last_attempted_use_at: inDays(-1) },
+			{ agent_id: 'agnt_never', agent_name: 'never', last_attempted_use_at: null },
+			{ agent_id: 'agnt_old', agent_name: 'old', last_attempted_use_at: inDays(-40) },
 		]);
 		const user = userEvent.setup();
 		renderSheet('cred_gh_1');

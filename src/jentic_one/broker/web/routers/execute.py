@@ -518,6 +518,25 @@ async def _resolve_credentials(
     )
 
 
+async def _take_use(
+    ctx_req: ExecuteRequestContext, ctx: Context, identity: Identity, injection: InjectedAuth
+) -> None:
+    """Take the binding's use now the call is about to go out (after injection and egress).
+
+    Only a call handed to the transport uses a quota; a call refused before
+    this point (rules, refresh, decryption, egress) takes none.
+    """
+    if injection.credential_id is None:
+        return
+    await CredentialService(ctx).take_use(
+        identity=identity,
+        credential_id=injection.credential_id,
+        api_vendor=ctx_req.api_vendor or "",
+        api_name=ctx_req.api_name or "",
+        api_version=ctx_req.api_version or "",
+    )
+
+
 def _inbound_cookie(request: Request) -> str | None:
     """The caller's ``Cookie`` header, every field line joined with ``; ``.
 
@@ -984,6 +1003,7 @@ async def _execute_buffered(
     ctx_req.credential_name = injection.credential_name
     if injection.server_variables or ctx_req.server_variable_defaults:
         await _check_egress(ctx_req.upstream_url, ctx)
+    await _take_use(ctx_req, ctx, identity, injection)
 
     broker = _resolve_broker(request, runner)
     return await run_execution(
@@ -1062,6 +1082,7 @@ async def _handle_streaming(
     ctx_req.credential_name = injection.credential_name
     if injection.server_variables or ctx_req.server_variable_defaults:
         await _check_egress(ctx_req.upstream_url, ctx)
+    await _take_use(ctx_req, ctx, identity, injection)
 
     execution_id = mint_execution_id()
     started_at = datetime.now(UTC)

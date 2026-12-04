@@ -402,6 +402,9 @@ async def test_openapi_operation_id_rule_matches_live_dry_run_queued_and_survive
                 )
 
         class _StubInjector:
+            async def take_use(self, **_: Any) -> None:
+                return None
+
             async def inject(self, **kwargs: Any) -> InjectedAuth:
                 return InjectedAuth(headers={}, query_params={}, cookies={})
 

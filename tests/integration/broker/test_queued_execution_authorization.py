@@ -1029,6 +1029,9 @@ class _RecordingInjector:
     def __init__(self) -> None:
         self.calls = 0
 
+    async def take_use(self, **_: Any) -> None:
+        return None
+
     async def inject(self, **_: Any) -> InjectedAuth:
         self.calls += 1
         return InjectedAuth(headers={"X-Api-Key": "SECRET"}, query_params={}, cookies={})
@@ -1312,10 +1315,10 @@ async def _binding_usage(ctx: Context, agent_id: str) -> tuple[int | None, datet
         return binding.quota_remaining, binding.last_attempted_use_at
 
 
-async def test_a_call_its_rules_refuse_still_spends_a_use_and_restarts_the_idle_clock(
+async def test_a_call_its_rules_refuse_restarts_the_idle_clock_but_spends_no_use(
     integration_context: Context, clean_tables: None
 ) -> None:
-    """Every call through a binding counts, failed or not."""
+    """The attempt counts as use of the binding; only a call that goes out takes a use."""
     ctx = integration_context
     agent_id, credential_id = await _seed_bound_agent(ctx)
     async with ctx.admin_db.session() as session:
@@ -1328,17 +1331,12 @@ async def test_a_call_its_rules_refuse_still_spends_a_use_and_restarts_the_idle_
     await _deny_by_rule(ctx, agent_id)
     authorizer = build_queued_execution_authorizer(ctx)
 
-    verdict = await authorizer.authorize(_request(agent_id, credential_id))
-    assert verdict.allowed is False
-    assert verdict.problem is not None
-    assert verdict.problem["type"] == "action_denied"
-    left, used_at = await _binding_usage(ctx, agent_id)
-    assert left == 1
-    assert used_at is not None
+    for _ in range(3):
+        verdict = await authorizer.authorize(_request(agent_id, credential_id))
+        assert verdict.allowed is False
+        assert verdict.problem is not None
+        assert verdict.problem["type"] == "action_denied"
 
-    # The second refusal takes the last use; after that the binding has ended.
-    await authorizer.authorize(_request(agent_id, credential_id))
-    assert (await _binding_usage(ctx, agent_id))[0] == 0
-    ended = await authorizer.authorize(_request(agent_id, credential_id))
-    assert ended.problem is not None
-    assert ended.problem["type"] == "credential_binding_expired"
+    left, attempted_at = await _binding_usage(ctx, agent_id)
+    assert left == 2
+    assert attempted_at is not None

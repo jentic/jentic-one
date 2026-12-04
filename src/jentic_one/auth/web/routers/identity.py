@@ -98,6 +98,7 @@ async def _resolve_agent(request: Request, identity: Identity, agent_svc: AgentS
                 suspended=cb.suspended,
                 suspended_reason=cb.suspended_reason,
                 expires_at=cb.expires_at,
+                renewal_period=cb.renewal_period,
                 expired=cb.expired,
                 expired_reason=cb.expired_reason,
                 max_idle_period=cb.max_idle_period,
@@ -106,7 +107,7 @@ async def _resolve_agent(request: Request, identity: Identity, agent_svc: AgentS
                 max_quota=cb.max_quota,
                 quota_remaining=cb.quota_remaining,
                 idle_expires_at=cb.idle_expires_at,
-                last_used_at=cb.last_used_at,
+                last_attempted_use_at=cb.last_attempted_use_at,
                 rule_set_id=cb.rule_set_id,
                 serves=cb.serves,
             )

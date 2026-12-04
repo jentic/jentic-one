@@ -557,13 +557,14 @@ async def test_regranted_access_respects_the_org_maximum(
         assert refused.json()["type"].endswith("grant_policy_limit_exceeded")
         detail = (await client.get(f"/executions/holds/{held_id}")).json()
         assert detail["state"] == "pending"
-        # Left out, the end date is kept, but this one has passed: choose another.
+        # Left out, the binding renews by its renewal period: this one has none, so
+        # the reviewer must choose a new end date, and the hold stays pending.
         kept = await client.post(
             f"/executions/holds/{held_id}:decide",
             json={"decision": "approve", "renewal": {}},
         )
-        assert kept.status_code == 422, kept.text
-        assert kept.json()["type"].endswith("grant_end_date_passed")
+        assert kept.status_code == 409, kept.text
+        assert kept.json()["type"].endswith("held_execution_renewal_conflict")
         assert (await client.get(f"/executions/holds/{held_id}")).json()["state"] == "pending"
         approved = await client.post(
             f"/executions/holds/{held_id}:decide",
@@ -576,6 +577,55 @@ async def test_regranted_access_respects_the_org_maximum(
     expires_at = (await _binding(ctx)).expires_at
     assert expires_at is not None
     assert as_utc(expires_at) <= datetime.now(UTC) + timedelta(days=3)
+
+
+async def test_approving_is_refused_while_the_renewal_period_exceeds_the_org_maximum(
+    integration_context: Context, parties: _Parties, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = integration_context
+    async with ctx.admin_db.transaction() as session:
+        await session.execute(
+            update(AgentCredentialBinding)
+            .where(AgentCredentialBinding.credential_id == _CREDENTIAL)
+            .values(renewal_period=30 * 86_400)
+        )
+    # The org lowered its maximum after the binding was granted.
+    monkeypatch.setattr(ctx.config.grant_expiry, "max_expires_in", 7 * 86_400)
+    held_id = (await _call(ctx, parties.agent))["held_execution_id"]
+    before = await _binding(ctx)
+    async with _admin_client(ctx, parties.owner) as client:
+        refused = await client.post(
+            f"/executions/holds/{held_id}:decide",
+            json={"decision": "approve", "renewal": {}},
+        )
+        assert refused.status_code == 422, refused.text
+        body = refused.json()
+        assert body["type"].endswith("grant_policy_limit_exceeded")
+        assert "renewal_period with PATCH" in body["detail"]
+        # The hold stays pending and the binding is untouched.
+        assert (await client.get(f"/executions/holds/{held_id}")).json()["state"] == "pending"
+        after = await _binding(ctx)
+        assert (after.expires_at, after.renewed_at, after.renewal_period) == (
+            before.expires_at,
+            before.renewed_at,
+            before.renewal_period,
+        )
+
+        # An operator shortens the period (PATCH), and the same hold can be approved.
+        async with ctx.admin_db.transaction() as session:
+            await session.execute(
+                update(AgentCredentialBinding)
+                .where(AgentCredentialBinding.credential_id == _CREDENTIAL)
+                .values(renewal_period=3 * 86_400)
+            )
+        approved = await client.post(
+            f"/executions/holds/{held_id}:decide",
+            json={"decision": "approve", "renewal": {}},
+        )
+        assert approved.status_code == 200, approved.text
+    renewed = (await _binding(ctx)).expires_at
+    assert renewed is not None
+    assert as_utc(renewed) > datetime.now(UTC) + timedelta(days=2)
 
 
 async def test_an_empty_renewal_recertifies_like_an_empty_patch(
@@ -913,6 +963,20 @@ async def _use_counted(ctx: Context, *, remaining: int, after_expiry: str = "hol
 _API = APIReference(vendor="api.example.com", name="payments", version="1")
 
 
+async def _spend(
+    service: CredentialService, identity: Identity, *, use_key: str | None = None
+) -> None:
+    """The call is about to go out: take a use from the binding's count."""
+    await service.take_use(
+        identity=identity,
+        credential_id=_CREDENTIAL,
+        api_vendor=_API.vendor,
+        api_name=_API.name,
+        api_version=_API.version,
+        use_key=use_key,
+    )
+
+
 @pytest.mark.parametrize(("after_expiry", "holds"), [("hold", True), ("refuse", False)])
 async def test_losing_the_race_for_the_last_use_is_held_like_any_ended_binding(
     integration_context: Context, parties: _Parties, after_expiry: str, holds: bool
@@ -922,9 +986,7 @@ async def test_losing_the_race_for_the_last_use_is_held_like_any_ended_binding(
     await _use_counted(ctx, remaining=0, after_expiry=after_expiry)
 
     with pytest.raises(CredentialBindingExpiredError) as lost:
-        await CredentialService(ctx).spend_binding_use(
-            identity=parties.agent, credential_id=_CREDENTIAL, api=_API
-        )
+        await _spend(CredentialService(ctx), parties.agent)
 
     assert lost.value.ended_credential_id == _CREDENTIAL
     assert lost.value.holds_for_renewal is holds
@@ -943,9 +1005,7 @@ async def test_a_queued_job_is_charged_once_however_often_it_is_attempted(
     service = CredentialService(ctx)
 
     for _ in range(3):  # the worker retries the same job
-        await service.spend_binding_use(
-            identity=parties.agent, credential_id=_CREDENTIAL, api=_API, use_key="job_retried"
-        )
+        await _spend(service, parties.agent, use_key="job_retried")
 
     assert await _uses_left(ctx) == 2
 
@@ -957,13 +1017,9 @@ async def test_separate_jobs_and_direct_calls_each_spend_a_use(
     await _use_counted(ctx, remaining=3)
     service = CredentialService(ctx)
 
-    await service.spend_binding_use(
-        identity=parties.agent, credential_id=_CREDENTIAL, api=_API, use_key="job_one"
-    )
-    await service.spend_binding_use(
-        identity=parties.agent, credential_id=_CREDENTIAL, api=_API, use_key="job_two"
-    )
-    await service.spend_binding_use(identity=parties.agent, credential_id=_CREDENTIAL, api=_API)
+    await _spend(service, parties.agent, use_key="job_one")
+    await _spend(service, parties.agent, use_key="job_two")
+    await _spend(service, parties.agent)
 
     assert await _uses_left(ctx) == 0
 
@@ -995,3 +1051,27 @@ async def test_naming_an_ended_binding_beside_a_live_one_is_told_it_ended(
         credential_id=_OTHERS_CREDENTIAL,
     )
     assert [bc.credential_id for bc in derived.credentials] == [_OTHERS_CREDENTIAL]
+
+
+async def test_the_403_for_an_ended_binding_says_what_a_renewal_would_grant(
+    integration_context: Context, parties: _Parties
+) -> None:
+    """The agent can tell its operator how long a renewal gives it, for either way a grant ends."""
+    ctx = integration_context
+    async with ctx.admin_db.transaction() as session:
+        await session.execute(
+            update(AgentCredentialBinding)
+            .where(AgentCredentialBinding.credential_id == _CREDENTIAL)
+            .values(expires_at=datetime.now(UTC) - timedelta(hours=1), renewal_period=30 * 86_400)
+        )
+    by_end_date = await _ended_denial(ctx, parties.agent, credential_id=_CREDENTIAL)
+    assert by_end_date.extra is not None
+    assert by_end_date.extra["expired_reason"] == "end_date"
+    assert by_end_date.extra["renewal_period"] == "P30D"
+
+    await _use_counted(ctx, remaining=0)
+    with pytest.raises(CredentialBindingExpiredError) as lost:
+        await _spend(CredentialService(ctx), parties.agent)
+    assert lost.value.extra is not None
+    assert lost.value.extra["expired_reason"] == "uses"
+    assert lost.value.extra["renewal_period"] == "P30D"

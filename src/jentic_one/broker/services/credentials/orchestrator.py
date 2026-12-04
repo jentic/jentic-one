@@ -75,6 +75,7 @@ from jentic_one.shared.events import (
     summary_label,
     valid_trace_id_or_none,
 )
+from jentic_one.shared.iso_duration import format_iso_duration
 from jentic_one.shared.jobs.protocols import InjectedAuth
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.api_identity import CredentialScope
@@ -131,7 +132,6 @@ class CredentialService:
         preresolved: ResolvedCredential | None = None,
         request_server_variables: Mapping[str, str] | None = None,
         server_variables_unresolved: bool = False,
-        use_key: str | None = None,
     ) -> InjectedAuth:
         """Resolve + inject the credential for the API tuple.
 
@@ -156,9 +156,9 @@ class CredentialService:
         have to fabricate one. A malformed value degrades to an uncorrelated
         event rather than failing the injection (#903).
 
-        ``use_key`` names the unit of work the call belongs to (a queued job):
-        the binding's use is charged once per key, so a retry of the same job
-        never spends another one.
+        Injecting stamps the attempt (:meth:`stamp_attempt`) but takes no use:
+        the caller takes it with :meth:`take_use` once the upstream URL has
+        passed the egress check, just before the call goes out.
 
         ``preresolved`` short-circuits resolution: the sync router's direct
         path already ran :meth:`select` (it needed the credential id for rule
@@ -182,13 +182,11 @@ class CredentialService:
                 server_variables_unresolved=server_variables_unresolved,
             )
         )
-        # Every call through a binding is a use of it, whether or not it then
-        # succeeds: take it (and restart the idle clock) before anything below
-        # can fail. Losing the race for the last use is refused like any ended
-        # binding.
-        await self.spend_binding_use(
-            identity=identity, credential_id=resolved.credential_id, api=api, use_key=use_key
-        )
+        # Any call through a live binding keeps it from idling, whether or not it
+        # then succeeds (a refresh or decryption failure below included), so the
+        # attempt is stamped before anything below can fail. It spends no use:
+        # that is taken once the call is about to go out (:meth:`take_use`).
+        await self.stamp_attempt(identity=identity, credential_id=resolved.credential_id)
         try:
             try:
                 access_token: str | None = None
@@ -475,47 +473,24 @@ class CredentialService:
                 extra={"candidates": [c.model_dump(mode="json") for c in exc.candidates]},
             ) from exc
 
-    async def spend_binding_use(
-        self,
-        *,
-        identity: Identity,
-        credential_id: str,
-        api: APIReference,
-        use_key: str | None = None,
-    ) -> None:
-        """Count one call through the agent's binding, before it can fail.
+    async def stamp_attempt(self, *, identity: Identity, credential_id: str) -> None:
+        """Record an attempted call through the agent's binding (restarts the idle clock).
 
-        Any call that reaches a live binding is a use of it, including one its
-        permission rules refuse or one that fails afterwards (refresh,
-        decryption, upstream). Every route that authorizes a call through a
-        binding comes through here, so ``/execute``, MCP and queued or
-        approved calls all count. A caller that is not an agent spends nothing.
+        Any call through a live binding counts, including one its permission
+        rules refuse, one held for approval, or one that fails on token
+        refresh or decryption: it keeps the binding from idling. It takes no
+        use from a use count; that is :meth:`take_use`. Every route that
+        authorizes a call through a binding comes through here, so ``/execute``,
+        MCP and queued or approved calls all count. A caller that is not an
+        agent stamps nothing.
 
-        - A binding with a use count gives up one use, atomically, so two calls
-          never both take the last one; with none left the call is refused as
-          an ended binding (``_uses_exhausted_denial``). Taking a use also
-          restarts the idle clock.
-        - Otherwise the idle clock restarts (``last_attempted_use_at``) at most once per
-          :data:`BINDING_USE_INTERVAL` per binding: a shared-state claim skips
-          the write in between, and the UPDATE itself only fires on a stale
-          value.
-
-        Both writes share one short admin transaction, committed before the
-        call goes on.
-
-        With ``use_key`` (a queued job), the charge is once per key: a retry of
-        the same job finds its marker and spends nothing more. The marker is
-        set only after the charge succeeds, and a state backend that cannot
-        be read or written fails open to charging, as before.
+        ``last_attempted_use_at`` is written at most once per
+        :data:`BINDING_USE_INTERVAL` per binding: a shared-state claim skips the
+        write in between, and the UPDATE itself only fires on a stale value.
+        (A binding with a use count stamps unthrottled when a use is taken.)
         """
         if identity.actor_type != ActorType.AGENT:
             return
-        charged_key = f"{BINDING_USE_JOB_NAMESPACE}:{use_key}:{credential_id}" if use_key else None
-        if charged_key is not None:
-            # Fail open: a backend that cannot be read charges, never lets a call through free.
-            with contextlib.suppress(Exception):
-                if await self._ctx.state_backend.get(charged_key) is not None:
-                    return
         key = f"{BINDING_USE_NAMESPACE}:{identity.sub}:{credential_id}"
         try:
             stamp = await self._ctx.state_backend.set_if_absent(
@@ -523,28 +498,73 @@ class CredentialService:
             )
         except Exception:  # the UPDATE's own staleness guard still applies
             stamp = True
-        now = datetime.now(UTC)
+        if not stamp:
+            return
+        async with self._ctx.admin_db.transaction() as session:
+            await BindingUseRepository.record_use(
+                session,
+                agent_id=identity.sub,
+                credential_id=credential_id,
+                now=datetime.now(UTC),
+                min_interval=BINDING_USE_INTERVAL,
+            )
+
+    async def take_use(
+        self,
+        *,
+        identity: Identity,
+        credential_id: str,
+        api_vendor: str,
+        api_name: str,
+        api_version: str,
+        use_key: str | None = None,
+    ) -> None:
+        """Take one use from the agent's binding, as the call is about to go out.
+
+        Called after the credential is injected and the upstream URL has passed
+        the egress check, so only a call handed to the transport uses a quota:
+        a permission denial, a refresh or decryption failure or an egress
+        refusal takes none, while whatever the upstream answers (or a timeout,
+        refused connection, DNS or TLS failure) does. A binding without a use
+        count (or a caller that is not an agent) takes nothing.
+
+        The decrement is atomic, so two calls never both take the last use; with
+        none left the call is refused as an ended binding
+        (``_uses_exhausted_denial``). Taking a use also restarts the idle clock,
+        unthrottled. With quota 1, two concurrent calls may both have refreshed a
+        token before one loses here; that is accepted.
+
+        With ``use_key`` (a queued job), the charge is once per key: a retry of
+        the same job finds its marker and spends nothing more. The marker is
+        set only after the charge succeeds, and a state backend that cannot
+        be read or written fails open to charging.
+        """
+        if identity.actor_type != ActorType.AGENT:
+            return
+        api = APIReference(vendor=api_vendor, name=api_name or "", version=api_version or "")
+        charged_key = f"{BINDING_USE_JOB_NAMESPACE}:{use_key}:{credential_id}" if use_key else None
+        if charged_key is not None:
+            # Fail open: a backend that cannot be read charges, never lets a call through free.
+            with contextlib.suppress(Exception):
+                if await self._ctx.state_backend.get(charged_key) is not None:
+                    return
         async with self._ctx.admin_db.transaction() as session:
             taken = await BindingUseRepository.take_use(
-                session, agent_id=identity.sub, credential_id=credential_id, now=now
+                session,
+                agent_id=identity.sub,
+                credential_id=credential_id,
+                now=datetime.now(UTC),
             )
-            if taken and stamp:
-                await BindingUseRepository.record_use(
-                    session,
-                    agent_id=identity.sub,
-                    credential_id=credential_id,
-                    now=now,
-                    min_interval=BINDING_USE_INTERVAL,
-                )
         if not taken:
             async with self._ctx.admin_db.session() as session:
-                after_expiry = await BindingUseRepository.after_expiry(
+                terms = await BindingUseRepository.ended_terms(
                     session, agent_id=identity.sub, credential_id=credential_id
                 )
             raise _uses_exhausted_denial(
                 api,
                 credential_id=credential_id,
-                holds=after_expiry == AfterExpiry.HOLD.value,
+                holds=terms is not None and terms.after_expiry == AfterExpiry.HOLD.value,
+                renewal_period=terms.renewal_period if terms is not None else None,
             )
         if charged_key is not None:
             # Never fail the call over its marker: the next attempt would just charge again.
@@ -732,7 +752,7 @@ class CredentialService:
 
 
 def _uses_exhausted_denial(
-    api: APIReference, *, credential_id: str, holds: bool
+    api: APIReference, *, credential_id: str, holds: bool, renewal_period: int | None
 ) -> CredentialBindingExpiredError:
     """The 403 for a binding whose last use another call took first.
 
@@ -742,7 +762,14 @@ def _uses_exhausted_denial(
     """
     error = CredentialBindingExpiredError(
         "The credential binding for this API has expired: its uses have run out",
-        extra={"expired_reason": "uses"},
+        extra={
+            "expired_reason": "uses",
+            **(
+                {"renewal_period": format_iso_duration(renewal_period)}
+                if renewal_period is not None
+                else {}
+            ),
+        },
         directive=credential_binding_expired_directive(
             vendor=api.vendor, name=api.name, version=api.version
         ),

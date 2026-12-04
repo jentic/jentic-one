@@ -70,9 +70,14 @@ describe('RenewBindingControl — what a renewal would do', () => {
 
 	it('starts over from the binding when it changes elsewhere, rather than writing old values back', async () => {
 		const patches: Record<string, unknown>[] = [];
+		const renews: string[] = [];
 		worker.use(
 			http.patch('/agents/:aid/credentials/:cid', async ({ request }) => {
 				patches.push((await request.json()) as Record<string, unknown>);
+				return HttpResponse.json({});
+			}),
+			http.post('/agents/:aid/credentials/:cid\\:renew', ({ params }) => {
+				renews.push(String(params.cid));
 				return HttpResponse.json({});
 			}),
 		);
@@ -85,18 +90,24 @@ describe('RenewBindingControl — what a renewal would do', () => {
 		await waitFor(() =>
 			expect(screen.getByTestId('renew-binding-idle-preset')).toHaveValue('30d'),
 		);
-		// Nothing differs from the binding now: saving only re-certifies it, and
-		// the stale 14 days is not written back over the 30 just set.
+		// Nothing differs from the binding now: saving only re-certifies it (`:renew`,
+		// no edit), and the stale 14 days is not written back over the 30 just set.
 		expect(screen.getByTestId('renew-binding-save')).toHaveTextContent('Re-certify');
 		await userEvent.click(screen.getByTestId('renew-binding-save'));
-		await waitFor(() => expect(patches).toEqual([{}]));
+		await waitFor(() => expect(renews).toHaveLength(1));
+		expect(patches).toEqual([]);
 	});
 
 	it('re-certifies a binding that ran out of uses with nothing changed', async () => {
 		const patches: Record<string, unknown>[] = [];
+		const renews: string[] = [];
 		worker.use(
 			http.patch('/agents/:aid/credentials/:cid', async ({ request }) => {
 				patches.push((await request.json()) as Record<string, unknown>);
+				return HttpResponse.json({});
+			}),
+			http.post('/agents/:aid/credentials/:cid\\:renew', ({ params }) => {
+				renews.push(String(params.cid));
 				return HttpResponse.json({});
 			}),
 		);
@@ -107,7 +118,8 @@ describe('RenewBindingControl — what a renewal would do', () => {
 		const save = screen.getByTestId('renew-binding-save');
 		expect(save).toHaveTextContent('Renew');
 		await userEvent.click(save);
-		await waitFor(() => expect(patches).toEqual([{}]));
+		await waitFor(() => expect(renews).toHaveLength(1));
+		expect(patches).toEqual([]);
 	});
 
 	it('needs a new end date once the old one has passed', async () => {

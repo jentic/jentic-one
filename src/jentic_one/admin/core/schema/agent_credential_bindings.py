@@ -81,18 +81,22 @@ class AgentCredentialBinding(AuditableMixin, AdminBase):
     # When the binding stops authorizing calls (fixed expiry). NULL never
     # expires. Enforced at read time by the broker resolver, never by a sweep,
     # and independent of ``suspended``: resuming never extends it and renewing
-    # never resumes. A renewal (PATCH) sets, moves or clears it.
+    # never resumes. ``:renew`` moves it; PATCH sets or clears it.
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    # How long a renewal grants, in whole seconds: ``:renew`` moves the end date
+    # to ``max(expires_at, now + renewal_period)``. NULL = a renewal cannot extend it.
+    renewal_period: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Idle limit, in whole seconds: the binding ends once it has gone this
     # long without a use. None = no idle limit. Enforced at read time like
     # ``expires_at``; the idle clock runs from the later of ``last_attempted_use_at``
     # and ``renewed_at`` (falling back to ``bound_at``).
     max_idle_period: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # When the agent last made a call through the binding, written by the
-    # broker at most about once an hour. None = never used.
+    # When the agent last attempted a call through the binding (refused and
+    # failed attempts included), written by the broker at most about once an
+    # hour. None = never attempted.
     last_attempted_use_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
-    # When the binding was granted or last renewed (PATCH): restarts the idle
-    # clock without counting as a use.
+    # When the binding was granted or last renewed (``:renew``): restarts the
+    # idle clock without counting as a use. PATCH never changes it.
     renewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     # Opt-in warning to the agent's owner before the binding ends — its idle
     # limit or its end date (always off by default). ``idle_warned_at`` marks
@@ -111,8 +115,8 @@ class AgentCredentialBinding(AuditableMixin, AdminBase):
         String(16), nullable=False, default="hold", server_default=text("'hold'")
     )
     # Use count (NULL = unlimited): the binding ends once ``quota_remaining``
-    # reaches zero. The broker takes one use per call through it (failed or
-    # refused calls included) with an
-    # atomic decrement; a renewal restores it to ``max_quota``.
+    # reaches zero. The broker takes one use per call that goes out to the
+    # upstream (whatever it answers) with an atomic decrement; ``:renew``
+    # restores it to ``max_quota``.
     max_quota: Mapped[int | None] = mapped_column(Integer, nullable=True)
     quota_remaining: Mapped[int | None] = mapped_column(Integer, nullable=True)

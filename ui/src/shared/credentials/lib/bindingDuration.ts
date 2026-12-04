@@ -17,6 +17,7 @@
  * resulting expiry ambiguous; operators wanting about a month enter 30 days.
  */
 
+import { isoDuration } from '@/shared/lib';
 import { limitLabel } from '@/shared/credentials/lib/grantLimits';
 
 export type BindingDurationUnit = 'seconds' | 'minutes' | 'hours' | 'days';
@@ -154,6 +155,33 @@ export function expiresAtIso(
 ): string | null | undefined {
 	const end = expiresAtFromDuration(duration, now);
 	return end === 'never' ? null : end?.toISOString();
+}
+
+/**
+ * The `expires_in` to send for an optional duration: whole seconds, or `null`
+ * for "No expiry", or `undefined` when nothing is chosen or a custom amount is
+ * invalid. The server works the end date out from its own clock, so the
+ * duration runs from the moment the request lands.
+ */
+export function expiresInSeconds(duration: BindingDuration | null): number | null | undefined {
+	const seconds = durationSeconds(duration);
+	if (seconds === null) return undefined;
+	return seconds === 'never' ? null : seconds;
+}
+
+/**
+ * The request members that set a new binding's lifetime: `expires_in` (an ISO
+ * 8601 duration, which also becomes its renewal period) for a duration, or an
+ * explicit `expires_at: null` for "No expiry" (also what an unfinished choice
+ * means, which blocks saving separately).
+ */
+export function lifetimeMembers(
+	duration: BindingDuration | null,
+): { expires_in: string } | { expires_at: null } {
+	const seconds = expiresInSeconds(duration);
+	return typeof seconds === 'number'
+		? { expires_in: isoDuration(seconds) }
+		: { expires_at: null };
 }
 
 const CUSTOM_UNITS_LARGEST_FIRST: readonly BindingDurationUnit[] = [

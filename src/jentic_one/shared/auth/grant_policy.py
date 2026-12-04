@@ -6,15 +6,18 @@ of them is reached:
 
 - an end date (``expires_at``);
 - an idle limit (``max_idle_period``, whole seconds): the grant ends once it
-  has gone that long without a use. The idle clock runs from the later of the
-  last use (``last_attempted_use_at``) and the last grant or renewal (``renewed_at``,
-  falling back to ``bound_at``), so a grant that is never used ends one idle
-  period after it was granted, and a renewal restarts the clock without
-  counting as a use;
+  has gone that long without an attempted call. The idle clock runs from the
+  later of the last attempt (``last_attempted_use_at``: a call its rules refuse
+  or that fails before reaching the upstream counts) and the last grant or
+  renewal (``renewed_at``, falling back to ``bound_at``), so a grant that is
+  never used ends one idle period after it was granted, and a renewal
+  restarts the clock without counting as a use;
 - a use count (``max_quota``): the grant ends once ``quota_remaining`` reaches
-  zero. The broker takes one use per call through the grant, failed or not
-  (a call its rules refuse included), with an atomic
-  decrement, and a renewal restores the count. Single use is ``max_quota=1``.
+  zero. The broker takes one use per call that goes out to the upstream,
+  whatever it answers, with an atomic decrement, and ``:renew`` restores the
+  count. Single use is ``max_quota=1``.
+
+``renewal_period`` is not a limit: it is how far ``:renew`` moves the end date.
 
 This module is the one place that decides it, so the broker, the auth surface
 and the control plane agree on the moment and on the reason they report
@@ -47,6 +50,23 @@ GRANT_POLICY_COLUMNS = (
 MAX_QUOTA = 2_147_483_647
 
 
+def derived_renewal_period(
+    expires_at: datetime | str | None, renewal_period: int | None, *, now: datetime
+) -> int | None:
+    """The renewal period a new binding stores.
+
+    An explicit ``renewal_period`` is kept. Without one, an end date implies
+    the time from ``now`` to it, in whole seconds (at least one); no end date
+    leaves none. ``now`` is the server clock reading the binding is written
+    with, so a browser's clock never leaks into later renewals.
+    """
+    if renewal_period is not None:
+        return renewal_period
+    if expires_at is None:
+        return None
+    return max(1, round((as_utc(expires_at) - now).total_seconds()))
+
+
 class Unset(Enum):
     """A policy field a change leaves alone, as opposed to ``None``, which clears it."""
 
@@ -58,9 +78,11 @@ UNSET = Unset.TOKEN
 #: The binding columns that make up its policy, as audits record them.
 GRANT_POLICY_FIELDS = (
     "expires_at",
+    "renewal_period",
     "max_idle_period",
     "idle_warning",
     "max_quota",
+    "quota_remaining",
     "after_expiry",
 )
 
@@ -73,6 +95,14 @@ class AfterExpiry(StrEnum):
     REFUSE = "refuse"
     """A plain ``403 credential_binding_expired``: the agent asks its owner to renew."""
 
+
+#: API description of a binding's ``last_attempted_use_at`` (shared by every surface).
+LAST_ATTEMPTED_USE_DESCRIPTION = (
+    "When the agent last attempted a call through this binding, including calls refused by"
+    " its permission rules or failed by token refresh or decryption (RFC 3339). Updated at"
+    " most hourly, except on bindings with a use count, where every counted call updates it."
+    " Null if it never has."
+)
 
 #: API description of a binding's ``idle_warning`` (shared by every surface).
 WARNING_DESCRIPTION = (

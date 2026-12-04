@@ -29,7 +29,7 @@ describe('bindCredentialToAgentBlocked — a refused bind', () => {
 
 		await expect(
 			bindCredentialToAgentBlocked('agent_1', 'cred_1', {
-				expiresAt: '2099-01-01T00:00:00Z',
+				expiresIn: 90 * 86_400,
 			}),
 		).rejects.toThrow('at most 30 days');
 	});
@@ -53,7 +53,7 @@ describe('bindCredentialToAgentBlocked — a refused bind', () => {
 
 		await expect(
 			bindCredentialToAgentBlocked('agent_1', 'cred_1', {
-				expiresAt: '2000-01-01T00:00:00Z',
+				expiresIn: 3600,
 			}),
 		).rejects.toThrow('already passed');
 	});

@@ -209,6 +209,8 @@ class EndedBinding:
     holds: bool
     #: Whether its credential is active: only an active one can be renewed and run.
     active: bool
+    #: What a renewal would grant, in seconds (``None``: it cannot extend the end date).
+    renewal_period: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +261,8 @@ class CredentialDerivation:
     #: With ``binding_expired``: whether that binding holds the call for its
     #: owner to renew (``after_expiry`` ``hold``) or refuses it (``refuse``).
     expired_holds: bool = True
+    #: With ``binding_expired``: what renewing that binding would grant, in seconds.
+    expired_renewal_period: int | None = None
     #: With ``binding_expired``: every ended binding covering the API, sorted by
     #: credential id, so the denial can honour the caller's credential selector
     #: and refuse to guess between several.

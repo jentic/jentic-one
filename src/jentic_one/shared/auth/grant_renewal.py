@@ -11,7 +11,7 @@ are then one service method, so the authorization rule lives in one place.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -21,23 +21,57 @@ from jentic_one.shared.auth.identity import Identity
 
 @dataclass(frozen=True, slots=True)
 class GrantRenewalPolicy:
-    """What a renewal changes, exactly as the binding's renew endpoint takes it.
+    """The fields a change sets on a binding, as its PATCH endpoint takes them.
 
-    Each field set is set (``None`` clears it); each left ``UNSET`` stays as
-    it is, an end date or idle limit capped at the org's maximum. An empty
-    policy re-certifies: it restarts the idle clock and restores the uses. A
-    grant whose end date has passed must be given a new one.
+    Each field set is set (``None`` clears it where the field is nullable); each
+    left ``UNSET`` stays exactly as it is. For a ``grant_renewal`` decision this
+    is the overrides applied after ``:renew``.
     """
 
     expires_at: datetime | Unset | None = UNSET
+    expires_in: int | Unset = UNSET
+    renewal_period: int | Unset | None = UNSET
     max_idle_period: int | Unset | None = UNSET
     idle_warning: bool | Unset = UNSET
     max_quota: int | Unset | None = UNSET
+    quota_remaining: int | Unset = UNSET
     after_expiry: AfterExpiry | Unset = UNSET
+
+    @property
+    def is_empty(self) -> bool:
+        """Whether it sets nothing."""
+        return all(isinstance(getattr(self, f.name), Unset) for f in fields(self))
+
+    @property
+    def sets_limit(self) -> bool:
+        """Whether it sets a field that can end or revive a grant (not just its settings)."""
+        return any(
+            not isinstance(v, Unset)
+            for v in (
+                self.expires_at,
+                self.expires_in,
+                self.max_idle_period,
+                self.max_quota,
+                self.quota_remaining,
+            )
+        )
 
 
 class GrantRenewalRefusedError(Exception):
     """The reviewer may not renew this grant, or it no longer exists."""
+
+
+class GrantRenewalConflictError(Exception):
+    """The grant's state does not allow the renewal (nothing was written).
+
+    The binding would stay ended, is suspended, or has a passed end date and no
+    ``renewal_period`` to move it by. ``extensions`` are problem-details
+    members to pass on (for example ``expired_reason``).
+    """
+
+    def __init__(self, message: str, *, extensions: dict[str, object] | None = None) -> None:
+        super().__init__(message)
+        self.extensions = extensions or {}
 
 
 class GrantRenewerProtocol(Protocol):
@@ -56,7 +90,11 @@ class GrantRenewerProtocol(Protocol):
         policy: GrantRenewalPolicy,
         session: Any | None = None,
     ) -> None:
-        """Reset the binding's policy in place; raise :class:`GrantRenewalRefusedError` if not.
+        """``:renew`` the binding, then apply ``policy``'s overrides with PATCH rules.
+
+        Raises :class:`GrantRenewalRefusedError` if the reviewer may not renew it,
+        and :class:`GrantRenewalConflictError` if the binding would still be ended
+        (or is suspended).
 
         With ``session`` (an admin-database session), the renewal is written in
         the caller's transaction, so it commits or rolls back with the caller's

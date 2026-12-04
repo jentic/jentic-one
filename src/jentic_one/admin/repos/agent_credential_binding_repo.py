@@ -12,6 +12,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from jentic_one.admin.core.schema.agent_credential_bindings import AgentCredentialBinding
 from jentic_one.admin.core.schema.agents import Agent
+from jentic_one.shared.auth.grant_policy import derived_renewal_period
 from jentic_one.shared.db.locks import lock_agent_bindings, lock_credential_bindings
 
 
@@ -26,25 +27,35 @@ class AgentCredentialBindingRepository:
         credential_id: str,
         created_by: str,
         expires_at: datetime | None = None,
+        renewal_period: int | None = None,
         max_idle_period: int | None = None,
         idle_warning: bool = False,
         max_quota: int | None = None,
         after_expiry: str = "hold",
     ) -> AgentCredentialBinding:
+        """Create the binding; granting starts the idle clock (``renewed_at``).
+
+        ``renewal_period`` is how long a renewal grants. Left ``None`` with an
+        end date set, it is the time from now to the end date, worked out from
+        the same clock reading as ``renewed_at`` (never from ``bound_at``,
+        which the database stamps).
+        """
         await lock_agent_bindings(session, agent_id)
         await lock_credential_bindings(session, credential_id)
+        now = datetime.now(UTC)
         binding = AgentCredentialBinding(
             agent_id=agent_id,
             credential_id=credential_id,
             created_by=created_by,
             expires_at=expires_at,
+            renewal_period=derived_renewal_period(expires_at, renewal_period, now=now),
             max_idle_period=max_idle_period,
             idle_warning=idle_warning,
             max_quota=max_quota,
             quota_remaining=max_quota,
             after_expiry=after_expiry,
             # Granting starts the idle clock.
-            renewed_at=datetime.now(UTC),
+            renewed_at=now,
         )
         session.add(binding)
         await session.flush()
@@ -103,36 +114,38 @@ class AgentCredentialBindingRepository:
         return int(result.rowcount) > 0  # type: ignore[attr-defined]
 
     @staticmethod
-    async def renew(
+    async def get_for_update(
+        session: AsyncSession, *, agent_id: str, credential_id: str
+    ) -> AgentCredentialBinding | None:
+        """The binding, row-locked until the transaction ends (a read-modify-write)."""
+        stmt = (
+            select(AgentCredentialBinding)
+            .where(AgentCredentialBinding.agent_id == agent_id)
+            .where(AgentCredentialBinding.credential_id == credential_id)
+            .with_for_update()
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
+
+    @staticmethod
+    async def update(
         session: AsyncSession,
         *,
         agent_id: str,
         credential_id: str,
-        policy: dict[str, Any],
-        now: datetime,
+        values: dict[str, Any],
     ) -> bool:
-        """Re-certify a binding: apply ``policy`` changes and restart its idle clock.
+        """Write exactly the columns in ``values`` (``None`` clears one); False if no binding.
 
-        ``policy`` holds only the policy columns the renewal sets (a key with
-        ``None`` clears that limit; an absent key leaves it alone). Every
-        renewal sets ``renewed_at = now`` and restores the use count to
-        ``max_quota`` (the new one, when the renewal sets it). Returns False
-        when no binding exists.
+        The caller computes the columns, including the warning markers a
+        changed deadline resets (``idle_warned_at``, ``expiry_warned_at``).
         """
-        uses = policy.get("max_quota", AgentCredentialBinding.max_quota)
+        if not values:
+            return True
         stmt = (
             update(AgentCredentialBinding)
             .where(AgentCredentialBinding.agent_id == agent_id)
             .where(AgentCredentialBinding.credential_id == credential_id)
-            # A renewal restarts the idle period and may move the end date,
-            # so both may warn again.
-            .values(
-                **policy,
-                renewed_at=now,
-                idle_warned_at=None,
-                expiry_warned_at=None,
-                quota_remaining=uses,
-            )
+            .values(**values)
         )
         result = await session.execute(stmt)
         await session.flush()

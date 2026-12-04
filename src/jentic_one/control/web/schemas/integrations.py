@@ -47,6 +47,16 @@ def _future_expiry(value: datetime | None) -> datetime | None:
     return aware
 
 
+def _reject_two_ends(data: Any) -> Any:
+    """A confirm sets its end as `expires_at` or `expires_in`, never both (nor a null lifetime)."""
+    if isinstance(data, dict):
+        if "expires_in" in data and data["expires_in"] is None:
+            raise ValueError("expires_in cannot be null: leave it out")
+        if "expires_at" in data and "expires_in" in data:
+            raise ValueError("send either expires_at or expires_in, not both")
+    return data
+
+
 #: Idle limits a connect may ask for or set, in seconds (1 to 999 days).
 MIN_IDLE_PERIOD_S = 86_400
 MAX_IDLE_PERIOD_S = 999 * 86_400
@@ -57,9 +67,25 @@ ConfirmExpiresAt = Annotated[datetime | None, AfterValidator(_future_expiry)]
 _CONFIRM_EXPIRES_AT_DESCRIPTION = (
     "When the new binding stops authorizing calls (RFC 3339, in the future), as the "
     "approver chose it; worked out when the approver confirms. Null binds with no expiry "
-    "(refused under an org maximum). A body that sets none of `expires_at`, "
-    "`max_idle_period` and `max_quota` gets the org's default policy. Ignored when the "
-    "agent is already bound to the credential: that binding keeps its own end date."
+    "(refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, "
+    "`max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: "
+    "with only `expires_at`, the binding's `renewal_period` is the time from the server's now "
+    "to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the "
+    "credential: that binding keeps its own end date."
+)
+
+_CONFIRM_EXPIRES_IN_DESCRIPTION = (
+    "How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. "
+    "P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and "
+    "the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. "
+    "Ignored when the agent is already bound to the credential."
+)
+
+_CONFIRM_RENEWAL_PERIOD_DESCRIPTION = (
+    "How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to "
+    "P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let "
+    "a one-hour first grant renew for thirty days. Ignored when the agent is already bound "
+    "to the credential."
 )
 
 # ---------------------------------------------------------------------------
@@ -1273,6 +1299,16 @@ class OAuthConfirmSessionRequest(BaseModel):
         examples=["2026-12-31T23:59:00Z"],
         description=_CONFIRM_EXPIRES_AT_DESCRIPTION,
     )
+    expires_in: LifetimeRequest | None = Field(
+        default=None,
+        examples=["P30D"],
+        description=_CONFIRM_EXPIRES_IN_DESCRIPTION,
+    )
+    renewal_period: LifetimeRequest | None = Field(
+        default=None,
+        examples=["P30D"],
+        description=_CONFIRM_RENEWAL_PERIOD_DESCRIPTION,
+    )
     max_idle_period: IdlePeriodRequest | None = Field(
         default=None,
         examples=["P14D"],
@@ -1303,6 +1339,11 @@ class OAuthConfirmSessionRequest(BaseModel):
             " absent sets no count. Ignored when the agent is already bound to the credential."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_end(cls, data: Any) -> Any:
+        return _reject_two_ends(data)
 
 
 class _ReviewedConfirm(BaseModel):
@@ -1346,6 +1387,16 @@ class _ReviewedConfirm(BaseModel):
         examples=["2026-12-31T23:59:00Z"],
         description=_CONFIRM_EXPIRES_AT_DESCRIPTION,
     )
+    expires_in: LifetimeRequest | None = Field(
+        default=None,
+        examples=["P30D"],
+        description=_CONFIRM_EXPIRES_IN_DESCRIPTION,
+    )
+    renewal_period: LifetimeRequest | None = Field(
+        default=None,
+        examples=["P30D"],
+        description=_CONFIRM_RENEWAL_PERIOD_DESCRIPTION,
+    )
     max_idle_period: IdlePeriodRequest | None = Field(
         default=None,
         examples=["P14D"],
@@ -1376,6 +1427,11 @@ class _ReviewedConfirm(BaseModel):
             " absent sets no count. Ignored when the agent is already bound to the credential."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_end(cls, data: Any) -> Any:
+        return _reject_two_ends(data)
 
 
 class ApiKeyConfirmSessionRequest(_ReviewedConfirm):

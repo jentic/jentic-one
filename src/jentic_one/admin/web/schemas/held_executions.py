@@ -11,11 +11,16 @@ from jentic_one.shared.agent_text import MAX_AGENT_TEXT_INPUT_LEN
 from jentic_one.shared.auth.expiry import as_utc
 from jentic_one.shared.auth.grant_policy import (
     AFTER_EXPIRY_DESCRIPTION,
+    LAST_ATTEMPTED_USE_DESCRIPTION,
     MAX_QUOTA,
     AfterExpiry,
     GrantEndReason,
 )
-from jentic_one.shared.iso_duration import IdlePeriodRequest, IdlePeriodResponse
+from jentic_one.shared.iso_duration import (
+    IdlePeriodRequest,
+    IdlePeriodResponse,
+    IsoDurationResponse,
+)
 from jentic_one.shared.models.executions import ExecutionStatus
 from jentic_one.shared.models.held_executions import (
     ApprovalDecision,
@@ -173,13 +178,22 @@ class HeldRenewalContextResponse(BaseModel):
         "again (renewed since).",
         examples=["idle"],
     )
-    last_used_at: datetime | None = Field(
+    last_attempted_use_at: datetime | None = Field(
         default=None,
-        description="Its last recorded use; null if never used.",
+        description=LAST_ATTEMPTED_USE_DESCRIPTION,
         examples=["2026-01-01T09:30:00Z"],
     )
     expires_at: datetime | None = Field(
         default=None, description="Its current end date.", examples=["2026-01-10T00:00:00Z"]
+    )
+    renewal_period: IsoDurationResponse | None = Field(
+        default=None,
+        description=(
+            "How long a plain renewal grants (an ISO 8601 duration): approving moves the end "
+            "date to now plus this, never earlier than it is. Null: a renewal cannot extend "
+            "an end date that has passed, so the reviewer must set `expires_at`."
+        ),
+        examples=["P30D"],
     )
     max_idle_period: IdlePeriodResponse | None = Field(
         default=None,
@@ -213,7 +227,7 @@ class HeldRenewalContextResponse(BaseModel):
         description="Whether approving with `renewal` renews the binding here. False where "
         "this deployment's admin surface cannot renew (it runs apart from the control "
         "database), and `can_renew` is then unknown: renew the binding through "
-        "`PATCH /agents/{agent_id}/credentials/{credential_id}`, then approve without "
+        "`POST /agents/{agent_id}/credentials/{credential_id}:renew`, then approve without "
         "`renewal`.",
         examples=[True],
     )
@@ -304,13 +318,17 @@ class HeldExecutionListResponse(BaseModel):
 
 
 class GrantRenewalRequest(BaseModel):
-    """Re-grant access for an ended binding, as the binding's renew endpoint does.
+    """Re-grant access for an ended binding: `:renew` it, then apply these overrides.
 
-    Each limit sent is set, and null clears it; a limit left out stays as it
-    is, a kept end date or idle limit capped at the org's maximum. An empty
-    renewal re-certifies: it restarts the idle clock and restores the uses. A
-    binding whose end date has passed must be given a new one (422
-    ``grant_end_date_passed`` otherwise).
+    Approving first renews the binding as its `:renew` endpoint does (restarting
+    the idle clock, restoring the uses, and moving the end date forward by its
+    `renewal_period`), then applies each limit sent as a PATCH would: it is set,
+    and null clears it where the field is nullable; a limit left out stays as the
+    renewal left it. An empty renewal is a plain `:renew`. If the binding would
+    still be ended (for example its end date has passed and it has no
+    `renewal_period`, so the reviewer must send `expires_at`), the decision is
+    409 `held_execution_renewal_conflict`, nothing is written and the hold stays
+    pending.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -319,15 +337,15 @@ class GrantRenewalRequest(BaseModel):
         default=None,
         description=(
             "New end date (RFC 3339, in the future); null for no end date. Left out, the "
-            "binding keeps its end date, capped at the org's maximum from now (one with none "
-            "takes the maximum, or keeps none without one); refused when that date has passed."
+            "end date is what the renewal gave it (its `renewal_period` from now, never "
+            "earlier than it was)."
         ),
         examples=["2026-02-15T09:30:00Z"],
     )
     max_idle_period: IdlePeriodRequest | None = Field(
         default=None,
         description="New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D);"
-        " null for none. Left out, the binding keeps its own, capped at the org's maximum.",
+        " null for none. Left out, the binding keeps its own.",
         examples=["P14D"],
     )
     idle_warning: bool | None = Field(
@@ -346,7 +364,7 @@ class GrantRenewalRequest(BaseModel):
         ge=1,
         le=MAX_QUOTA,
         description="New use count (1 is single use); null for unlimited calls. Left out, the"
-        " binding keeps its count (every renewal restores the uses left).",
+        " binding keeps its count (the renewal restored the uses left).",
         examples=[1],
     )
 

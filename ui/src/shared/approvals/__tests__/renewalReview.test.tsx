@@ -72,7 +72,7 @@ function seedRenewal(
 		expires_at: hoursFromNow(23),
 		renewal: {
 			expired_reason: 'idle',
-			last_used_at: new Date(Date.now() - 15 * 86_400_000).toISOString(),
+			last_attempted_use_at: new Date(Date.now() - 15 * 86_400_000).toISOString(),
 			expires_at: null,
 			max_idle_period: 'P14D',
 			idle_warning: false,
@@ -297,7 +297,20 @@ describe('review pop-up on a call held because access ended', () => {
 	it('renews through the binding, then approves, where the hold cannot renew', async () => {
 		seedRenewal('held_renew', false, false);
 		const renewals: { expires_at: string | null }[] = [];
+		let renewCalls = 0;
 		worker.use(
+			http.post('/agents/:aid/credentials/:cid\\:renew', ({ params }) => {
+				renewCalls += 1;
+				return HttpResponse.json({
+					id: 'acb_1',
+					agent_id: params.aid,
+					credential_id: params.cid,
+					bound_at: '2026-05-02T09:00:00Z',
+					suspended: false,
+					expires_at: null,
+					expired: false,
+				});
+			}),
 			http.patch('/agents/:aid/credentials/:cid', async ({ params, request }) => {
 				const body = (await request.json()) as { expires_at: string | null };
 				renewals.push(body);
@@ -320,6 +333,8 @@ describe('review pop-up on a call held because access ended', () => {
 		await userEvent.click(within(dialog).getByTestId('renewal-grant-and-run'));
 
 		await waitFor(() => expect(decisions).toHaveLength(1));
+		// Renewed through the binding's own endpoint, then given the reviewer's end date.
+		expect(renewCalls).toBe(1);
 		expect(renewals).toHaveLength(1);
 		const days = (Date.parse(renewals[0].expires_at!) - Date.now()) / 86_400_000;
 		expect(days).toBeGreaterThan(6.9);
@@ -366,8 +381,19 @@ describe('a renewal made through the binding, then approved', () => {
 	function bindingRenewals(): { count: number } {
 		const seen = { count: 0 };
 		worker.use(
-			http.patch('/agents/:aid/credentials/:cid', async ({ params, request }) => {
+			http.post('/agents/:aid/credentials/:cid\\:renew', ({ params }) => {
 				seen.count += 1;
+				return HttpResponse.json({
+					id: 'acb_1',
+					agent_id: params.aid,
+					credential_id: params.cid,
+					bound_at: '2026-05-02T09:00:00Z',
+					suspended: false,
+					expires_at: null,
+					expired: false,
+				});
+			}),
+			http.patch('/agents/:aid/credentials/:cid', async ({ params, request }) => {
 				const body = (await request.json()) as { expires_at: string | null };
 				return HttpResponse.json({
 					id: 'acb_1',
@@ -423,7 +449,7 @@ describe('a renewal made through the binding, then approved', () => {
 			release = resolve;
 		});
 		worker.use(
-			http.patch('/agents/:aid/credentials/:cid', async () => {
+			http.post('/agents/:aid/credentials/:cid\\:renew', async () => {
 				await gate;
 				return HttpResponse.json({
 					id: 'acb_1',

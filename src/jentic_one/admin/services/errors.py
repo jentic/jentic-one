@@ -135,6 +135,18 @@ class HeldExecutionRenewalInvalidError(AdminServiceError):
     """
 
 
+class HeldExecutionRenewalConflictError(AdminServiceError):
+    """Raised when approving a renewal hold would leave the binding ended (or it is suspended).
+
+    Nothing was written and the hold stays pending, so the reviewer can change
+    the fresh limits and decide again.
+    """
+
+    def __init__(self, message: str, *, extensions: dict[str, object] | None = None) -> None:
+        super().__init__(message)
+        self.problem_extensions = extensions or {}
+
+
 class HeldExecutionRenewalUnavailableError(AdminServiceError):
     """Raised when this process cannot renew bindings (no grant renewer installed)."""
 

@@ -99,10 +99,10 @@ def _fields(view: HeldExecutionView, request: Request, identity: Identity) -> di
 
 
 def _renewal_policy(renewal: GrantRenewalRequest) -> GrantRenewalPolicy:
-    """What the renewal changes: the fields it sends, read as the renew endpoint reads them.
+    """The overrides applied after ``:renew``: the fields sent, read as PATCH reads them.
 
-    A field left out stays as it is (``idle_warning`` and ``after_expiry``
-    sent as null too), so an empty renewal re-certifies the binding.
+    A field left out stays as the renewal left it (``idle_warning`` and
+    ``after_expiry`` sent as null too), so an empty renewal is a plain ``:renew``.
     """
     sent = renewal.model_fields_set
     return GrantRenewalPolicy(

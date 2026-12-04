@@ -1,18 +1,20 @@
 """The org's defaults and maximums for credential grants (D7, step 8).
 
-Every path that creates or renews a grant (binding a credential, renewing it,
-confirming a connect request, deciding a ``grant_renewal`` hold) runs the
-request through here, so the rule lives in one place:
+Every path that creates or changes a grant (binding a credential, editing it
+with PATCH, confirming a connect request, deciding a ``grant_renewal`` hold)
+runs the request through here, so the rule lives in one place:
 
 - **Defaults** apply only when a creation sets no policy at all (no end date,
   no idle limit and no use count): a request that sets any of them is taken
   as it is. The console always sets one, so it gets exactly what it chose.
-- **Maximums** apply to the values a request sets. A maximum also means
-  every grant must have that limit, so "none" is refused too.
-- **A renewal that chooses no end date** keeps the grant's own, capped at the
-  maximum from now (:func:`kept_expiry`), so renewing a grant made before the
-  org set a maximum brings it under it. One whose end date has passed must
-  choose a new one (:class:`GrantEndDatePassedError`).
+- **Maximums** apply to the values a request sets, never to fields it leaves
+  out. A maximum also means every grant must have that limit, so "none" is
+  refused too.
+- **A renewal** (``:renew``) moves the end date to ``now + renewal_period``
+  (:func:`renewed_expiry`), never earlier than the end date the grant already
+  has. A ``renewal_period`` longer than the maximum (the org lowered it after
+  the grant was made) is refused rather than quietly shortened: an operator
+  sets a shorter one with PATCH first.
 
 Limits are checked against the server's clock with a few minutes' grace: a
 browser works the end date out from its own clock as the reviewer confirms,
@@ -27,7 +29,7 @@ from datetime import datetime, timedelta
 from jentic.problem_details import ProblemDetailException
 
 from jentic_one.shared.auth.expiry import as_utc
-from jentic_one.shared.auth.grant_policy import UNSET, Unset
+from jentic_one.shared.auth.grant_policy import UNSET, Unset, derived_renewal_period
 from jentic_one.shared.config.grant_expiry import GrantExpiryConfig
 
 #: How far past a maximum an end date may land, for clock skew.
@@ -53,21 +55,17 @@ class GrantPolicyLimitError(ProblemDetailException):
         self.field = field
 
 
-class GrantEndDatePassedError(ProblemDetailException):
-    """A renewal left the end date out, but the grant's own has passed (422).
+class InvalidBindingChangeError(ProblemDetailException):
+    """A change to a binding's limits that cannot be applied as sent (422)."""
 
-    Keeping it would leave the grant ended, so the renewal must choose one.
-    """
-
-    def __init__(self, ended_at: datetime) -> None:
+    def __init__(self, detail: str, *, field: str) -> None:
         super().__init__(
             422,
-            f"This access ended on {as_utc(ended_at).isoformat()}: choose a new end date"
-            " (expires_at) to renew it",
-            type="grant_end_date_passed",
-            title="The access's end date has passed",
+            detail,
+            type="invalid_binding_change",
+            title="The change to the binding is invalid",
         )
-        self.field = "expires_at"
+        self.field = field
 
 
 def duration_label(seconds: int) -> str:
@@ -86,6 +84,7 @@ class NewGrantPolicy:
     expires_at: datetime | None
     max_idle_period: int | None
     max_quota: int | None
+    renewal_period: int | None = None
 
 
 def _check_end(
@@ -112,6 +111,7 @@ def check_grant_limits(
     now: datetime,
     expires_at: datetime | Unset | None = UNSET,
     max_idle_period: int | Unset | None = UNSET,
+    renewal_period: int | Unset | None = UNSET,
 ) -> None:
     """Refuse a grant policy a request sets beyond the org's maximums.
 
@@ -119,6 +119,16 @@ def check_grant_limits(
     """
     if not isinstance(expires_at, Unset):
         _check_end(expires_at, config.max_expires_in, now=now, field="expires_at", what="grant")
+    if (
+        isinstance(renewal_period, int)
+        and config.max_expires_in is not None
+        and renewal_period > config.max_expires_in + int(CLOCK_GRACE.total_seconds())
+    ):
+        raise GrantPolicyLimitError(
+            "This org allows a grant to last at most "
+            f"{duration_label(config.max_expires_in)}: choose a shorter renewal_period",
+            field="renewal_period",
+        )
     if not isinstance(max_idle_period, Unset) and config.max_idle_period is not None:
         label = duration_label(config.max_idle_period)
         if max_idle_period is None:
@@ -137,6 +147,8 @@ def default_grant_policy(
     *,
     now: datetime,
     expires_at: datetime | Unset | None = UNSET,
+    expires_in: int | Unset = UNSET,
+    renewal_period: int | Unset | None = UNSET,
     max_idle_period: int | Unset | None = UNSET,
     max_quota: int | Unset | None = UNSET,
 ) -> NewGrantPolicy:
@@ -146,21 +158,36 @@ def default_grant_policy(
     (:func:`check_grant_limits`); :func:`new_grant_policy` does both.
     The default end date is the configured default lifetime, or the maximum
     when only a maximum is set (every grant must then end).
+
+    ``expires_in`` (a lifetime) is the preferred way to set the end date: the
+    end date is ``now + expires_in`` and the renewal period is ``expires_in``,
+    both from this one ``now``. With ``expires_at`` instead, the renewal period
+    is the time from ``now`` to it. An explicit ``renewal_period`` wins in
+    either case, so a one-hour first grant can renew for thirty days.
     """
-    if all(isinstance(v, Unset) for v in (expires_at, max_idle_period, max_quota)):
+    explicit = None if isinstance(renewal_period, Unset) else renewal_period
+    if all(isinstance(v, Unset) for v in (expires_at, expires_in, max_idle_period, max_quota)):
         lifetime = config.default_expires_in or config.max_expires_in
-        policy = NewGrantPolicy(
+        return NewGrantPolicy(
             expires_at=now + timedelta(seconds=lifetime) if lifetime else None,
             max_idle_period=config.default_idle_period or config.max_idle_period,
             max_quota=1 if config.single_use_by_default else None,
+            renewal_period=explicit if explicit is not None else lifetime,
         )
+    end: datetime | None
+    period: int | None
+    if not isinstance(expires_in, Unset):
+        end = now + timedelta(seconds=expires_in)
+        period = explicit if explicit is not None else expires_in
     else:
-        policy = NewGrantPolicy(
-            expires_at=None if isinstance(expires_at, Unset) else expires_at,
-            max_idle_period=None if isinstance(max_idle_period, Unset) else max_idle_period,
-            max_quota=None if isinstance(max_quota, Unset) else max_quota,
-        )
-    return policy
+        end = None if isinstance(expires_at, Unset) else expires_at
+        period = derived_renewal_period(end, explicit, now=now)
+    return NewGrantPolicy(
+        expires_at=end,
+        max_idle_period=None if isinstance(max_idle_period, Unset) else max_idle_period,
+        max_quota=None if isinstance(max_quota, Unset) else max_quota,
+        renewal_period=period,
+    )
 
 
 def new_grant_policy(
@@ -168,6 +195,8 @@ def new_grant_policy(
     *,
     now: datetime,
     expires_at: datetime | Unset | None = UNSET,
+    expires_in: int | Unset = UNSET,
+    renewal_period: int | Unset | None = UNSET,
     max_idle_period: int | Unset | None = UNSET,
     max_quota: int | Unset | None = UNSET,
 ) -> NewGrantPolicy:
@@ -176,44 +205,39 @@ def new_grant_policy(
         config,
         now=now,
         expires_at=expires_at,
+        expires_in=expires_in,
+        renewal_period=renewal_period,
         max_idle_period=max_idle_period,
         max_quota=max_quota,
     )
     check_grant_limits(
-        config, now=now, expires_at=policy.expires_at, max_idle_period=policy.max_idle_period
+        config,
+        now=now,
+        expires_at=policy.expires_at,
+        max_idle_period=policy.max_idle_period,
+        renewal_period=policy.renewal_period,
     )
     return policy
 
 
-def kept_expiry(
-    config: GrantExpiryConfig, *, now: datetime, expires_at: datetime | str | None
-) -> datetime | Unset:
-    """The end date a renewal keeps when it doesn't choose one.
+def renewed_expiry(
+    config: GrantExpiryConfig,
+    *,
+    now: datetime,
+    expires_at: datetime | str | None,
+    renewal_period: int | None,
+) -> datetime | None:
+    """The end date after a renewal: ``max(current end date, now + renewal_period)``.
 
-    The grant keeps its own end date, capped at the org's maximum from now;
-    one with none takes the maximum when the org sets one. Otherwise it is
-    left alone (``UNSET``).
+    ``now + renewal_period`` is capped at the org's maximum from now as a
+    backstop (the caller has already refused a longer period). A renewal
+    never shortens a grant, so an end date already beyond that stays. With no
+    ``renewal_period`` (or no end date to move) the end date is unchanged.
     """
-    maximum = config.max_expires_in
-    if maximum is None:
-        return UNSET
-    cap = now + timedelta(seconds=maximum)
-    if expires_at is None:
-        return cap
-    current = as_utc(expires_at)
-    return cap if current > cap else UNSET
-
-
-def renewal_idle_period(config: GrantExpiryConfig, *, current: int | None) -> int | Unset:
-    """The idle limit a renewal gives a grant when it doesn't choose one.
-
-    The grant keeps its own, capped at the org's maximum; one with none takes
-    the org's default idle limit (or the maximum without one) when a maximum
-    is set. With no maximum, it is left alone (``UNSET``).
-    """
-    maximum = config.max_idle_period
-    if maximum is None:
-        return UNSET
-    if current is None:
-        return config.default_idle_period or maximum
-    return min(current, maximum)
+    current = as_utc(expires_at) if expires_at is not None else None
+    if renewal_period is None or current is None:
+        return current
+    candidate = now + timedelta(seconds=renewal_period)
+    if config.max_expires_in is not None:
+        candidate = min(candidate, now + timedelta(seconds=config.max_expires_in))
+    return max(current, candidate)

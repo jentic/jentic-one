@@ -311,7 +311,7 @@ describe('ApiSetupQueue — one pane per API: ① Credential, then ② Access', 
 		expect(calls[0].agentId).toBe(AGENT_ID);
 		expect(calls[0].body).toEqual({
 			credential_id: 'cred_stripe',
-			expires_at: expect.any(String),
+			expires_in: expect.any(String),
 		});
 		await waitFor(() => expect(rules.calls).toHaveLength(1));
 		expect(rules.calls[0]).toMatchObject({
@@ -360,7 +360,7 @@ describe('ApiSetupQueue — one pane per API: ① Credential, then ② Access', 
 		await waitFor(() => expect(calls).toHaveLength(1));
 		expect(calls[0].body).toEqual({
 			credential_id: 'cred_sandbox',
-			expires_at: expect.any(String),
+			expires_in: expect.any(String),
 		});
 		await waitFor(() => expect(rowFor('stripe')).toHaveAttribute('data-status', 'added'));
 	});
@@ -560,7 +560,7 @@ describe('ApiSetupQueue — one pane per API: ① Credential, then ② Access', 
 		await waitFor(() => expect(calls).toHaveLength(1));
 		expect(calls[0].body).toEqual({
 			credential_id: 'cred_acme_old',
-			expires_at: expect.any(String),
+			expires_in: expect.any(String),
 		});
 	});
 

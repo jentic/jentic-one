@@ -84,6 +84,7 @@ import {
 import {
 	expiresAtFromDuration,
 	expiresAtIso,
+	expiresInSeconds,
 	type BindingDuration,
 } from '@/shared/credentials/lib/bindingDuration';
 import { idleLimitError, idleSeconds, type IdleLimit } from '@/shared/credentials/lib/idleLimit';
@@ -337,13 +338,14 @@ export function BindAgentDialog({
 		const bound = target;
 		const agentsToBind = picked.map((a) => ({ id: a.id, name: a.name }));
 		// Worked out now, as the operator confirms: the duration runs from here.
+		// For the confirmation only: the server works the end date out as the bind lands.
 		const expiresAt = expiresAtIso(duration);
 		bind.mutate(
 			{
 				credentialId: bound.credential_id,
 				agentIds: agentsToBind.map((a) => a.id),
 				rules,
-				expiresAt,
+				expiresIn: expiresInSeconds(duration),
 				maxIdlePeriod: idleSeconds(idle),
 				idleWarning: expiryWarning(
 					warn,

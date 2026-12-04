@@ -216,10 +216,13 @@ async def test_a_renewal_clears_the_marker(admin_db: _MemoryDb) -> None:
     scanner = BindingIdleWarningScanner(admin_db)
     assert await scanner.sweep(now=_NOW) == 1
 
-    # A renewal that changes nothing else.
+    # A renewal restarts the idle clock and clears both warning markers.
     async with admin_db.transaction() as session:
-        await AgentCredentialBindingRepository.renew(
-            session, agent_id="agt_idle", credential_id="crd_renewed", policy={}, now=_NOW
+        await AgentCredentialBindingRepository.update(
+            session,
+            agent_id="agt_idle",
+            credential_id="crd_renewed",
+            values={"renewed_at": _NOW, "idle_warned_at": None, "expiry_warned_at": None},
         )
     assert await _warned_at(admin_db, "crd_renewed") is None
     assert await scanner.sweep(now=_NOW + timedelta(days=6)) == 1
@@ -277,12 +280,16 @@ async def test_warns_once_before_the_end_date(admin_db: _MemoryDb) -> None:
 
     # A renewal sets a new end date, which warns once more when it nears.
     async with admin_db.transaction() as session:
-        await AgentCredentialBindingRepository.renew(
+        await AgentCredentialBindingRepository.update(
             session,
             agent_id="agt_idle",
             credential_id="crd_ending",
-            policy={"expires_at": _NOW + timedelta(days=30)},
-            now=_NOW,
+            values={
+                "expires_at": _NOW + timedelta(days=30),
+                "renewed_at": _NOW,
+                "idle_warned_at": None,
+                "expiry_warned_at": None,
+            },
         )
     assert await scanner.sweep(now=_NOW + timedelta(days=29)) == 1
     assert len(await _end_date_events(admin_db)) == 2

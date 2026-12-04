@@ -69,7 +69,6 @@ class CredentialInjector(Protocol):
         trace_id: str | None = None,
         request_server_variables: Mapping[str, str] | None = None,
         server_variables_unresolved: bool = False,
-        use_key: str | None = None,
     ) -> InjectedAuth:
         """Return the auth to apply; empty ``InjectedAuth`` when there is no credential path.
 
@@ -79,8 +78,27 @@ class CredentialInjector(Protocol):
         credential selected at the web edge so the async worker replays the
         same selection. ``request_server_variables`` are the concrete
         server-variable values of the request URL; a credential scoped to other
-        values is not a match. ``use_key`` names the queued job, so the binding's
-        use is charged once however many times the job is attempted.
+        values is not a match. Injecting stamps the attempt on the binding's idle
+        clock but takes no use: see :meth:`take_use`.
+        """
+        ...
+
+    async def take_use(
+        self,
+        *,
+        identity: Identity,
+        credential_id: str,
+        api_vendor: str,
+        api_name: str,
+        api_version: str,
+        use_key: str | None = None,
+    ) -> None:
+        """Take one use from the binding's count, just before the call goes out.
+
+        Called after injection and the egress check, so only a call handed to
+        the transport spends a use. Raises the broker's ended-binding denial when
+        none is left. ``use_key`` names the queued job, so the use is charged once
+        however many times the job is attempted.
         """
         ...
 

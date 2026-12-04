@@ -8,7 +8,7 @@ import {
 import { grantDefaults, usePreselectGrantDefaults } from '@/shared/credentials/lib/grantDefaults';
 import {
 	expiresAtFromDuration,
-	expiresAtIso,
+	expiresInSeconds,
 	type BindingDuration,
 } from '@/shared/credentials/lib/bindingDuration';
 import { idleLimitError, idleSeconds, type IdleLimit } from '@/shared/credentials/lib/idleLimit';
@@ -107,7 +107,7 @@ export function PostConnectBindMore({
 			{
 				credentialId,
 				agentIds: Array.from(selected),
-				expiresAt: expiresAtIso(duration),
+				expiresIn: expiresInSeconds(duration),
 				maxIdlePeriod: idleSeconds(idle),
 				idleWarning: expiryWarning(
 					warn,

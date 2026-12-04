@@ -52,7 +52,8 @@ interface ApprovalRow {
 	/** For a renewal hold: the binding it would renew. */
 	renewal?: {
 		expired_reason: string | null;
-		last_used_at: string | null;
+		/** When the agent last attempted a call through the binding. */
+		last_attempted_use_at: string | null;
 		expires_at: string | null;
 		/** ISO 8601 duration (`"P14D"`). */
 		max_idle_period: string | null;

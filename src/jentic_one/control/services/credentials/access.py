@@ -142,20 +142,6 @@ class _CredentialAccessMixin:
             has_more = len(rows) > limit
             if has_more:
                 rows = rows[:limit]
-            last_used = await PrerequisiteRepository.last_used_by_agents(
-                session, credential_id=credential_id, agent_ids=[r.agent_id for r in rows]
-            )
-        # "Last used" is the later of the recorded executions and the binding's
-        # own stamp, so it stays current while the idle limit reads the stamp.
-        rows = [
-            r._replace(
-                last_used_at=max(
-                    (t for t in (last_used.get(r.agent_id), r.idle_used_at) if t is not None),
-                    default=None,
-                )
-            )
-            for r in rows
-        ]
 
         next_cursor = None
         if has_more and rows:

@@ -21,26 +21,6 @@
           "type": "string"
         }
       },
-      "PathCredentialId": {
-        "description": "ID of the credential.",
-        "examples": {
-          "example": {
-            "summary": "Credential ID",
-            "value": "cred_6968b39855d91a3561684b32"
-          }
-        },
-        "in": "path",
-        "name": "credential_id",
-        "required": true,
-        "schema": {
-          "description": "ID of the credential.",
-          "examples": [
-            "cred_6968b39855d91a3561684b32"
-          ],
-          "title": "Credential Id",
-          "type": "string"
-        }
-      },
       "PathHeldExecutionId": {
         "description": "ID of the held execution.",
         "examples": {
@@ -1806,6 +1786,7 @@
             "digest": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
             "expected_agent_id": "agnt_6968b3984d1c238dbe7e2e29",
             "expires_at": "2026-12-31T23:59:00Z",
+            "expires_in": "P30D",
             "idle_warning": false,
             "key": "example-secret",
             "kind": "api_key",
@@ -1825,6 +1806,7 @@
                 "path": "/v1/charges"
               }
             ],
+            "renewal_period": "P30D",
             "revision_id": "csr_6968b3983b8b91c75627bee6"
           }
         ],
@@ -1884,9 +1866,24 @@
                 "type": "null"
               }
             ],
-            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org's default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
+            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
             "examples": [
               "2026-12-31T23:59:00Z"
+            ]
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
             ]
           },
           "idle_warning": {
@@ -1971,6 +1968,21 @@
             },
             "maxItems": 100,
             "type": "array"
+          },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
+            ]
           },
           "revision_id": {
             "anyOf": [
@@ -4776,6 +4788,7 @@
             "digest": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
             "expected_agent_id": "agnt_6968b3984d1c238dbe7e2e29",
             "expires_at": "2026-12-31T23:59:00Z",
+            "expires_in": "P30D",
             "idle_warning": false,
             "kind": "basic",
             "max_idle_period": "P14D",
@@ -4795,6 +4808,7 @@
                 "path": "/v1/charges"
               }
             ],
+            "renewal_period": "P30D",
             "revision_id": "csr_6968b3983b8b91c75627bee6",
             "username": "svc-reporting"
           }
@@ -4855,9 +4869,24 @@
                 "type": "null"
               }
             ],
-            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org's default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
+            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
             "examples": [
               "2026-12-31T23:59:00Z"
+            ]
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
             ]
           },
           "idle_warning": {
@@ -4943,6 +4972,21 @@
             "maxItems": 100,
             "type": "array"
           },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
+            ]
+          },
           "revision_id": {
             "anyOf": [
               {
@@ -4987,6 +5031,7 @@
             "digest": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
             "expected_agent_id": "agnt_6968b3984d1c238dbe7e2e29",
             "expires_at": "2026-12-31T23:59:00Z",
+            "expires_in": "P30D",
             "idle_warning": false,
             "kind": "bearer",
             "max_idle_period": "P14D",
@@ -5005,6 +5050,7 @@
                 "path": "/v1/charges"
               }
             ],
+            "renewal_period": "P30D",
             "revision_id": "csr_6968b3983b8b91c75627bee6",
             "token": "example-secret"
           }
@@ -5065,9 +5111,24 @@
                 "type": "null"
               }
             ],
-            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org's default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
+            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
             "examples": [
               "2026-12-31T23:59:00Z"
+            ]
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
             ]
           },
           "idle_warning": {
@@ -5140,6 +5201,21 @@
             },
             "maxItems": 100,
             "type": "array"
+          },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
+            ]
           },
           "revision_id": {
             "anyOf": [
@@ -6842,11 +6918,12 @@
                 "expires_at": "2026-12-31T23:59:00Z",
                 "idle_expires_at": "2026-12-31T23:59:00Z",
                 "idle_warning": false,
-                "last_used_at": "2026-02-03T14:05:00Z",
+                "last_attempted_use_at": "2026-02-03T14:05:00Z",
                 "max_idle_period": "P14D",
                 "max_quota": 1,
                 "owner_id": "usr_6968b3987ee4c3ec0b4ee3b9",
                 "quota_remaining": 1,
+                "renewal_period": "P30D",
                 "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                 "status": "active",
                 "suspended": false,
@@ -6872,11 +6949,12 @@
                   "expires_at": "2026-12-31T23:59:00Z",
                   "idle_expires_at": "2026-12-31T23:59:00Z",
                   "idle_warning": false,
-                  "last_used_at": "2026-02-03T14:05:00Z",
+                  "last_attempted_use_at": "2026-02-03T14:05:00Z",
                   "max_idle_period": "P14D",
                   "max_quota": 1,
                   "owner_id": "usr_6968b3987ee4c3ec0b4ee3b9",
                   "quota_remaining": 1,
+                  "renewal_period": "P30D",
                   "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                   "status": "active",
                   "suspended": false,
@@ -6930,11 +7008,12 @@
             "expires_at": "2026-12-31T23:59:00Z",
             "idle_expires_at": "2026-12-31T23:59:00Z",
             "idle_warning": false,
-            "last_used_at": "2026-02-03T14:05:00Z",
+            "last_attempted_use_at": "2026-02-03T14:05:00Z",
             "max_idle_period": "P14D",
             "max_quota": 1,
             "owner_id": "usr_6968b3987ee4c3ec0b4ee3b9",
             "quota_remaining": 1,
+            "renewal_period": "P30D",
             "rule_set_id": "prs_6968b3987c22b63e87e79f05",
             "status": "active",
             "suspended": false,
@@ -6974,7 +7053,7 @@
           },
           "expired": {
             "default": false,
-            "description": "Whether `expires_at` has passed: the agent cannot execute through this credential until the binding is renewed.",
+            "description": "Whether any limit of the binding has been reached: the agent cannot execute through this credential until the binding is renewed.",
             "examples": [
               false
             ],
@@ -7032,7 +7111,7 @@
             ],
             "type": "boolean"
           },
-          "last_used_at": {
+          "last_attempted_use_at": {
             "anyOf": [
               {
                 "format": "date-time",
@@ -7042,7 +7121,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the agent last made a call through this credential, whatever its outcome (RFC 3339); null if it never has.",
+            "description": "When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.",
             "examples": [
               "2026-02-03T14:05:00Z"
             ]
@@ -7104,6 +7183,21 @@
               1
             ]
           },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each renewal grants (an ISO 8601 duration): `:renew` moves `expires_at` to now plus this. Null: a renewal cannot extend the end date.",
+            "examples": [
+              "P30D"
+            ]
+          },
           "rule_set_id": {
             "anyOf": [
               {
@@ -7163,9 +7257,11 @@
             "after_expiry": "hold",
             "credential_id": "cred_6968b39855d91a3561684b32",
             "expires_at": "2026-12-31T23:59:00Z",
+            "expires_in": "P30D",
             "idle_warning": false,
             "max_idle_period": "P14D",
-            "max_quota": 1
+            "max_quota": 1,
+            "renewal_period": "P30D"
           }
         ],
         "properties": {
@@ -7196,9 +7292,24 @@
                 "type": "null"
               }
             ],
-            "description": "When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it by setting a later time or null. Null for a binding that never expires (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org's default policy (`GET /agents/credentials:policy`; none unless the org sets one).",
+            "description": "When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it with `:renew`, or PATCHes a later time or null. Null for a binding that never expires (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy (`GET /agents/credentials:policy`; none unless the org sets one). Prefer `expires_in`: with only `expires_at`, `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`.",
             "examples": [
               "2026-12-31T23:59:00Z"
+            ]
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the binding lasts from now, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (PT1S to P999D, e.g. P30D; no years or months). Preferred over `expires_at`: the server sets `expires_at` to now plus this and `renewal_period` to this, from one clock reading. Not nullable. Not allowed with `expires_at`.",
+            "examples": [
+              "P30D"
             ]
           },
           "idle_warning": {
@@ -7219,7 +7330,7 @@
                 "type": "null"
               }
             ],
-            "description": "Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each call restarts the clock (counted at most about hourly), and so does every renewal; a binding that is never used ends one idle period after it was granted. Omit for no idle limit.",
+            "description": "Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Omit for no idle limit.",
             "examples": [
               "P14D"
             ]
@@ -7235,9 +7346,24 @@
                 "type": "null"
               }
             ],
-            "description": "How many calls the binding allows before it ends (1 is single use); each authorized call takes one, whatever the upstream answers, and renewing restores the count. Omit for unlimited calls.",
+            "description": "How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Omit for unlimited calls.",
             "examples": [
               1
+            ]
+          },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org's maximum). Null: `:renew` cannot extend the end date. Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days.",
+            "examples": [
+              "P30D"
             ]
           }
         },
@@ -7258,11 +7384,12 @@
             "expires_at": "2026-12-31T23:59:00Z",
             "idle_expires_at": "2026-12-31T23:59:00Z",
             "idle_warning": false,
-            "last_used_at": "2026-11-20T10:00:00Z",
+            "last_attempted_use_at": "2026-11-20T10:00:00Z",
             "max_idle_period": "P14D",
             "max_quota": 1,
             "name": "Stripe production key",
             "quota_remaining": 1,
+            "renewal_period": "P30D",
             "rule_set_id": "prs_6968b3987c22b63e87e79f05",
             "serves": [
               {
@@ -7302,7 +7429,7 @@
           },
           "expired": {
             "default": false,
-            "description": "Whether `expires_at` has passed; the agent cannot execute through an expired binding until its operator renews it.",
+            "description": "Whether any limit has been reached; the agent cannot execute through an expired binding until its operator renews it.",
             "examples": [
               false
             ],
@@ -7360,7 +7487,7 @@
             ],
             "type": "boolean"
           },
-          "last_used_at": {
+          "last_attempted_use_at": {
             "anyOf": [
               {
                 "format": "date-time",
@@ -7370,7 +7497,7 @@
                 "type": "null"
               }
             ],
-            "description": "When this agent last made a call through the binding; null if never.",
+            "description": "When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.",
             "examples": [
               "2026-11-20T10:00:00Z"
             ]
@@ -7430,6 +7557,21 @@
             "description": "How many calls it still allows; null without a use count.",
             "examples": [
               1
+            ]
+          },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long your operator's `:renew` would grant (an ISO 8601 duration, e.g. P30D): tell them this when your access has ended. Null: a renewal cannot extend the end date.",
+            "examples": [
+              "P30D"
             ]
           },
           "rule_set_id": {
@@ -7522,7 +7664,7 @@
                 "id": "acb_6968b3989a4f1c2e7d3b5a60",
                 "idle_expires_at": "2026-12-31T23:59:00Z",
                 "idle_warning": false,
-                "last_used_at": "2026-02-03T14:05:00Z",
+                "last_attempted_use_at": "2026-02-03T14:05:00Z",
                 "last_used_by_api": [
                   {
                     "api_name": "github",
@@ -7534,6 +7676,7 @@
                 "max_quota": 1,
                 "name": "Stripe production key",
                 "quota_remaining": 1,
+                "renewal_period": "P30D",
                 "renewed_at": "2026-12-31T23:59:00Z",
                 "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                 "serves": [
@@ -7565,7 +7708,7 @@
                   "id": "acb_6968b3989a4f1c2e7d3b5a60",
                   "idle_expires_at": "2026-12-31T23:59:00Z",
                   "idle_warning": false,
-                  "last_used_at": "2026-02-03T14:05:00Z",
+                  "last_attempted_use_at": "2026-02-03T14:05:00Z",
                   "last_used_by_api": [
                     {
                       "api_name": "github",
@@ -7577,6 +7720,7 @@
                   "max_quota": 1,
                   "name": "Stripe production key",
                   "quota_remaining": 1,
+                  "renewal_period": "P30D",
                   "renewed_at": "2026-12-31T23:59:00Z",
                   "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                   "serves": [
@@ -7604,14 +7748,17 @@
       },
       "CredentialBindingPatchRequest": {
         "additionalProperties": false,
-        "description": "Request body for renewing a credential binding: re-certify it, and change its limits.\n\nEvery renewal restarts the binding's idle clock. Each limit sent is set, and\nnull clears it; an absent field is never read as clearing. A limit left out\nstays as it is; a kept end date or idle limit is capped at the org's\nmaximum. An empty body re-certifies: it restarts the idle clock and\nrestores the uses, and leaves the end date alone.",
+        "description": "Request body for editing a credential binding: change exactly the fields sent.\n\nA field left out is never touched, capped or defaulted. Where a field is\nnullable, `null` clears it. PATCH never changes `renewed_at`, the idle clock,\n`suspended` or `quota_remaining` (except to keep it within a new `max_quota`):\nrestarting a grant is `POST …:renew`. An empty body changes nothing, and is\nrefused (409) when the binding has ended.",
         "examples": [
           {
             "after_expiry": "refuse",
             "expires_at": "2026-12-31T23:59:00Z",
+            "expires_in": "P30D",
             "idle_warning": true,
             "max_idle_period": "P14D",
-            "max_quota": 1
+            "max_quota": 1,
+            "quota_remaining": 3,
+            "renewal_period": "P30D"
           }
         ],
         "properties": {
@@ -7639,9 +7786,24 @@
                 "type": "null"
               }
             ],
-            "description": "When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it by setting a later time or null. Send null to clear the end date. Left out, the binding keeps its end date, capped at the org's maximum from now; one with no end date takes the maximum, or keeps none without one. One that has passed must be replaced (422 grant_end_date_passed).",
+            "description": "When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it with `:renew`, or PATCHes a later time or null. Send null to clear the end date; leave it out to keep it. Not allowed with `expires_in`.",
             "examples": [
               "2026-12-31T23:59:00Z"
+            ]
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the binding lasts from now, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (PT1S to P999D, e.g. P30D; no years or months). Sets `expires_at` to now plus this. Not nullable; leave it out to keep the end date. Not allowed with `expires_at`.",
+            "examples": [
+              "P30D"
             ]
           },
           "idle_warning": {
@@ -7668,7 +7830,7 @@
                 "type": "null"
               }
             ],
-            "description": "Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each call restarts the clock (counted at most about hourly), and so does every renewal; a binding that is never used ends one idle period after it was granted. Send null to remove the idle limit; leave it out to keep it.",
+            "description": "Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Send null to remove the idle limit; leave it out to keep it.",
             "examples": [
               "P14D"
             ]
@@ -7684,9 +7846,40 @@
                 "type": "null"
               }
             ],
-            "description": "How many calls the binding allows before it ends (1 is single use); each authorized call takes one, whatever the upstream answers, and renewing restores the count. Send null to remove the count; leave it out to keep it (every renewal restores the uses left).",
+            "description": "How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Send null to remove the count (this also clears `quota_remaining`); leave it out to keep it. If `quota_remaining` is above the new count it is lowered to match; a binding that had no count starts with every use left.",
             "examples": [
               1
+            ]
+          },
+          "quota_remaining": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set how many calls the binding still allows (0 to `max_quota`; 422 when the binding has no `max_quota`). Not nullable; leave it out to keep it. Setting 0 ends the binding.",
+            "examples": [
+              3
+            ]
+          },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org's maximum). Null: `:renew` cannot extend the end date. Send null to clear it; leave it out to keep it.",
+            "examples": [
+              "P30D"
             ]
           }
         },
@@ -7706,7 +7899,7 @@
             "id": "acb_6968b3989a4f1c2e7d3b5a60",
             "idle_expires_at": "2026-12-31T23:59:00Z",
             "idle_warning": false,
-            "last_used_at": "2026-02-03T14:05:00Z",
+            "last_attempted_use_at": "2026-02-03T14:05:00Z",
             "last_used_by_api": [
               {
                 "api_name": "github",
@@ -7718,6 +7911,7 @@
             "max_quota": 1,
             "name": "Stripe production key",
             "quota_remaining": 1,
+            "renewal_period": "P30D",
             "renewed_at": "2026-12-31T23:59:00Z",
             "rule_set_id": "prs_6968b3987c22b63e87e79f05",
             "serves": [
@@ -7764,7 +7958,7 @@
           },
           "expired": {
             "default": false,
-            "description": "Whether `expires_at` has passed.",
+            "description": "Whether any limit of the binding has been reached (see `expired_reason`).",
             "examples": [
               false
             ],
@@ -7829,7 +8023,7 @@
             ],
             "type": "boolean"
           },
-          "last_used_at": {
+          "last_attempted_use_at": {
             "anyOf": [
               {
                 "format": "date-time",
@@ -7839,14 +8033,14 @@
                 "type": "null"
               }
             ],
-            "description": "When the agent last made a call through this credential, whatever its outcome (RFC 3339); null if it never has.",
+            "description": "When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.",
             "examples": [
               "2026-02-03T14:05:00Z"
             ]
           },
           "last_used_by_api": {
             "default": [],
-            "description": "`last_used_at` per API the agent called through this credential, most recent first; a vendor-wide credential has one entry per API used.",
+            "description": "`last_used_at` per API the agent called through this credential, most recent first (from the recorded calls); a vendor-wide credential has one entry per API used.",
             "examples": [
               [
                 {
@@ -7871,7 +8065,7 @@
                 "type": "null"
               }
             ],
-            "description": "Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each call restarts the clock (counted at most about hourly), and so does every renewal; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.",
+            "description": "Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.",
             "examples": [
               "P14D"
             ]
@@ -7885,7 +8079,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many calls the binding allows before it ends (1 is single use); each authorized call takes one, whatever the upstream answers, and renewing restores the count. Null for unlimited calls.",
+            "description": "How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Null for unlimited calls.",
             "examples": [
               1
             ]
@@ -7918,6 +8112,21 @@
               1
             ]
           },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org's maximum). Null: `:renew` cannot extend the end date.",
+            "examples": [
+              "P30D"
+            ]
+          },
           "renewed_at": {
             "anyOf": [
               {
@@ -7928,7 +8137,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the binding was granted or last renewed (RFC 3339); the idle clock restarts at the later of this and its last use.",
+            "description": "When the binding was granted or last renewed with `:renew` (RFC 3339); the idle clock restarts at the later of this and `last_attempted_use_at`. PATCH never changes it.",
             "examples": [
               "2026-12-31T23:59:00Z"
             ]
@@ -10272,7 +10481,7 @@
                 "id": "acb_6968b3989a4f1c2e7d3b5a60",
                 "idle_expires_at": "2026-12-31T23:59:00Z",
                 "idle_warning": false,
-                "last_used_at": "2026-02-03T14:05:00Z",
+                "last_attempted_use_at": "2026-02-03T14:05:00Z",
                 "last_used_by_api": [
                   {
                     "api_name": "github",
@@ -10284,6 +10493,7 @@
                 "max_quota": 1,
                 "name": "Stripe production key",
                 "quota_remaining": 1,
+                "renewal_period": "P30D",
                 "renewed_at": "2026-12-31T23:59:00Z",
                 "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                 "serves": [
@@ -10318,7 +10528,7 @@
                   "id": "acb_6968b3989a4f1c2e7d3b5a60",
                   "idle_expires_at": "2026-12-31T23:59:00Z",
                   "idle_warning": false,
-                  "last_used_at": "2026-02-03T14:05:00Z",
+                  "last_attempted_use_at": "2026-02-03T14:05:00Z",
                   "last_used_by_api": [
                     {
                       "api_name": "github",
@@ -10330,6 +10540,7 @@
                   "max_quota": 1,
                   "name": "Stripe production key",
                   "quota_remaining": 1,
+                  "renewal_period": "P30D",
                   "renewed_at": "2026-12-31T23:59:00Z",
                   "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                   "serves": [
@@ -10372,7 +10583,7 @@
             "id": "acb_6968b3989a4f1c2e7d3b5a60",
             "idle_expires_at": "2026-12-31T23:59:00Z",
             "idle_warning": false,
-            "last_used_at": "2026-02-03T14:05:00Z",
+            "last_attempted_use_at": "2026-02-03T14:05:00Z",
             "last_used_by_api": [
               {
                 "api_name": "github",
@@ -10384,6 +10595,7 @@
             "max_quota": 1,
             "name": "Stripe production key",
             "quota_remaining": 1,
+            "renewal_period": "P30D",
             "renewed_at": "2026-12-31T23:59:00Z",
             "rule_set_id": "prs_6968b3987c22b63e87e79f05",
             "serves": [
@@ -10456,7 +10668,7 @@
           },
           "expired": {
             "default": false,
-            "description": "Whether `expires_at` has passed.",
+            "description": "Whether any limit of the binding has been reached (see `expired_reason`).",
             "examples": [
               false
             ],
@@ -10521,7 +10733,7 @@
             ],
             "type": "boolean"
           },
-          "last_used_at": {
+          "last_attempted_use_at": {
             "anyOf": [
               {
                 "format": "date-time",
@@ -10531,14 +10743,14 @@
                 "type": "null"
               }
             ],
-            "description": "When the agent last made a call through this credential, whatever its outcome (RFC 3339); null if it never has.",
+            "description": "When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.",
             "examples": [
               "2026-02-03T14:05:00Z"
             ]
           },
           "last_used_by_api": {
             "default": [],
-            "description": "`last_used_at` per API the agent called through this credential, most recent first; a vendor-wide credential has one entry per API used.",
+            "description": "`last_used_at` per API the agent called through this credential, most recent first (from the recorded calls); a vendor-wide credential has one entry per API used.",
             "examples": [
               [
                 {
@@ -10563,7 +10775,7 @@
                 "type": "null"
               }
             ],
-            "description": "Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each call restarts the clock (counted at most about hourly), and so does every renewal; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.",
+            "description": "Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.",
             "examples": [
               "P14D"
             ]
@@ -10577,7 +10789,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many calls the binding allows before it ends (1 is single use); each authorized call takes one, whatever the upstream answers, and renewing restores the count. Null for unlimited calls.",
+            "description": "How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Null for unlimited calls.",
             "examples": [
               1
             ]
@@ -10610,6 +10822,21 @@
               1
             ]
           },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org's maximum). Null: `:renew` cannot extend the end date.",
+            "examples": [
+              "P30D"
+            ]
+          },
           "renewed_at": {
             "anyOf": [
               {
@@ -10620,7 +10847,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the binding was granted or last renewed (RFC 3339); the idle clock restarts at the later of this and its last use.",
+            "description": "When the binding was granted or last renewed with `:renew` (RFC 3339); the idle clock restarts at the later of this and `last_attempted_use_at`. PATCH never changes it.",
             "examples": [
               "2026-12-31T23:59:00Z"
             ]
@@ -11642,6 +11869,7 @@
             "digest": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
             "expected_agent_id": "agnt_6968b3984d1c238dbe7e2e29",
             "expires_at": "2026-12-31T23:59:00Z",
+            "expires_in": "P30D",
             "idle_warning": false,
             "kind": "existing_credential",
             "max_idle_period": "P14D",
@@ -11660,6 +11888,7 @@
                 "path": "/v1/charges"
               }
             ],
+            "renewal_period": "P30D",
             "revision_id": "csr_6968b3983b8b91c75627bee6"
           }
         ],
@@ -11728,9 +11957,24 @@
                 "type": "null"
               }
             ],
-            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org's default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
+            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
             "examples": [
               "2026-12-31T23:59:00Z"
+            ]
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
             ]
           },
           "idle_warning": {
@@ -11803,6 +12047,21 @@
             },
             "maxItems": 100,
             "type": "array"
+          },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
+            ]
           },
           "revision_id": {
             "anyOf": [
@@ -12105,7 +12364,7 @@
       },
       "GrantRenewalRequest": {
         "additionalProperties": false,
-        "description": "Re-grant access for an ended binding, as the binding's renew endpoint does.\n\nEach limit sent is set, and null clears it; a limit left out stays as it\nis, a kept end date or idle limit capped at the org's maximum. An empty\nrenewal re-certifies: it restarts the idle clock and restores the uses. A\nbinding whose end date has passed must be given a new one (422\n``grant_end_date_passed`` otherwise).",
+        "description": "Re-grant access for an ended binding: `:renew` it, then apply these overrides.\n\nApproving first renews the binding as its `:renew` endpoint does (restarting\nthe idle clock, restoring the uses, and moving the end date forward by its\n`renewal_period`), then applies each limit sent as a PATCH would: it is set,\nand null clears it where the field is nullable; a limit left out stays as the\nrenewal left it. An empty renewal is a plain `:renew`. If the binding would\nstill be ended (for example its end date has passed and it has no\n`renewal_period`, so the reviewer must send `expires_at`), the decision is\n409 `held_execution_renewal_conflict`, nothing is written and the hold stays\npending.",
         "examples": [
           {
             "after_expiry": "hold",
@@ -12140,7 +12399,7 @@
                 "type": "null"
               }
             ],
-            "description": "New end date (RFC 3339, in the future); null for no end date. Left out, the binding keeps its end date, capped at the org's maximum from now (one with none takes the maximum, or keeps none without one); refused when that date has passed.",
+            "description": "New end date (RFC 3339, in the future); null for no end date. Left out, the end date is what the renewal gave it (its `renewal_period` from now, never earlier than it was).",
             "examples": [
               "2026-02-15T09:30:00Z"
             ]
@@ -12169,7 +12428,7 @@
                 "type": "null"
               }
             ],
-            "description": "New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D); null for none. Left out, the binding keeps its own, capped at the org's maximum.",
+            "description": "New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D); null for none. Left out, the binding keeps its own.",
             "examples": [
               "P14D"
             ]
@@ -12185,7 +12444,7 @@
                 "type": "null"
               }
             ],
-            "description": "New use count (1 is single use); null for unlimited calls. Left out, the binding keeps its count (every renewal restores the uses left).",
+            "description": "New use count (1 is single use); null for unlimited calls. Left out, the binding keeps its count (the renewal restored the uses left).",
             "examples": [
               1
             ]
@@ -12294,11 +12553,12 @@
               "expired_reason": "idle",
               "expires_at": "2026-01-10T00:00:00Z",
               "idle_warning": false,
-              "last_used_at": "2026-01-01T09:30:00Z",
+              "last_attempted_use_at": "2026-01-01T09:30:00Z",
               "max_idle_period": "P14D",
               "max_quota": 1,
               "quota_remaining": 0,
-              "renew_on_decide": true
+              "renew_on_decide": true,
+              "renewal_period": "P30D"
             },
             "request": {
               "body": "charge=ch_3MmlLrLkdIwHu7ix0snN0B15",
@@ -12571,11 +12831,12 @@
                 "expired_reason": "idle",
                 "expires_at": "2026-01-10T00:00:00Z",
                 "idle_warning": false,
-                "last_used_at": "2026-01-01T09:30:00Z",
+                "last_attempted_use_at": "2026-01-01T09:30:00Z",
                 "max_idle_period": "P14D",
                 "max_quota": 1,
                 "quota_remaining": 0,
-                "renew_on_decide": true
+                "renew_on_decide": true,
+                "renewal_period": "P30D"
               }
             ]
           },
@@ -13274,11 +13535,12 @@
             "expired_reason": "idle",
             "expires_at": "2026-01-10T00:00:00Z",
             "idle_warning": false,
-            "last_used_at": "2026-01-01T09:30:00Z",
+            "last_attempted_use_at": "2026-01-01T09:30:00Z",
             "max_idle_period": "P14D",
             "max_quota": 1,
             "quota_remaining": 0,
-            "renew_on_decide": true
+            "renew_on_decide": true,
+            "renewal_period": "P30D"
           }
         ],
         "properties": {
@@ -13335,7 +13597,7 @@
             ],
             "type": "boolean"
           },
-          "last_used_at": {
+          "last_attempted_use_at": {
             "anyOf": [
               {
                 "format": "date-time",
@@ -13345,7 +13607,7 @@
                 "type": "null"
               }
             ],
-            "description": "Its last recorded use; null if never used.",
+            "description": "When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.",
             "examples": [
               "2026-01-01T09:30:00Z"
             ]
@@ -13395,11 +13657,26 @@
           },
           "renew_on_decide": {
             "default": true,
-            "description": "Whether approving with `renewal` renews the binding here. False where this deployment's admin surface cannot renew (it runs apart from the control database), and `can_renew` is then unknown: renew the binding through `PATCH /agents/{agent_id}/credentials/{credential_id}`, then approve without `renewal`.",
+            "description": "Whether approving with `renewal` renews the binding here. False where this deployment's admin surface cannot renew (it runs apart from the control database), and `can_renew` is then unknown: renew the binding through `POST /agents/{agent_id}/credentials/{credential_id}:renew`, then approve without `renewal`.",
             "examples": [
               true
             ],
             "type": "boolean"
+          },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long a plain renewal grants (an ISO 8601 duration): approving moves the end date to now plus this, never earlier than it is. Null: a renewal cannot extend an end date that has passed, so the reviewer must set `expires_at`.",
+            "examples": [
+              "P30D"
+            ]
           }
         },
         "type": "object"
@@ -14444,11 +14721,12 @@
                 "expires_at": "2026-12-31T23:59:00Z",
                 "idle_expires_at": "2026-12-31T23:59:00Z",
                 "idle_warning": false,
-                "last_used_at": "2026-11-20T10:00:00Z",
+                "last_attempted_use_at": "2026-11-20T10:00:00Z",
                 "max_idle_period": "P14D",
                 "max_quota": 1,
                 "name": "Stripe production key",
                 "quota_remaining": 1,
+                "renewal_period": "P30D",
                 "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                 "serves": [
                   {
@@ -14506,11 +14784,12 @@
                   "expires_at": "2026-12-31T23:59:00Z",
                   "idle_expires_at": "2026-12-31T23:59:00Z",
                   "idle_warning": false,
-                  "last_used_at": "2026-11-20T10:00:00Z",
+                  "last_attempted_use_at": "2026-11-20T10:00:00Z",
                   "max_idle_period": "P14D",
                   "max_quota": 1,
                   "name": "Stripe production key",
                   "quota_remaining": 1,
+                  "renewal_period": "P30D",
                   "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                   "serves": [
                     {
@@ -17625,6 +17904,7 @@
             "digest": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
             "expected_agent_id": "agnt_6968b3984d1c238dbe7e2e29",
             "expires_at": "2026-12-31T23:59:00Z",
+            "expires_in": "P30D",
             "idle_warning": false,
             "kind": "oauth",
             "max_idle_period": "P14D",
@@ -17643,6 +17923,7 @@
                 "path": "/v1/charges"
               }
             ],
+            "renewal_period": "P30D",
             "revision_id": "csr_6968b3983b8b91c75627bee6"
           }
         ],
@@ -17722,9 +18003,24 @@
                 "type": "null"
               }
             ],
-            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org's default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
+            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
             "examples": [
               "2026-12-31T23:59:00Z"
+            ]
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
             ]
           },
           "idle_warning": {
@@ -17798,6 +18094,21 @@
             },
             "maxItems": 100,
             "type": "array"
+          },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
+            ]
           },
           "revision_id": {
             "anyOf": [
@@ -19939,6 +20250,7 @@
             "digest": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
             "expected_agent_id": "agnt_6968b3984d1c238dbe7e2e29",
             "expires_at": "2026-12-31T23:59:00Z",
+            "expires_in": "P30D",
             "idle_warning": false,
             "kind": "own_oauth_client",
             "max_idle_period": "P14D",
@@ -19957,6 +20269,7 @@
                 "path": "/v1/charges"
               }
             ],
+            "renewal_period": "P30D",
             "revision_id": "csr_6968b3983b8b91c75627bee6",
             "token_url": "https://github.com/login/oauth/access_token"
           }
@@ -20061,9 +20374,24 @@
                 "type": "null"
               }
             ],
-            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `max_idle_period` and `max_quota` gets the org's default policy. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
+            "description": "When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.",
             "examples": [
               "2026-12-31T23:59:00Z"
+            ]
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
             ]
           },
           "idle_warning": {
@@ -20136,6 +20464,21 @@
             },
             "maxItems": 100,
             "type": "array"
+          },
+          "renewal_period": {
+            "anyOf": [
+              {
+                "format": "duration",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.",
+            "examples": [
+              "P30D"
+            ]
           },
           "revision_id": {
             "anyOf": [
@@ -28249,7 +28592,7 @@
                       "id": "acb_6968b3989a4f1c2e7d3b5a60",
                       "idle_expires_at": "2026-12-31T23:59:00Z",
                       "idle_warning": false,
-                      "last_used_at": "2026-02-03T14:05:00Z",
+                      "last_attempted_use_at": "2026-02-03T14:05:00Z",
                       "last_used_by_api": [
                         {
                           "api_name": "github",
@@ -28261,6 +28604,7 @@
                       "max_quota": 1,
                       "name": "Stripe production key",
                       "quota_remaining": 1,
+                      "renewal_period": "P30D",
                       "renewed_at": "2026-12-31T23:59:00Z",
                       "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                       "serves": [
@@ -28835,7 +29179,7 @@
     "/agents/{agent_id}/credentials": {
       "description": "`GET`: List an agent's credential bindings. `POST`: Bind a credential to an agent.",
       "get": {
-        "description": "List the credentials bound directly to an agent.\n\nEach binding names the credential, the API it serves, when it was bound,\nwhether it is `suspended` (and why), any attached permission\n`rule_set_id`, and `last_used_at`: when the agent last made a call through\nthe credential (null if never). Credential secrets are never returned. Readable like\n`GET /agents/{agent_id}`: by the agent itself, its owner, `org:admin`, and a\ncaller holding `agents:read` (implied by `agents:write`); 404 otherwise.\nThe list is not paginated.",
+        "description": "List the credentials bound directly to an agent.\n\nEach binding names the credential, the API it serves, when it was bound,\nwhether it is `suspended` (and why), any attached permission\n`rule_set_id`, and `last_attempted_use_at`: when the agent last attempted a\ncall through the credential (null if never). Credential secrets are never\nreturned. Readable like `GET /agents/{agent_id}`: by the agent itself, its\nowner, `org:admin`, and a caller holding `agents:read` (implied by\n`agents:write`); 404 otherwise. The list is not paginated.",
         "operationId": "listAgentCredentials",
         "parameters": [
           {
@@ -28876,7 +29220,7 @@
                       "id": "acb_6968b3989a4f1c2e7d3b5a60",
                       "idle_expires_at": "2026-12-31T23:59:00Z",
                       "idle_warning": false,
-                      "last_used_at": "2026-02-03T14:05:00Z",
+                      "last_attempted_use_at": "2026-02-03T14:05:00Z",
                       "last_used_by_api": [
                         {
                           "api_name": "github",
@@ -28888,6 +29232,7 @@
                       "max_quota": 1,
                       "name": "Stripe production key",
                       "quota_remaining": 1,
+                      "renewal_period": "P30D",
                       "renewed_at": "2026-12-31T23:59:00Z",
                       "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                       "serves": [
@@ -28959,7 +29304,7 @@
         ]
       },
       "post": {
-        "description": "Let an agent use a credential by binding it directly.\n\nA new binding starts with no permission rules, so the agent can make no\ncalls with it until rules are set or a rule set is attached. The caller\nmust be able to see the agent and must own the credential (or hold\n`org:admin`). A credential that does not exist or that the caller does\nnot own returns 404; binding the same credential twice returns 409\n(`credential_binding_conflict`). An agent binding itself is refused with\n409 while it holds a suspended (`credential_binding_suspended`) or expired\n(`credential_binding_expired`) binding for an API the credential also\nserves: only the operator lifts that cut-off, and a second binding would\nroute around it (suspension is reported first). An optional `expires_at`\n(future only, otherwise 422) ends the binding at that time; omit it for a\nbinding that never expires. Returns the new binding.",
+        "description": "Let an agent use a credential by binding it directly.\n\nA new binding starts with no permission rules, so the agent can make no\ncalls with it until rules are set or a rule set is attached. The caller\nmust be able to see the agent and must own the credential (or hold\n`org:admin`). A credential that does not exist or that the caller does\nnot own returns 404; binding the same credential twice returns 409\n(`credential_binding_conflict`). An agent binding itself is refused with\n409 while it holds a suspended (`credential_binding_suspended`) or expired\n(`credential_binding_expired`) binding for an API the credential also\nserves: only the operator lifts that cut-off, and a second binding would\nroute around it (suspension is reported first). An optional `expires_in`\n(how long it lasts) or `expires_at` (future only, otherwise 422; not both)\nends the binding then; omit both for a binding that never expires. The\nbinding stores `renewal_period`, how long each `:renew` grants: `expires_in`\nby default, or the time from now to `expires_at`. Returns the new binding.",
         "operationId": "bindAgentCredential",
         "parameters": [
           {
@@ -28990,9 +29335,11 @@
                 "after_expiry": "hold",
                 "credential_id": "cred_6968b39855d91a3561684b32",
                 "expires_at": "2026-12-31T23:59:00Z",
+                "expires_in": "P30D",
                 "idle_warning": false,
                 "max_idle_period": "P14D",
-                "max_quota": 1
+                "max_quota": 1,
+                "renewal_period": "P30D"
               },
               "schema": {
                 "$ref": "#/components/schemas/CredentialBindRequest"
@@ -29017,7 +29364,7 @@
                   "id": "acb_6968b3989a4f1c2e7d3b5a60",
                   "idle_expires_at": "2026-12-31T23:59:00Z",
                   "idle_warning": false,
-                  "last_used_at": "2026-02-03T14:05:00Z",
+                  "last_attempted_use_at": "2026-02-03T14:05:00Z",
                   "last_used_by_api": [
                     {
                       "api_name": "github",
@@ -29029,6 +29376,7 @@
                   "max_quota": 1,
                   "name": "Stripe production key",
                   "quota_remaining": 1,
+                  "renewal_period": "P30D",
                   "renewed_at": "2026-12-31T23:59:00Z",
                   "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                   "serves": [
@@ -29236,10 +29584,10 @@
           "Agents"
         ]
       },
-      "description": "`PATCH`: Renew a credential binding. `DELETE`: Suspend or remove a credential binding.",
+      "description": "`PATCH`: Edit a credential binding's limits. `DELETE`: Suspend or remove a credential binding.",
       "patch": {
-        "description": "Re-certify a binding: restart its idle clock, and set, extend or clear its limits.\n\n`expires_at` (future only, otherwise 422) sets or moves the end date; null\nclears it. Left out, the binding keeps its end date, capped at the org's\nmaximum from now (one with no end date takes the maximum, or keeps none\nwithout one); one that has passed is refused (422\n`grant_end_date_passed`), since keeping it would leave the binding ended.\n`max_idle_period` (an ISO 8601 duration, P1D to P999D)\nsets the idle limit; null removes it. Left out, the binding keeps its own,\ncapped at the org's maximum idle limit (one with none takes the org's\ndefault, or the maximum). Any other field left out stays as it is, and\nevery renewal restarts the idle clock, so an empty body re-certifies a\nbinding that is still needed. This is how an expired binding is\nrenewed, and it never changes `suspended`: renewing does not resume a\nsuspension, and resuming does not extend an expiry. Renewing re-grants the\ncredential, so it takes the same checks as `:resume`: the caller must own\nthe credential (or hold `org:admin`) as well as see the agent, and an agent\ncannot renew its own binding. Audited; broker caches are invalidated, so\na shortened deadline is checked on every broker. A separate broker may cache a denial\nuntil its binding-cache TTL elapses. Returns the binding.",
-        "operationId": "renewAgentCredentialBinding",
+        "description": "Change exactly the limits sent; restarting a grant is `:renew`.\n\nA field left out is never touched, capped or defaulted; `null` clears\n`expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing\n`max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to\nnow plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses\nleft (0 to `max_quota`). The org's maximums apply to the fields sent: an end\ndate or `renewal_period` beyond `max_expires_in`, or clearing a limit the org\nrequires, is 422 `grant_policy_limit_exceeded`.\n\nPATCH never changes `renewed_at`, the idle clock, `suspended` or\n`quota_remaining` (except to keep it within a lowered `max_quota`). A binding\nthat is live afterwards returns 200, including when this write ends it (a\nshorter idle limit, `quota_remaining: 0`): cutting access short is allowed.\nA body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or\n`quota_remaining` on an ended binding that stays ended is 409\n`credential_binding_still_expired` (`expired_reason` says which limit), and an\nempty body on an ended binding is the same 409, since nothing in it revives\nthe binding: use `POST …:renew`. A body setting only `idle_warning`,\n`after_expiry` and/or `renewal_period` on an ended binding returns 200 with\n`expired: true`. Everything is checked and written in one transaction, so a\nrefused PATCH writes nothing.\n\nIt takes the same checks as `:resume`: the caller must own the credential (or\nhold `org:admin`) as well as see the agent. An agent cannot edit its own\nbinding (403 `credential_binding_self_renewal`). Audited; broker caches are\ninvalidated, so a shortened deadline is checked on every broker. A separate\nbroker may cache a denial until its binding-cache TTL elapses. Returns the\nbinding.",
+        "operationId": "updateAgentCredentialBinding",
         "parameters": [
           {
             "description": "ID of the agent.",
@@ -29288,16 +29636,19 @@
               "example": {
                 "after_expiry": "refuse",
                 "expires_at": "2026-12-31T23:59:00Z",
+                "expires_in": "P30D",
                 "idle_warning": true,
                 "max_idle_period": "P14D",
-                "max_quota": 1
+                "max_quota": 1,
+                "quota_remaining": 3,
+                "renewal_period": "P30D"
               },
               "schema": {
                 "$ref": "#/components/schemas/CredentialBindingPatchRequest"
               }
             }
           },
-          "description": "Request body for renewing a credential binding: re-certify it, and change its limits.\n\nEvery renewal restarts the binding's idle clock. Each limit sent is set, and\nnull clears it; an absent field is never read as clearing. A limit left out\nstays as it is; a kept end date or idle limit is capped at the org's\nmaximum. An empty body re-certifies: it restarts the idle clock and\nrestores the uses, and leaves the end date alone.",
+          "description": "Request body for editing a credential binding: change exactly the fields sent.\n\nA field left out is never touched, capped or defaulted. Where a field is\nnullable, `null` clears it. PATCH never changes `renewed_at`, the idle clock,\n`suspended` or `quota_remaining` (except to keep it within a new `max_quota`):\nrestarting a grant is `POST …:renew`. An empty body changes nothing, and is\nrefused (409) when the binding has ended.",
           "required": true
         },
         "responses": {
@@ -29315,7 +29666,7 @@
                   "id": "acb_6968b3989a4f1c2e7d3b5a60",
                   "idle_expires_at": "2026-12-31T23:59:00Z",
                   "idle_warning": false,
-                  "last_used_at": "2026-02-03T14:05:00Z",
+                  "last_attempted_use_at": "2026-02-03T14:05:00Z",
                   "last_used_by_api": [
                     {
                       "api_name": "github",
@@ -29327,6 +29678,7 @@
                   "max_quota": 1,
                   "name": "Stripe production key",
                   "quota_remaining": 1,
+                  "renewal_period": "P30D",
                   "renewed_at": "2026-12-31T23:59:00Z",
                   "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                   "serves": [
@@ -29353,7 +29705,21 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "detail": "The authenticated principal lacks the required permission.",
+                  "instance": "/example/path",
+                  "status": 403,
+                  "title": "Forbidden",
+                  "type": "forbidden"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "The caller is the agent itself (`credential_binding_self_renewal`, with a `prompt_human` directive), or lacks the permission"
           },
           "404": {
             "content": {
@@ -29370,10 +29736,223 @@
                 }
               }
             },
-            "description": "No binding exists (`credential_binding_not_found`), the agent is not visible to the caller (`actor_not_found`), or the credential is not owned by the caller — including an agent renewing its own binding (`credential_not_found`)"
+            "description": "No binding exists (`credential_binding_not_found`), the agent is not visible to the caller (`actor_not_found`), or the credential is not owned by the caller (`credential_not_found`)"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "detail": "The request conflicts with the current state of the resource.",
+                  "instance": "/example/path",
+                  "status": 409,
+                  "title": "Conflict",
+                  "type": "conflict"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "The binding has ended and the body would not revive it (`credential_binding_still_expired`; `expired_reason` names the limit still reached). Nothing is written."
           },
           "422": {
             "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "OAuth2": []
+          }
+        ],
+        "summary": "Edit a credential binding's limits",
+        "tags": [
+          "Agents"
+        ]
+      },
+      "summary": "Edit a credential binding's limits; Suspend or remove a credential binding"
+    },
+    "/agents/{agent_id}/credentials/{credential_id}:renew": {
+      "description": "`POST`: Renew a credential binding.",
+      "post": {
+        "description": "Restart a binding's grant: the one action that does. Takes no body.\n\nIn one transaction: `renewed_at` becomes now (restarting the idle clock),\n`quota_remaining` is restored to `max_quota`, and, when `renewal_period` is\nset, `expires_at` becomes the later of its current value and now plus\n`renewal_period`. Renewing never shortens a grant, so a binding that a PATCH\nextended to 90 days keeps its 90 days. Calling it again is safe: each call\nrestarts the grant from now.\n\nIf the org has lowered `max_expires_in` below the binding's `renewal_period`,\nthe renewal is refused (422 `grant_policy_limit_exceeded`) and nothing is\nwritten, rather than granting less than the period says: PATCH a shorter\n`renewal_period`, then renew.\n\nIt never changes `suspended`: a suspended binding is 409\n`credential_binding_suspended` (use `:resume`), since a 200 would read as\n\"works again\" while the broker still refuses every call. A binding whose end\ndate has passed and that has no `renewal_period` is 409\n`credential_binding_no_renewal_period`: PATCH `expires_at` or\n`renewal_period` first. It takes the same checks as `:resume`; an agent cannot\nrenew its own binding (403 `credential_binding_self_renewal`). Audited; broker\ncaches are invalidated. Returns the binding.",
+        "operationId": "renewAgentCredentialBinding",
+        "parameters": [
+          {
+            "description": "ID of the agent.",
+            "examples": {
+              "example": {
+                "summary": "Agent ID",
+                "value": "agnt_6968b3984d1c238dbe7e2e29"
+              }
+            },
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the agent.",
+              "examples": [
+                "agnt_6968b3984d1c238dbe7e2e29"
+              ],
+              "title": "Agent Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ID of the credential bound to the agent.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential bound to the agent.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "after_expiry": "hold",
+                  "agent_id": "agnt_6968b3984d1c238dbe7e2e29",
+                  "bound_at": "2026-01-15T09:30:00Z",
+                  "credential_id": "cred_6968b39855d91a3561684b32",
+                  "expired": false,
+                  "expired_reason": null,
+                  "expires_at": "2026-12-31T23:59:00Z",
+                  "id": "acb_6968b3989a4f1c2e7d3b5a60",
+                  "idle_expires_at": "2026-12-31T23:59:00Z",
+                  "idle_warning": false,
+                  "last_attempted_use_at": "2026-02-03T14:05:00Z",
+                  "last_used_by_api": [
+                    {
+                      "api_name": "github",
+                      "api_vendor": "github.com",
+                      "last_used_at": "2026-02-03T14:05:00Z"
+                    }
+                  ],
+                  "max_idle_period": "P14D",
+                  "max_quota": 1,
+                  "name": "Stripe production key",
+                  "quota_remaining": 1,
+                  "renewal_period": "P30D",
+                  "renewed_at": "2026-12-31T23:59:00Z",
+                  "rule_set_id": "prs_6968b3987c22b63e87e79f05",
+                  "serves": [
+                    {
+                      "api_name": "stripe",
+                      "api_vendor": "stripe.com",
+                      "api_version": "2024-04-10"
+                    }
+                  ],
+                  "suspended": false,
+                  "suspended_reason": "api_deleted"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialBindingResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "detail": "The authenticated principal lacks the required permission.",
+                  "instance": "/example/path",
+                  "status": 403,
+                  "title": "Forbidden",
+                  "type": "forbidden"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "The caller is the agent itself (`credential_binding_self_renewal`, with a `prompt_human` directive), or lacks the permission"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "detail": "The requested resource does not exist or is not visible to you.",
+                  "instance": "/example/path",
+                  "status": 404,
+                  "title": "Not Found",
+                  "type": "not_found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "No binding exists (`credential_binding_not_found`), the agent is not visible to the caller (`actor_not_found`), or the credential is not owned by the caller (`credential_not_found`)"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "detail": "The request conflicts with the current state of the resource.",
+                  "instance": "/example/path",
+                  "status": 409,
+                  "title": "Conflict",
+                  "type": "conflict"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "The binding is suspended (`credential_binding_suspended`; use `:resume`), or its end date has passed and it has no `renewal_period` to move it by (`credential_binding_no_renewal_period`; PATCH `expires_at` or `renewal_period`). Nothing is written."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "detail": "Request validation failed; see errors[] for details.",
+                  "errors": [
+                    {
+                      "detail": "Field 'name' must not be blank.",
+                      "pointer": "#/name"
+                    }
+                  ],
+                  "instance": "/example/path",
+                  "status": 422,
+                  "title": "Unprocessable Entity",
+                  "type": "validation_error"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "The binding's `renewal_period` is longer than the org's current `max_expires_in` (`grant_policy_limit_exceeded`): PATCH a shorter `renewal_period`, then renew. Nothing is written."
           },
           "500": {
             "$ref": "#/components/responses/InternalServerError"
@@ -29395,7 +29974,7 @@
           "Agents"
         ]
       },
-      "summary": "Renew a credential binding; Suspend or remove a credential binding"
+      "summary": "Renew a credential binding"
     },
     "/agents/{agent_id}/credentials/{credential_id}:resume": {
       "description": "`POST`: Resume a suspended credential binding.",
@@ -29459,7 +30038,7 @@
                   "id": "acb_6968b3989a4f1c2e7d3b5a60",
                   "idle_expires_at": "2026-12-31T23:59:00Z",
                   "idle_warning": false,
-                  "last_used_at": "2026-02-03T14:05:00Z",
+                  "last_attempted_use_at": "2026-02-03T14:05:00Z",
                   "last_used_by_api": [
                     {
                       "api_name": "github",
@@ -29471,6 +30050,7 @@
                   "max_quota": 1,
                   "name": "Stripe production key",
                   "quota_remaining": 1,
+                  "renewal_period": "P30D",
                   "renewed_at": "2026-12-31T23:59:00Z",
                   "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                   "serves": [
@@ -35930,7 +36510,24 @@
         "operationId": "deleteCredential",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -35978,7 +36575,24 @@
         "operationId": "getCredential",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -36050,7 +36664,24 @@
         "operationId": "updateCredential",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -36164,11 +36795,28 @@
     "/credentials/{credential_id}/agents": {
       "description": "`GET`: List agents bound to credential.",
       "get": {
-        "description": "List agents directly bound to a credential with cursor-based pagination.\n\nThe reverse lookup for the credential-detail \"Agents\" view: every agent\nwhose direct binding points at this credential, filtered to the agents\nthe caller may see.\nSuspended bindings are included with their flag set and, when known, the\nreason (`api_deleted` when the credential's API was deleted).\nExpired bindings are included too, with `expires_at` and `expired` set.\nEach row carries `last_used_at`: when that agent last made a call through\nthis credential (null if never).",
+        "description": "List agents directly bound to a credential with cursor-based pagination.\n\nThe reverse lookup for the credential-detail \"Agents\" view: every agent\nwhose direct binding points at this credential, filtered to the agents\nthe caller may see.\nSuspended bindings are included with their flag set and, when known, the\nreason (`api_deleted` when the credential's API was deleted).\nExpired bindings are included too, with `expires_at` and `expired` set.\nEach row carries `last_attempted_use_at`: when that agent last attempted a\ncall through this credential (null if never), and `renewal_period`: what\n`:renew` would grant.",
         "operationId": "listCredentialAgents",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           },
           {
             "description": "Opaque cursor from a previous page's next_cursor; omit for the first page.",
@@ -36240,11 +36888,12 @@
                       "expires_at": "2026-12-31T23:59:00Z",
                       "idle_expires_at": "2026-12-31T23:59:00Z",
                       "idle_warning": false,
-                      "last_used_at": "2026-02-03T14:05:00Z",
+                      "last_attempted_use_at": "2026-02-03T14:05:00Z",
                       "max_idle_period": "P14D",
                       "max_quota": 1,
                       "owner_id": "usr_6968b3987ee4c3ec0b4ee3b9",
                       "quota_remaining": 1,
+                      "renewal_period": "P30D",
                       "rule_set_id": "prs_6968b3987c22b63e87e79f05",
                       "status": "active",
                       "suspended": false,
@@ -36305,7 +36954,24 @@
         "operationId": "listAgentCredentialPermissions",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           },
           {
             "description": "ID of the agent bound to the credential.",
@@ -36434,7 +37100,24 @@
         "operationId": "patchAgentCredentialPermissions",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           },
           {
             "description": "ID of the agent bound to the credential.",
@@ -36557,7 +37240,24 @@
         "operationId": "replaceAgentCredentialPermissions",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           },
           {
             "description": "ID of the agent bound to the credential.",
@@ -36669,7 +37369,24 @@
         "operationId": "testAgentCredentialPermissions",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           },
           {
             "description": "ID of the agent bound to the credential.",
@@ -36770,7 +37487,24 @@
         "operationId": "detachAgentCredentialRuleSet",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           },
           {
             "description": "ID of the agent bound to the credential.",
@@ -36838,7 +37572,24 @@
         "operationId": "attachAgentCredentialRuleSet",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           },
           {
             "description": "ID of the agent bound to the credential.",
@@ -36923,7 +37674,24 @@
         "operationId": "connectCredential",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -37066,7 +37834,24 @@
         "operationId": "getConnectFlowStatus",
         "parameters": [
           {
-            "$ref": "#/components/parameters/PathCredentialId"
+            "description": "ID of the credential.",
+            "examples": {
+              "example": {
+                "summary": "Credential ID",
+                "value": "cred_6968b39855d91a3561684b32"
+              }
+            },
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the credential.",
+              "examples": [
+                "cred_6968b39855d91a3561684b32"
+              ],
+              "title": "Credential Id",
+              "type": "string"
+            }
           },
           {
             "description": "Opaque identifier returned by begin connect.",
@@ -38658,11 +39443,12 @@
                     "expired_reason": "idle",
                     "expires_at": "2026-01-10T00:00:00Z",
                     "idle_warning": false,
-                    "last_used_at": "2026-01-01T09:30:00Z",
+                    "last_attempted_use_at": "2026-01-01T09:30:00Z",
                     "max_idle_period": "P14D",
                     "max_quota": 1,
                     "quota_remaining": 0,
-                    "renew_on_decide": true
+                    "renew_on_decide": true,
+                    "renewal_period": "P30D"
                   },
                   "request": {
                     "body": "charge=ch_3MmlLrLkdIwHu7ix0snN0B15",

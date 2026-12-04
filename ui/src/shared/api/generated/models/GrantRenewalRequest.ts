@@ -4,13 +4,17 @@
 /* eslint-disable */
 import type { AfterExpiry } from './AfterExpiry';
 /**
- * Re-grant access for an ended binding, as the binding's renew endpoint does.
+ * Re-grant access for an ended binding: `:renew` it, then apply these overrides.
  *
- * Each limit sent is set, and null clears it; a limit left out stays as it
- * is, a kept end date or idle limit capped at the org's maximum. An empty
- * renewal re-certifies: it restarts the idle clock and restores the uses. A
- * binding whose end date has passed must be given a new one (422
- * ``grant_end_date_passed`` otherwise).
+ * Approving first renews the binding as its `:renew` endpoint does (restarting
+ * the idle clock, restoring the uses, and moving the end date forward by its
+ * `renewal_period`), then applies each limit sent as a PATCH would: it is set,
+ * and null clears it where the field is nullable; a limit left out stays as the
+ * renewal left it. An empty renewal is a plain `:renew`. If the binding would
+ * still be ended (for example its end date has passed and it has no
+ * `renewal_period`, so the reviewer must send `expires_at`), the decision is
+ * 409 `held_execution_renewal_conflict`, nothing is written and the hold stays
+ * pending.
  */
 export type GrantRenewalRequest = {
     /**
@@ -18,7 +22,7 @@ export type GrantRenewalRequest = {
      */
     after_expiry?: (AfterExpiry | null);
     /**
-     * New end date (RFC 3339, in the future); null for no end date. Left out, the binding keeps its end date, capped at the org's maximum from now (one with none takes the maximum, or keeps none without one); refused when that date has passed.
+     * New end date (RFC 3339, in the future); null for no end date. Left out, the end date is what the renewal gave it (its `renewal_period` from now, never earlier than it was).
      */
     expires_at?: (string | null);
     /**
@@ -26,11 +30,11 @@ export type GrantRenewalRequest = {
      */
     idle_warning?: (boolean | null);
     /**
-     * New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D); null for none. Left out, the binding keeps its own, capped at the org's maximum.
+     * New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D); null for none. Left out, the binding keeps its own.
      */
     max_idle_period?: (string | null);
     /**
-     * New use count (1 is single use); null for unlimited calls. Left out, the binding keeps its count (every renewal restores the uses left).
+     * New use count (1 is single use); null for unlimited calls. Left out, the binding keeps its count (the renewal restored the uses left).
      */
     max_quota?: (number | null);
 };

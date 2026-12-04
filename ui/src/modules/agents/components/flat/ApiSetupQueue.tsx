@@ -89,7 +89,7 @@ import {
 import { apiScopeReach, sharedApiLabels } from '@/shared/credentials/lib/apiIdentity';
 import {
 	expiresAtFromDuration,
-	expiresAtIso,
+	expiresInSeconds,
 	type BindingDuration,
 } from '@/shared/credentials/lib/bindingDuration';
 import { idleLimitError, idleSeconds, type IdleLimit } from '@/shared/credentials/lib/idleLimit';
@@ -595,8 +595,8 @@ export function ApiSetupQueue({
 						credentialId: chosen.credential_id,
 						agentIds: [agentId],
 						rules: rules ?? undefined,
-						// Worked out as the bind goes out: the duration runs from here.
-						expiresAt: expiresAtIso(draftFor(entry.key).duration),
+						// The server works the end date out as the bind lands.
+						expiresIn: expiresInSeconds(draftFor(entry.key).duration),
 						maxIdlePeriod: idleSeconds(draftFor(entry.key).idle),
 						idleWarning: expiryWarning(
 							draftFor(entry.key).warn,

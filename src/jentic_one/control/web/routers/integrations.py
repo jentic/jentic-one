@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 import structlog
 from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response
@@ -805,6 +805,7 @@ async def confirm_connect_session(
             revision_id=body.revision_id,
             browser_binding=binding.claim,
             expires_at=policy.expires_at if policy else None,
+            renewal_period=policy.renewal_period if policy else None,
             max_idle_period=policy.max_idle_period if policy else None,
             idle_warning=body.idle_warning,
             after_expiry=body.after_expiry.value,
@@ -861,6 +862,8 @@ def _new_policy(
         ctx.config.grant_expiry,
         now=datetime.now(UTC),
         expires_at=body.expires_at if "expires_at" in fields else UNSET,
+        expires_in=cast(int, body.expires_in) if "expires_in" in fields else UNSET,
+        renewal_period=body.renewal_period if "renewal_period" in fields else UNSET,
         max_idle_period=body.max_idle_period if "max_idle_period" in fields else UNSET,
         max_quota=body.max_quota if "max_quota" in fields else UNSET,
     )
@@ -881,6 +884,7 @@ def _to_variant(
         agent_id=body.agent_id,
         revision_id=body.revision_id,
         expires_at=policy.expires_at,
+        renewal_period=policy.renewal_period,
         max_idle_period=policy.max_idle_period,
         idle_warning=body.idle_warning,
         after_expiry=body.after_expiry.value,

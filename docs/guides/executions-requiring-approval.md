@@ -204,14 +204,18 @@ access ended and its owner has been asked to renew it.
   (synchronous calls only: a queued call that loses it fails its job instead);
   and a call that names an ended binding with `Jentic-Credential-Id` while
   another of the agent's bindings is still live.
-- **Deciding.** Approve with what the renewal changes, read exactly as
+- **Deciding.** Approving renews the binding as
+  `POST /agents/{agent_id}/credentials/{credential_id}:renew` does, then
+  applies what the renewal changes, read as
   `PATCH /agents/{agent_id}/credentials/{credential_id}` reads its body:
   `{"decision": "approve", "renewal": {"expires_at": "…", "max_idle_period": "P14D"}}`.
-  Each limit sent is set (`null` clears it); each left out stays as it is, a
-  kept end date or idle limit capped at the org's maximum. `"renewal": {}`
-  re-certifies the binding, which brings back one that ran out of uses or sat
-  idle too long; one whose end date has passed must be given a new
-  `expires_at` (`422 grant_end_date_passed` otherwise). The binding's rules
+  Each limit sent is set (`null` clears it); each left out stays as the renewal
+  left it. `"renewal": {}` is a plain renewal: it brings back a binding that ran
+  out of uses or sat idle too long, and moves the end date to now plus the
+  binding's `renewal_period`. A binding with a passed end date and no
+  `renewal_period` cannot be renewed that way: the answer is
+  `409 held_execution_renewal_conflict`, the hold stays pending, and the
+  reviewer sends `expires_at` instead. The binding's rules
   stay, its idle clock restarts and its uses are restored, then the call runs. Add `"run": false`
   to renew without running a stale call (it fails with
   `approval_renewed_without_run`). **Deny** leaves the binding ended.
@@ -223,8 +227,8 @@ access ended and its owner has been asked to renew it.
   database, it cannot renew from a hold: the review read reports
   `renewal.renew_on_decide: false`, and approving with `renewal` is a
   `503 held_execution_renewal_unavailable`. Renew the binding through
-  `PATCH /agents/{agent_id}/credentials/{credential_id}` (the console's review
-  page does this for you), then approve without `renewal`; that is accepted
+  `POST /agents/{agent_id}/credentials/{credential_id}:renew` (the console's
+  review page does this for you), then approve without `renewal`; that is accepted
   once the binding holds again. If that approval then fails, the page says the
   binding was already renewed and retrying approves the call alone, so uses
   and the idle clock are not reset a second time.

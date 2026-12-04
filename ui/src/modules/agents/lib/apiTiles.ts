@@ -192,19 +192,20 @@ export function partitionBindings(
 }
 
 /**
- * When the agent last called one tile's API through the binding: null when it
- * never has, undefined when the server doesn't report it. A vendor-wide binding
- * fans out to a tile per API, so each reads its own API's entry; a tile with no
- * API name (an unimported wildcard) stands for the whole binding.
+ * When a call to one tile's API was last recorded through the binding: null
+ * when none has, undefined when the server doesn't report it (or the tile has
+ * no API name, an unimported wildcard, whose calls are not attributed to it).
+ * A vendor-wide binding fans out to a tile per API, so each reads its own
+ * API's entry. The binding's own last attempt is a different thing (it counts
+ * refused and failed attempts) and is not mixed in.
  */
 export function tileLastUsedAt(
-	binding: Pick<CredentialBindingEntity, 'lastUsedAt' | 'lastUsedByApi'>,
+	binding: Pick<CredentialBindingEntity, 'lastUsedByApi'>,
 	vendor: string,
 	apiName: string | null,
 	version: string | null = null,
 ): string | null | undefined {
-	if (binding.lastUsedAt === undefined) return undefined;
-	if (apiName == null || binding.lastUsedByApi === undefined) return binding.lastUsedAt;
+	if (apiName == null || binding.lastUsedByApi === undefined) return undefined;
 	const uses = binding.lastUsedByApi.filter((u) => u.vendor === vendor && u.name === apiName);
 	if (version === null) return uses[0]?.lastUsedAt ?? null;
 	const match = uses.find((u) => u.version === version);

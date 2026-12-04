@@ -12,8 +12,12 @@ from jentic_one.control.web.schemas.permission_rules import (
     PermissionRuleReadSchema,
     PermissionRuleSchema,
 )
-from jentic_one.shared.auth.grant_policy import AfterExpiry, GrantEndReason
-from jentic_one.shared.iso_duration import IdlePeriodResponse
+from jentic_one.shared.auth.grant_policy import (
+    LAST_ATTEMPTED_USE_DESCRIPTION,
+    AfterExpiry,
+    GrantEndReason,
+)
+from jentic_one.shared.iso_duration import IdlePeriodResponse, IsoDurationResponse
 from jentic_one.shared.models.credentials import CredentialLocation, CredentialType
 from jentic_one.shared.schemas import APIReference as APIReferenceResponse
 from jentic_one.shared.schemas import APIReferenceRequest
@@ -1050,12 +1054,20 @@ class CredentialAgentResponse(BaseModel):
             "expires. Independent of `suspended`."
         ),
     )
+    renewal_period: IsoDurationResponse | None = Field(
+        default=None,
+        examples=["P30D"],
+        description=(
+            "How long each renewal grants (an ISO 8601 duration): `:renew` moves "
+            "`expires_at` to now plus this. Null: a renewal cannot extend the end date."
+        ),
+    )
     expired: bool = Field(
         default=False,
         examples=[False],
         description=(
-            "Whether `expires_at` has passed: the agent cannot execute through this "
-            "credential until the binding is renewed."
+            "Whether any limit of the binding has been reached: the agent cannot execute "
+            "through this credential until the binding is renewed."
         ),
     )
     expired_reason: GrantEndReason | None = Field(
@@ -1107,13 +1119,10 @@ class CredentialAgentResponse(BaseModel):
         examples=[1],
         description="How many calls it still allows; null without a use count.",
     )
-    last_used_at: datetime | None = Field(
+    last_attempted_use_at: datetime | None = Field(
         default=None,
         examples=["2026-02-03T14:05:00Z"],
-        description=(
-            "When the agent last made a call through this credential, whatever "
-            "its outcome (RFC 3339); null if it never has."
-        ),
+        description=LAST_ATTEMPTED_USE_DESCRIPTION,
     )
 
 
