@@ -234,6 +234,10 @@ export class CredentialsService {
      * the caller may see.
      * Suspended bindings are included with their flag set and, when known, the
      * reason (`api_deleted` when the credential's API was deleted).
+     * Expired bindings are included too, with `expires_at` and `expired` set.
+     * Each row carries `last_attempted_use_at`: when that agent last attempted a
+     * call through this credential (null if never), and `renewal_period`: what
+     * `:renew` would grant.
      * @returns CredentialAgentListResponse Successful Response
      * @throws ApiError
      */
