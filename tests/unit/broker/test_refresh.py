@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 import structlog
+from sqlalchemy import event
 
 from jentic_one.broker.core.errors import (
     CredentialEncryptionAccessDeniedError,
@@ -39,9 +40,13 @@ from jentic_one.broker.services.credentials.refresh import (
 )
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
 from jentic_one.control.core.schema import ControlBase, Credential, OAuthToken
+from jentic_one.control.core.schema.oauth_client_credentials import OAuthClientCredential
 from jentic_one.control.repos.oauth_token_repo import OAuthTokenRepository
 from jentic_one.control.services.credentials.providers.base import ProviderError
-from jentic_one.control.services.credentials.providers.direct_oauth2 import InvalidGrantError
+from jentic_one.control.services.credentials.providers.direct_oauth2 import (
+    DirectOAuth2Provider,
+    InvalidGrantError,
+)
 from jentic_one.control.services.credentials.providers.oauth2 import (
     MAX_OAUTH_EXPIRES_IN_SECONDS,
     OAuth2Provider,
@@ -64,7 +69,12 @@ from jentic_one.control.services.credentials.schemas.provision import (
 )
 from jentic_one.control.services.integrations import device_authorization as df
 from jentic_one.shared.auth.identity import Identity
-from jentic_one.shared.config import AppConfig, DatabaseConfig, EncryptionConfig
+from jentic_one.shared.config import (
+    AppConfig,
+    DatabaseConfig,
+    DirectOAuth2ProviderConfig,
+    EncryptionConfig,
+)
 from jentic_one.shared.context import Context
 from jentic_one.shared.crypto import (
     EncryptionAccessDeniedError,
@@ -73,6 +83,7 @@ from jentic_one.shared.crypto import (
     LocalEncryptionService,
 )
 from jentic_one.shared.crypto.contexts import (
+    credential_client_secret_context,
     oauth_access_token_context,
     oauth_refresh_token_context,
 )
@@ -168,16 +179,7 @@ def _encryption_service(key_b64: str = _KEY_B64, key_id: str = "k1") -> LocalEnc
     return LocalEncryptionService(cfg)
 
 
-@pytest.fixture()
-async def sqlite_ctx(tmp_path: Path) -> AsyncGenerator[MagicMock, None]:
-    """Provide a Context stand-in backed by a real in-memory SQLite control database."""
-    control_db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    admin_db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    await control_db.connect()
-    await admin_db.connect()
-    async with control_db.engine.begin() as conn:
-        await conn.run_sync(ControlBase.metadata.create_all)
-
+def _build_ctx(control_db: DatabaseSession, admin_db: DatabaseSession) -> MagicMock:
     ctx = MagicMock(spec=Context)
     ctx.control_db = control_db
     ctx.admin_db = admin_db
@@ -197,9 +199,44 @@ async def sqlite_ctx(tmp_path: Path) -> AsyncGenerator[MagicMock, None]:
     ctx.providers = MagicMock()
     ctx.providers.get.return_value = provider_mock
     ctx.providers.mints_from_account_ref.return_value = False
+    return ctx
+
+
+@pytest.fixture()
+async def sqlite_ctx(tmp_path: Path) -> AsyncGenerator[MagicMock, None]:
+    """Provide a Context stand-in backed by a real in-memory SQLite control database."""
+    control_db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
+    admin_db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
+    await control_db.connect()
+    await admin_db.connect()
+    async with control_db.engine.begin() as conn:
+        await conn.run_sync(ControlBase.metadata.create_all)
 
     try:
-        yield ctx
+        yield _build_ctx(control_db, admin_db)
+    finally:
+        await admin_db.close()
+        await control_db.close()
+
+
+@pytest.fixture()
+async def sqlite_file_ctx(tmp_path: Path) -> AsyncGenerator[MagicMock, None]:
+    """Like ``sqlite_ctx`` but over a database file, so a second connection can hold the write lock.
+
+    ``busy_timeout_ms`` is long next to every deadline the tests use, so a wait that ignores
+    the deadline is plain to see.
+    """
+    control_db = DatabaseSession(
+        DatabaseConfig(backend="sqlite", path=str(tmp_path / "control.db"), busy_timeout_ms=1000)
+    )
+    admin_db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
+    await control_db.connect()
+    await admin_db.connect()
+    async with control_db.engine.begin() as conn:
+        await conn.run_sync(ControlBase.metadata.create_all)
+
+    try:
+        yield _build_ctx(control_db, admin_db)
     finally:
         await admin_db.close()
         await control_db.close()
@@ -738,7 +775,7 @@ async def test_concurrent_waiters_share_single_refresh_on_sqlite(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_refreshes_share_one_vendor_call_and_one_connection(
+async def test_concurrent_refreshes_share_one_vendor_call_and_two_short_transactions(
     sqlite_ctx: MagicMock,
 ) -> None:
     resolved = await _seed_credential_and_token(
@@ -787,7 +824,9 @@ async def test_concurrent_refreshes_share_one_vendor_call_and_one_connection(
 
     assert results == ["fresh-1"] * 25
     assert calls == 1
-    assert len(opened_sessions) == 1
+    # One leader, so two short transactions in all (read the row, write the rotated
+    # tokens), never one per waiter and never one held open across the vendor call.
+    assert len(opened_sessions) == 2
 
 
 @pytest.mark.asyncio
@@ -1572,3 +1611,218 @@ async def test_a_slow_refresh_token_read_reaches_no_provider_send(sqlite_ctx: Ma
     with bind_request_deadline(0.05), pytest.raises(EncryptionDeadlineError):
         await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
     assert sends == 0
+
+
+class _ConnectionWatch:
+    """Counts the control database's pooled connections that are checked out right now.
+
+    A connection checked out inside a transaction (a ``transaction()`` body, or a session
+    that has run a statement) is how an encryption call ends up inside a transaction: on
+    PostgreSQL that is a transaction left open across a call to a possibly slow backend.
+    Hook :meth:`check` into the fake backend's ``on_call`` and read :attr:`violations`.
+    """
+
+    def __init__(self, db: DatabaseSession) -> None:
+        self.held = 0
+        self.violations: list[str] = []
+        pool = db.engine.sync_engine.pool
+        event.listen(pool, "checkout", self._checked_out)
+        event.listen(pool, "checkin", self._checked_in)
+
+    def _checked_out(self, *_: Any) -> None:
+        self.held += 1
+
+    def _checked_in(self, *_: Any) -> None:
+        self.held -= 1
+
+    async def check(self, op: str) -> None:
+        if self.held:
+            self.violations.append(op)
+
+
+def _watch_encryption(ctx: MagicMock) -> tuple[FakeEncryptionBackend, _ConnectionWatch]:
+    fake = _fake_backend(ctx)
+    watch = _ConnectionWatch(ctx.control_db)
+    fake.behaviour.on_call = watch.check
+    return fake, watch
+
+
+@pytest.mark.asyncio
+async def test_the_connection_watch_flags_an_encryption_call_inside_a_transaction(
+    sqlite_ctx: MagicMock,
+) -> None:
+    """The guard below only means something if it fails for the mistake it guards against."""
+    _, watch = _watch_encryption(sqlite_ctx)
+
+    async with sqlite_ctx.control_db.transaction():
+        await sqlite_ctx.encryption.encrypt("x", context=oauth_access_token_context(_CRED_ID))
+    await sqlite_ctx.encryption.encrypt("x", context=oauth_access_token_context(_CRED_ID))
+
+    assert watch.violations == ["encrypt"]
+
+
+class _VendorProvider(DirectOAuth2Provider):
+    """The real direct OAuth provider (client-secret read and all) over a canned token endpoint."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            DirectOAuth2ProviderConfig(
+                redirect_uri="https://app.example.com/cb", expiry_skew_seconds=60
+            )
+        )
+
+    async def _post_token(
+        self, token_url: str, payload: dict[str, str], *, egress: Any
+    ) -> dict[str, str]:
+        assert payload["client_secret"] == "client-secret"  # pragma: allowlist secret
+        assert payload["refresh_token"] == "rt-1"
+        return {"access_token": "new-access", "refresh_token": "rt-2", "expires_in": "3600"}
+
+
+async def _seed_client_credentials(ctx: MagicMock) -> None:
+    async with ctx.control_db.transaction() as session:
+        session.add(
+            OAuthClientCredential(
+                id=_CRED_ID,
+                token_url="https://idp.example.com/token",
+                client_id="client-id",
+                encrypted_client_secret=await ctx.encryption.encrypt(
+                    "client-secret", context=credential_client_secret_context(_CRED_ID)
+                ),
+            )
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["refresh", "valid-token", "rewritten-by-another-holder"])
+async def test_no_encryption_call_runs_while_a_database_connection_is_held(
+    sqlite_ctx: MagicMock, scenario: str
+) -> None:
+    """Token reads, write-key preparation, the refresh-token read and the client-secret read
+    all happen with no transaction open, on every path through the refresh."""
+    fake, watch = _watch_encryption(sqlite_ctx)
+    sqlite_ctx.providers.get.return_value = _VendorProvider()
+    expired = datetime.now(UTC) - timedelta(minutes=5)
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx,
+        refresh_token="rt-1",
+        expires_at=(datetime.now(UTC) + timedelta(hours=1))
+        if scenario == "valid-token"
+        else expired,
+    )
+    await _seed_client_credentials(sqlite_ctx)
+    if scenario == "rewritten-by-another-holder":
+        newer = await sqlite_ctx.encryption.encrypt(
+            "newer-access", context=oauth_access_token_context(_CRED_ID)
+        )
+        async with sqlite_ctx.control_db.transaction() as session:
+            row = await OAuthTokenRepository.get_by_credential(session, _CRED_ID)
+            assert row is not None
+            row.encrypted_access_token = newer
+            row.expires_at = datetime.now(UTC) + timedelta(hours=1)
+    # Seeding encrypts inside its own transactions; only the refresh is under test.
+    fake.behaviour.calls.clear()
+    watch.violations.clear()
+
+    token = await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
+
+    assert (
+        token
+        == {
+            "refresh": "new-access",
+            "valid-token": "old-access",
+            "rewritten-by-another-holder": "newer-access",
+        }[scenario]
+    )
+    expected_calls = {
+        "refresh": ["prepare_write", "prepare_write", "decrypt", "decrypt"],
+        "valid-token": ["decrypt"],
+        "rewritten-by-another-holder": ["decrypt"],
+    }[scenario]
+    assert fake.behaviour.calls == expected_calls
+    assert watch.violations == []
+
+
+async def _hold_write_lock(
+    ctx: MagicMock, *, locked: asyncio.Event, release: asyncio.Event
+) -> None:
+    """Hold SQLite's write lock from another connection until *release* is set."""
+    async with ctx.control_db.transaction():
+        locked.set()
+        await release.wait()
+
+
+@pytest.mark.asyncio
+async def test_a_busy_database_cannot_outlast_the_deadline_before_the_vendor_call(
+    sqlite_file_ctx: MagicMock,
+) -> None:
+    """Waiting for the database ends at the request deadline, not at ``busy_timeout``."""
+    resolved = await _seed_credential_and_token(
+        sqlite_file_ctx,
+        refresh_token="rt-1",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    provider_mock = sqlite_file_ctx.providers.get.return_value
+    provider_mock.refresh = AsyncMock()
+    locked, release = asyncio.Event(), asyncio.Event()
+    holder = asyncio.create_task(_hold_write_lock(sqlite_file_ctx, locked=locked, release=release))
+    await locked.wait()
+    try:
+        started = time.monotonic()
+        with bind_request_deadline(0.01), pytest.raises(RequestDeadlineExpiredError):
+            await TokenRefresher(sqlite_file_ctx).ensure_fresh(resolved=resolved, caller="test")
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        await holder
+
+    # busy_timeout is 1 s: a wait that ignored the deadline would take about that long.
+    assert elapsed < 0.3
+    provider_mock.refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_already_sent_waits_out_a_busy_database_to_save_the_grant(
+    sqlite_file_ctx: MagicMock,
+) -> None:
+    """After the vendor send the deadline no longer applies: a database that is busy when the
+    rotated grant is written is waited for, however far past the deadline that is."""
+    fake = _fake_backend(sqlite_file_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_file_ctx,
+        refresh_token="rt-1",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    locked, release = asyncio.Event(), asyncio.Event()
+    holders: list[asyncio.Task[None]] = []
+
+    async def _refresh(ctx: Context, *, token: OAuthTokenView) -> RefreshResult:
+        await asyncio.sleep(0.15)  # the request deadline (0.1 s) has passed by the vendor reply
+        holders.append(
+            asyncio.create_task(_hold_write_lock(sqlite_file_ctx, locked=locked, release=release))
+        )
+        await locked.wait()
+        asyncio.get_running_loop().call_later(0.2, release.set)
+        return RefreshResult(
+            access_token="new-access",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            refresh_token="rt-2",
+        )
+
+    sqlite_file_ctx.providers.get.return_value.refresh = AsyncMock(side_effect=_refresh)
+
+    started = time.monotonic()
+    with bind_request_deadline(0.1):
+        token = await TokenRefresher(sqlite_file_ctx).ensure_fresh(resolved=resolved, caller="test")
+    await asyncio.gather(*holders)
+
+    assert token == "new-access"
+    assert time.monotonic() - started > 0.3  # it did wait for the busy database
+    row = await _get_token_row(sqlite_file_ctx)
+    assert row is not None and row.encrypted_refresh_token is not None
+    assert (
+        await fake.decrypt(
+            row.encrypted_refresh_token, context=oauth_refresh_token_context(_CRED_ID)
+        )
+        == "rt-2"
+    )

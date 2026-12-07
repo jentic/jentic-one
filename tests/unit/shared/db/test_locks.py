@@ -101,3 +101,33 @@ async def test_try_advisory_lock_is_an_always_acquiring_no_op_on_sqlite() -> Non
             assert second is True
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kwargs", [{}, {"key": 1, "hashtext_name": "x"}], ids=["neither", "both"])
+async def test_try_advisory_lock_requires_exactly_one_of_key_or_hashtext_name(
+    kwargs: dict[str, object],
+) -> None:
+    db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
+    await db.connect()
+    try:
+        with pytest.raises(ValueError, match="exactly one of key or hashtext_name"):
+            async with db.try_advisory_lock(**kwargs):  # type: ignore[arg-type]
+                pass
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_try_advisory_lock_by_name_is_an_always_acquiring_no_op_on_sqlite() -> None:
+    db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
+    await db.connect()
+    try:
+        async with (
+            db.try_advisory_lock(hashtext_name="tests.sqlite_by_name") as first,
+            db.try_advisory_lock(hashtext_name="tests.sqlite_by_name") as second,
+        ):
+            assert first is True
+            assert second is True
+    finally:
+        await db.close()

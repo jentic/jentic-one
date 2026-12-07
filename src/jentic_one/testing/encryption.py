@@ -23,7 +23,7 @@ import asyncio
 import base64
 import os
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Final
@@ -332,6 +332,9 @@ class FakeBackendBehaviour:
         fail_on: Only these operations raise (for example ``{"decrypt"}``, so the
             startup check passes); ``None`` means every operation.
         calls: Names of operations performed, in order.
+        on_call: Awaited with the operation name at the start of every operation, before
+            any latency or failure. A test uses it to check the state the call is made in
+            (for example, that no database connection is held).
     """
 
     latency_s: float = 0.0
@@ -339,6 +342,7 @@ class FakeBackendBehaviour:
     fail_times: int | None = None
     fail_on: frozenset[str] | None = None
     calls: list[str] = field(default_factory=list)
+    on_call: Callable[[str], Awaitable[None]] | None = None
 
 
 class FakeEncryptionBackend:
@@ -360,6 +364,8 @@ class FakeEncryptionBackend:
 
     async def _before(self, op: str) -> None:
         self.behaviour.calls.append(op)
+        if self.behaviour.on_call is not None:
+            await self.behaviour.on_call(op)
         if self.behaviour.latency_s:
             await asyncio.sleep(self.behaviour.latency_s)
         factory = self.behaviour.fail_with

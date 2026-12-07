@@ -52,8 +52,15 @@ from jentic_one.shared.crypto.contexts import (
     app_registration_client_secret_context,
     credential_client_secret_context,
 )
-from jentic_one.shared.crypto.service import backend_name
-from jentic_one.shared.deadline import ensure_not_expired, within_encryption_deadline
+from jentic_one.shared.crypto.service import EncryptionContext, backend_name
+from jentic_one.shared.db.errors import DatabaseUnavailableError
+from jentic_one.shared.deadline import (
+    RequestDeadlineExpiredError,
+    deadline_expired,
+    ensure_not_expired,
+    within_deadline,
+    within_encryption_deadline,
+)
 
 # Re-exported for existing importers of these error types through
 # ``providers.direct_oauth2`` (they now live on the shared OAuth2 base).
@@ -291,9 +298,8 @@ class DirectOAuth2Provider(OAuth2Provider):
         # backend. Bound both by the request deadline, and re-check it right before the
         # vendor send: once the token endpoint is called, the rotation must run to the end.
         backend = backend_name(ctx.encryption)
-        client_id, token_url, client_secret = await within_encryption_deadline(
-            self._resolve_client_material(ctx, credential_id=token.credential_id),
-            backend=backend,
+        client_id, token_url, client_secret = await self._resolve_client_material(
+            ctx, credential_id=token.credential_id
         )
         refresh_token_value = await within_encryption_deadline(token.decrypt(), backend=backend)
         ensure_not_expired()
@@ -339,6 +345,38 @@ class DirectOAuth2Provider(OAuth2Provider):
         through a disabled shared app, and the operator flipped the switch
         expecting exactly that behaviour.
         """
+        # Read the rows in one short session and close it before decrypting: the
+        # encryption backend can be slow, and on PostgreSQL a session left open
+        # across it holds a transaction open the whole time. Waiting for the
+        # database honours the request deadline, as a plain deadline expiry.
+        try:
+            client_id, token_url, encrypted_secret, secret_context = await within_deadline(
+                self._load_client_material(ctx, credential_id=credential_id)
+            )
+        except DatabaseUnavailableError:
+            if deadline_expired():
+                raise RequestDeadlineExpiredError(
+                    "request deadline expired while waiting for the database"
+                ) from None
+            raise
+
+        client_secret = await within_encryption_deadline(
+            ctx.encryption.decrypt(encrypted_secret, context=secret_context),
+            backend=backend_name(ctx.encryption),
+        )
+        return client_id, token_url, client_secret
+
+    async def _load_client_material(
+        self,
+        ctx: Context,
+        *,
+        credential_id: str,
+    ) -> tuple[str, str, str, EncryptionContext]:
+        """Return ``(client_id, token_url, encrypted_client_secret, secret_context)``.
+
+        Reads only; the session is closed before this returns, so the caller
+        decrypts with no database session open.
+        """
         async with ctx.control_db.session() as session:
             credential = await CredentialRepository.get_by_id(session, credential_id)
             if credential is None:
@@ -360,20 +398,22 @@ class DirectOAuth2Provider(OAuth2Provider):
                         f"oauth_app_registration {registration.id!r} is missing its "
                         "authorization_code_details extension"
                     )
-                client_secret = await ctx.encryption.decrypt(
+                return (
+                    registration.client_id,
+                    ac.token_url,
                     ac.encrypted_client_secret,
-                    context=app_registration_client_secret_context(registration.id),
+                    app_registration_client_secret_context(registration.id),
                 )
-                return registration.client_id, ac.token_url, client_secret
 
             occ = await OAuthClientCredentialRepository.get_by_credential(session, credential_id)
             if occ is None:
                 raise ProviderError(f"No oauth_client_credentials for credential {credential_id!r}")
-            client_secret = await ctx.encryption.decrypt(
+            return (
+                occ.client_id,
+                occ.token_url,
                 occ.encrypted_client_secret,
-                context=credential_client_secret_context(credential_id),
+                credential_client_secret_context(credential_id),
             )
-            return occ.client_id, occ.token_url, client_secret
 
     async def _exchange_code(
         self,

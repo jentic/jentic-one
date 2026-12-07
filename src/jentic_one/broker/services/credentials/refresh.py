@@ -28,6 +28,7 @@ from jentic_one.broker.services.credentials.errors import (
     RefreshUndecryptableError,
 )
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
+from jentic_one.control.core.schema.oauth_tokens import OAuthToken
 from jentic_one.control.repos.oauth_token_repo import OAuthTokenRepository
 from jentic_one.control.services.credentials.providers.base import (
     ProviderError,
@@ -49,11 +50,13 @@ from jentic_one.shared.crypto.contexts import (
 )
 from jentic_one.shared.crypto.oauth_tokens import prepare_oauth_token_write
 from jentic_one.shared.crypto.service import PreparedWrite, backend_name
+from jentic_one.shared.db.errors import DatabaseUnavailableError
 from jentic_one.shared.deadline import (
     RequestDeadlineExpiredError,
     deadline_expired,
     ensure_not_expired,
     remaining_budget,
+    within_deadline,
     within_encryption_deadline,
 )
 from jentic_one.shared.http.idp_client import IDP_DEADLINE_SECONDS
@@ -156,34 +159,28 @@ class TokenRefresher:
     async def _refresh_with_lock(
         self, resolved: ResolvedCredential, skew: timedelta, caller: str
     ) -> str:
-        dialect = self._ctx.control_db.backend.dialect_name
-        if dialect == "sqlite":
-            return await self._refresh_sqlite(resolved, skew, caller)
-        return await self._refresh_postgres(resolved, skew, caller)
+        """Take the grant lock, double-check freshness, and shield rotation.
 
-    async def _refresh_sqlite(
-        self, resolved: ResolvedCredential, skew: timedelta, caller: str
-    ) -> str:
-        return await self._refresh_locked(resolved, skew, caller, advisory_lock=False)
+        The lock is a session-level advisory lock on the credential
+        (PostgreSQL; on SQLite the in-process single-flight in front of this call
+        serialises, as there is one process per database). It is the same
+        ``hashtext(credential_id)`` key the control surface's transaction lock
+        uses, so a disconnect, reconnect or ``token_url`` move still waits for a
+        refresh in flight, and the other way round.
 
-    async def _refresh_postgres(
-        self, resolved: ResolvedCredential, skew: timedelta, caller: str
-    ) -> str:
-        return await self._refresh_locked(resolved, skew, caller, advisory_lock=True)
+        No database transaction spans the refresh. The lock sits on its own
+        autocommit connection while three things run in turn: a short
+        transaction that reads the row, the encryption and vendor work (no
+        transaction open), and a short transaction that writes the rotated
+        tokens. Encryption backends can be slow, and on PostgreSQL a transaction
+        left open across them idles in transaction.
 
-    async def _refresh_locked(
-        self,
-        resolved: ResolvedCredential,
-        skew: timedelta,
-        caller: str,
-        *,
-        advisory_lock: bool,
-    ) -> str:
-        """Acquire the grant lock, double-check freshness, and shield rotation.
+        Every wait before the vendor send honours the request deadline: the lock
+        connection, each lock attempt and the row read. The write after a vendor
+        send does not, so a rotated grant is always saved.
 
-        On PostgreSQL, ``try_acquire_refresh_lock`` polls for the advisory lock
-        and releases the transaction (and pooled connection) before sleeping
-        between attempts, up to ``IDP_DEADLINE_SECONDS``.
+        ``try_advisory_lock`` polls: it returns the pooled connection before each
+        sleep, up to ``IDP_DEADLINE_SECONDS``.
 
         ``resolved`` is a snapshot read before the lock, so another holder may
         have refreshed — and rotated the refresh token — in the meantime. The
@@ -203,11 +200,10 @@ class TokenRefresher:
         display name and does not stand in for a grant.
 
         The rotate-and-persist step runs inside ``asyncio.shield`` on a child
-        task created within the open transaction. If the outer caller is
-        cancelled while the vendor call is in flight, the child task is still
-        awaited before leaving the ``async with`` block so the transaction
-        commits the rotated tokens before unwinding, and ``CancelledError`` is
-        re-raised afterwards.
+        task created while the lock is held. If the outer caller is cancelled
+        while the vendor call is in flight, the child task is still awaited
+        before the lock is released so the rotated tokens are committed before
+        unwinding, and ``CancelledError`` is re-raised afterwards.
         """
         loop = asyncio.get_running_loop()
         # The lock wait never outlasts the request that asked for the token.
@@ -218,78 +214,15 @@ class TokenRefresher:
 
         while True:
             cancelled: asyncio.CancelledError | None = None
-            async with self._ctx.control_db.transaction() as session:
-                if not advisory_lock or await OAuthTokenRepository.try_acquire_refresh_lock(
-                    session, resolved.credential_id
-                ):
-                    row = await OAuthTokenRepository.get_by_credential(
-                        session, resolved.credential_id
-                    )
-                    has_account_ref = bool(resolved.provider_account_ref) and (
-                        self._ctx.providers.mints_from_account_ref(resolved.provider)
-                    )
-                    mints_without_row = False
-                    if row is None or row.revoked_at is not None:
-                        if not (row is None and has_account_ref):
-                            logger.warning(
-                                "refresh_grant_missing",
-                                credential_id=resolved.credential_id,
-                                revoked=row is not None,
-                            )
-                            raise RefreshInvalidGrantError(resolved.credential_id)
-                        mints_without_row = True
-                        resolved = resolved.model_copy(
-                            update={
-                                "encrypted_access_token": None,
-                                "encrypted_refresh_token": None,
-                                "token_expires_at": None,
-                            }
-                        )
-                    else:
-                        now = datetime.now(UTC)
-                        if row.encrypted_access_token and _is_fresh(row.expires_at, skew, now):
-                            return await self._decrypt_access(
-                                resolved.credential_id, row.encrypted_access_token
-                            )
-                        # Every encryption draws a fresh nonce, so a ciphertext that
-                        # differs from the snapshot's means the row was rewritten after
-                        # the snapshot (another holder refreshed, or a reconnect
-                        # landed). That token is the newest the vendor issued; use it
-                        # until it actually expires rather than refreshing again inside
-                        # the skew window, which would burn another rotation (and loop
-                        # for tokens whose lifetime is shorter than the skew).
-                        if (
-                            row.encrypted_access_token
-                            and row.encrypted_access_token != resolved.encrypted_access_token
-                            and (row.expires_at is None or row.expires_at > now)
-                        ):
-                            return await self._decrypt_access(
-                                resolved.credential_id, row.encrypted_access_token
-                            )
-                        if not has_account_ref and (
-                            row.encrypted_refresh_token is None
-                            or not row.encrypted_refresh_token.strip()
-                        ):
-                            logger.warning(
-                                "refresh_grant_missing",
-                                credential_id=resolved.credential_id,
-                                revoked=False,
-                            )
-                            raise RefreshInvalidGrantError(resolved.credential_id)
-                        resolved = resolved.model_copy(
-                            update={
-                                "encrypted_access_token": row.encrypted_access_token,
-                                "encrypted_refresh_token": row.encrypted_refresh_token,
-                                "token_expires_at": row.expires_at,
-                            }
-                        )
-
+            async with AsyncExitStack() as stack:
+                if await self._acquire_grant_lock(stack, resolved.credential_id):
+                    row = await self._read_grant_row(resolved.credential_id)
+                    plan = await self._plan_refresh(resolved, row, skew)
+                    if isinstance(plan, str):
+                        return plan
                     task = asyncio.create_task(
                         self._rotate_and_persist(
-                            session,
-                            resolved,
-                            caller,
-                            mints_without_row=mints_without_row,
+                            plan.resolved, caller, mints_without_row=plan.mints_without_row
                         )
                     )
                     try:
@@ -320,9 +253,108 @@ class TokenRefresher:
             raise cancelled
         return token
 
+    async def _acquire_grant_lock(
+        self, stack: AsyncExitStack[bool | None], credential_id: str
+    ) -> bool:
+        """Try once to take the credential's grant lock; ``False`` when another holds it.
+
+        Waiting for a connection and for the lock statement ends at the request
+        deadline, as ``RequestDeadlineExpiredError``.
+        """
+        manager = self._ctx.control_db.try_advisory_lock(hashtext_name=credential_id)
+        try:
+            return await within_deadline(stack.enter_async_context(manager))
+        except DatabaseUnavailableError as exc:
+            _raise_if_deadline_expired(exc)
+            raise
+
+    async def _read_grant_row(self, credential_id: str) -> OAuthToken | None:
+        """Read the credential's token row in a short transaction of its own.
+
+        The transaction is closed (and its connection returned) before this
+        returns, so nothing encrypted or decrypted runs inside it. Waiting for
+        the database ends at the request deadline. On SQLite it also takes the
+        write lock for an instant, so a database that cannot accept the rotated
+        grant is found before the vendor is asked to rotate it.
+        """
+        try:
+            return await within_deadline(self._load_grant_row(credential_id))
+        except DatabaseUnavailableError as exc:
+            _raise_if_deadline_expired(exc)
+            raise
+
+    async def _load_grant_row(self, credential_id: str) -> OAuthToken | None:
+        async with self._ctx.control_db.transaction(max_wait_s=remaining_budget()) as session:
+            return await OAuthTokenRepository.get_by_credential(session, credential_id)
+
+    async def _plan_refresh(
+        self, resolved: ResolvedCredential, row: OAuthToken | None, skew: timedelta
+    ) -> str | _RefreshPlan:
+        """Decide, under the lock, whether to reuse a token or refresh.
+
+        Returns a cleartext access token when a usable one already exists, else
+        the plan for the refresh. Runs with no database transaction open.
+        """
+        has_account_ref = bool(resolved.provider_account_ref) and (
+            self._ctx.providers.mints_from_account_ref(resolved.provider)
+        )
+        if row is None or row.revoked_at is not None:
+            if not (row is None and has_account_ref):
+                logger.warning(
+                    "refresh_grant_missing",
+                    credential_id=resolved.credential_id,
+                    revoked=row is not None,
+                )
+                raise RefreshInvalidGrantError(resolved.credential_id)
+            return _RefreshPlan(
+                resolved.model_copy(
+                    update={
+                        "encrypted_access_token": None,
+                        "encrypted_refresh_token": None,
+                        "token_expires_at": None,
+                    }
+                ),
+                mints_without_row=True,
+            )
+
+        now = datetime.now(UTC)
+        if row.encrypted_access_token and _is_fresh(row.expires_at, skew, now):
+            return await self._decrypt_access(resolved.credential_id, row.encrypted_access_token)
+        # Every encryption draws a fresh nonce, so a ciphertext that
+        # differs from the snapshot's means the row was rewritten after
+        # the snapshot (another holder refreshed, or a reconnect
+        # landed). That token is the newest the vendor issued; use it
+        # until it actually expires rather than refreshing again inside
+        # the skew window, which would burn another rotation (and loop
+        # for tokens whose lifetime is shorter than the skew).
+        if (
+            row.encrypted_access_token
+            and row.encrypted_access_token != resolved.encrypted_access_token
+            and (row.expires_at is None or row.expires_at > now)
+        ):
+            return await self._decrypt_access(resolved.credential_id, row.encrypted_access_token)
+        if not has_account_ref and (
+            row.encrypted_refresh_token is None or not row.encrypted_refresh_token.strip()
+        ):
+            logger.warning(
+                "refresh_grant_missing",
+                credential_id=resolved.credential_id,
+                revoked=False,
+            )
+            raise RefreshInvalidGrantError(resolved.credential_id)
+        return _RefreshPlan(
+            resolved.model_copy(
+                update={
+                    "encrypted_access_token": row.encrypted_access_token,
+                    "encrypted_refresh_token": row.encrypted_refresh_token,
+                    "token_expires_at": row.expires_at,
+                }
+            ),
+            mints_without_row=False,
+        )
+
     async def _rotate_and_persist(
         self,
-        session: Any,
         resolved: ResolvedCredential,
         caller: str,
         *,
@@ -343,14 +375,22 @@ class TokenRefresher:
                 if fresh_token.refresh_token
                 else None
             )
-        updated = await OAuthTokenRepository.update_tokens(
-            session,
-            resolved.credential_id,
-            encrypted_access_token=encrypted_access,
-            encrypted_refresh_token=encrypted_refresh,
-            expires_at=fresh_token.expires_at,
-            scope=fresh_token.scope,
-        )
+
+        async def _write(session: Any) -> OAuthToken | None:
+            return await OAuthTokenRepository.update_tokens(
+                session,
+                resolved.credential_id,
+                encrypted_access_token=encrypted_access,
+                encrypted_refresh_token=encrypted_refresh,
+                expires_at=fresh_token.expires_at,
+                scope=fresh_token.scope,
+            )
+
+        # Past the vendor send, so not bounded by the request deadline: the rotated
+        # grant must be saved. It is a short transaction of its own (the caller still
+        # holds the grant lock), replayed on a transient failure; the write is
+        # idempotent.
+        updated = await self._ctx.control_db.run_in_transaction(_write)
         if updated is None:
             logger.error(
                 "refresh_token_row_missing",
@@ -446,6 +486,24 @@ class TokenRefresher:
             expires_at=result.expires_at,
             scope=result.scope,
         )
+
+
+class _RefreshPlan:
+    """What to refresh, decided under the grant lock from the freshly read row."""
+
+    __slots__ = ("mints_without_row", "resolved")
+
+    def __init__(self, resolved: ResolvedCredential, *, mints_without_row: bool) -> None:
+        self.resolved = resolved
+        self.mints_without_row = mints_without_row
+
+
+def _raise_if_deadline_expired(cause: BaseException) -> None:
+    """Report a database wait that ran into the request deadline as that deadline."""
+    if deadline_expired():
+        raise RequestDeadlineExpiredError(
+            "request deadline expired while waiting for the database"
+        ) from cause
 
 
 class _RefreshOutcome:
