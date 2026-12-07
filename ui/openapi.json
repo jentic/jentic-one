@@ -6758,7 +6758,8 @@
               "created",
               "awaiting_app",
               "polling",
-              "connected"
+              "connected",
+              "failed"
             ],
             "examples": [
               "connected"
@@ -35047,7 +35048,8 @@
                     "created",
                     "awaiting_app",
                     "polling",
-                    "connected"
+                    "connected",
+                    "failed"
                   ],
                   "examples": [
                     "polling"
