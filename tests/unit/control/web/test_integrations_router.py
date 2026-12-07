@@ -585,6 +585,24 @@ def test_list_sessions_forwards_state_and_vendor_filters() -> None:
     assert call.kwargs["vendor"] == "gh"
 
 
+def test_list_sessions_lists_a_failed_session() -> None:
+    # Disabling a user cancels their open sessions by marking them ``failed``
+    # and leaving the rows, so the list must serve that state, not answer 500.
+    svc = AsyncMock(spec=ConnectSessionService)
+    failed = _summary("cs_cancelled", state="failed")
+    svc.list_all = AsyncMock(
+        return_value=SessionPage(data=[failed], has_more=False, next_cursor=None)
+    )
+    app = _build_app(svc=svc, identity=_READER_IDENTITY)
+    with TestClient(app) as client:
+        listed = client.get("/connect-sessions")
+        filtered = client.get("/connect-sessions", params={"state": "failed"})
+    assert listed.status_code == 200
+    assert [row["state"] for row in listed.json()["data"]] == ["failed"]
+    assert filtered.status_code == 200
+    assert svc.list_all.await_args.kwargs["state"] == "failed"
+
+
 def test_list_sessions_rejects_unknown_state_with_422() -> None:
     # ``state`` is a closed vocabulary (the session state machine) — an
     # unknown value is schema-invalid, not an empty result set.

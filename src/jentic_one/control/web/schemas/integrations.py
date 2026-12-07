@@ -618,12 +618,14 @@ class EditConnectionResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-#: The states a listed row can hold. A session never persists in a terminal
-#: failure state: ``_mark_terminal`` deletes its pending credential, and the
-#: FK cascade takes the session row with it — so the list only ever sees live
-#: (``created``/``awaiting_app``/``polling``) or ``connected`` sessions.
-#: ``awaiting_app`` is an OAuth API target waiting for an app to connect with.
-ConnectSessionState = Literal["created", "awaiting_app", "polling", "connected"]
+#: The states a listed row can hold. A failed, expired or cancelled flow normally
+#: deletes its pending credential, and the FK cascade takes the session row with
+#: it. The sweep that cancels a disabled user's open sessions
+#: (``UserRepository.cancel_open_connect_sessions``) instead leaves them as
+#: ``failed`` with ``error_code="cancelled"``, so the list must be able to show
+#: that too. ``awaiting_app`` is an OAuth API target waiting for an app to
+#: connect with.
+ConnectSessionState = Literal["created", "awaiting_app", "polling", "connected", "failed"]
 
 
 class ConnectSessionSummaryResponse(BaseModel):
