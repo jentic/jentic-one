@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 import structlog
+from pydantic import SecretStr
 from sqlalchemy import event
 
 from jentic_one.broker.core.errors import (
@@ -74,6 +75,7 @@ from jentic_one.shared.config import (
     DatabaseConfig,
     DirectOAuth2ProviderConfig,
     EncryptionConfig,
+    EncryptionKey,
 )
 from jentic_one.shared.context import Context
 from jentic_one.shared.crypto import (
@@ -87,6 +89,7 @@ from jentic_one.shared.crypto.contexts import (
     oauth_access_token_context,
     oauth_refresh_token_context,
 )
+from jentic_one.shared.crypto.rotation import rotate_encrypted_storage
 from jentic_one.shared.db.session import DatabaseSession
 from jentic_one.shared.deadline import (
     EncryptionDeadlineError,
@@ -98,6 +101,7 @@ from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
 from jentic_one.shared.redaction import REDACTED, redact_event, redact_value
 from jentic_one.testing.encryption import FakeEncryptionBackend
+from tests.unit.shared.crypto.test_encryption import _make_key
 
 
 @contextmanager
@@ -1903,3 +1907,62 @@ async def test_a_refresh_never_overwrites_a_grant_replaced_while_the_vendor_call
             )
             == "rt-reconnected"
         )
+
+
+@pytest.mark.asyncio
+async def test_a_key_rotation_during_a_refresh_does_not_cost_the_refresh_its_tokens(
+    sqlite_file_ctx: MagicMock,
+) -> None:
+    """Rotation re-encrypts the stored tokens without changing the grant, so a refresh that
+    overlaps it must still save the vendor's response: with single-use refresh tokens, dropping
+    it would strand the already-spent token in storage."""
+    resolved = await _seed_credential_and_token(
+        sqlite_file_ctx,
+        refresh_token="rt-old",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    before = await _get_token_row(sqlite_file_ctx)
+    assert before is not None
+    # The stored data is on k1; rotation moves it to a new active key k2.
+    rotating = LocalEncryptionService(
+        EncryptionConfig(
+            active_id="k2",
+            entries=[EncryptionKey(id="k1", material=SecretStr(_KEY_B64)), _make_key("k2")],
+        )
+    )
+    rotation_reports: list[Any] = []
+
+    async def _refresh(ctx: Context, *, token: OAuthTokenView) -> RefreshResult:
+        # A full rotation commits while the refresh waits on the vendor.
+        rotation_reports.append(
+            await rotate_encrypted_storage(rotating, control_db=sqlite_file_ctx.control_db)
+        )
+        return RefreshResult(
+            access_token="new-access",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            refresh_token="rt-new",
+        )
+
+    sqlite_file_ctx.providers.get.return_value.refresh = AsyncMock(side_effect=_refresh)
+
+    token = await TokenRefresher(sqlite_file_ctx).ensure_fresh(resolved=resolved, caller="test")
+
+    assert token == "new-access"
+    # The premise: the rotation really rewrote the row's ciphertext under the refresh.
+    assert rotation_reports[0].rotated_values > 0
+    row = await _get_token_row(sqlite_file_ctx)
+    assert row is not None
+    assert row.encrypted_refresh_token is not None
+    assert (
+        await rotating.decrypt(
+            row.encrypted_refresh_token, context=oauth_refresh_token_context(_CRED_ID)
+        )
+        == "rt-new"  # the spent token is not what stays in storage
+    )
+    assert (
+        await rotating.decrypt(
+            row.encrypted_access_token, context=oauth_access_token_context(_CRED_ID)
+        )
+        == "new-access"
+    )
+    assert row.grant_version == before.grant_version + 1

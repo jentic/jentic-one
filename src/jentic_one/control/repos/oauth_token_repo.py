@@ -33,7 +33,7 @@ class OAuthTokenRepository:
         themselves, but nothing spans the time between a refresh reading the
         grant and writing it back. A refresh therefore saves through
         :meth:`update_tokens_if_unchanged`, which refuses to overwrite a grant
-        that a reconnect replaced in between.
+        that a reconnect replaced in between (it compares ``grant_version``).
         """
         await advisory_xact_lock(session, hashtext_name=credential_id)
 
@@ -139,6 +139,7 @@ class OAuthTokenRepository:
         # revoked one (the derived `connected` flag reads `revoked_at`).
         row.revoked_at = None
         row.last_refreshed = datetime.now(UTC)
+        row.grant_version += 1
         await session.flush()
         return row
 
@@ -147,8 +148,7 @@ class OAuthTokenRepository:
         session: AsyncSession,
         credential_id: str,
         *,
-        expected_access_token: str,
-        expected_refresh_token: str | None,
+        expected_grant_version: int,
         encrypted_access_token: str,
         encrypted_refresh_token: str | None = None,
         expires_at: datetime | None = None,
@@ -157,35 +157,31 @@ class OAuthTokenRepository:
         """Merge refreshed tokens only while the row still holds the grant that was read.
 
         A compare-and-swap for the broker refresh path: the update applies when
-        the stored access and refresh ciphertexts equal the ones the refresh
-        started from and the grant is not revoked. Ciphertexts carry a fresh
-        nonce per encryption, so any rewrite of the row (a reconnect, another
-        refresh) changes them. Returns ``False`` when nothing matched: the
-        grant was replaced or revoked, or the row is gone, and the caller must
-        discard the refreshed tokens. Merge semantics otherwise match
-        :meth:`update_tokens`.
+        the row's ``grant_version`` is the one the refresh started from and the
+        grant is not revoked, and bumps the version. The version changes when a
+        reconnect or another refresh replaces the grant, but not when key
+        rotation re-encrypts it, so a rotation overlapping a refresh does not
+        cost the refresh its new tokens. Returns ``False`` when nothing
+        matched: the grant was replaced or revoked, or the row is gone, and the
+        caller must discard the refreshed tokens. Merge semantics otherwise
+        match :meth:`update_tokens`.
         """
         values: dict[str, object] = {
             "encrypted_access_token": encrypted_access_token,
             "expires_at": expires_at,
             "revoked_at": None,
             "last_refreshed": datetime.now(UTC),
+            "grant_version": OAuthToken.grant_version + 1,
         }
         if encrypted_refresh_token is not None:
             values["encrypted_refresh_token"] = encrypted_refresh_token
         if scope is not None:
             values["scope"] = scope
-        refresh_match = (
-            OAuthToken.encrypted_refresh_token.is_(None)
-            if expected_refresh_token is None
-            else OAuthToken.encrypted_refresh_token == expected_refresh_token
-        )
         result = await session.execute(
             update(OAuthToken)
             .where(
                 OAuthToken.credential_id == credential_id,
-                OAuthToken.encrypted_access_token == expected_access_token,
-                refresh_match,
+                OAuthToken.grant_version == expected_grant_version,
                 OAuthToken.revoked_at.is_(None),
             )
             .values(**values)
@@ -219,6 +215,7 @@ class OAuthTokenRepository:
         row.app_registration_id = app_registration_id
         row.revoked_at = None
         row.last_refreshed = datetime.now(UTC)
+        row.grant_version += 1
         await session.flush()
         return row
 
