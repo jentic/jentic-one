@@ -50,6 +50,7 @@ from jentic_one.shared.crypto.contexts import (
 )
 from jentic_one.shared.crypto.oauth_tokens import prepare_oauth_token_write
 from jentic_one.shared.crypto.service import PreparedWrite, backend_name
+from jentic_one.shared.db.bounded import transaction_within_deadline
 from jentic_one.shared.db.errors import DatabaseUnavailableError
 from jentic_one.shared.deadline import (
     RequestDeadlineExpiredError,
@@ -222,7 +223,10 @@ class TokenRefresher:
                         return plan
                     task = asyncio.create_task(
                         self._rotate_and_persist(
-                            plan.resolved, caller, mints_without_row=plan.mints_without_row
+                            plan.resolved,
+                            caller,
+                            skew,
+                            mints_without_row=plan.mints_without_row,
                         )
                     )
                     try:
@@ -277,14 +281,7 @@ class TokenRefresher:
         write lock for an instant, so a database that cannot accept the rotated
         grant is found before the vendor is asked to rotate it.
         """
-        try:
-            return await within_deadline(self._load_grant_row(credential_id))
-        except DatabaseUnavailableError as exc:
-            _raise_if_deadline_expired(exc)
-            raise
-
-    async def _load_grant_row(self, credential_id: str) -> OAuthToken | None:
-        async with self._ctx.control_db.transaction(max_wait_s=remaining_budget()) as session:
+        async with transaction_within_deadline(self._ctx.control_db) as session:
             return await OAuthTokenRepository.get_by_credential(session, credential_id)
 
     async def _plan_refresh(
@@ -357,6 +354,7 @@ class TokenRefresher:
         self,
         resolved: ResolvedCredential,
         caller: str,
+        skew: timedelta,
         *,
         mints_without_row: bool = False,
     ) -> str:
@@ -376,29 +374,53 @@ class TokenRefresher:
                 else None
             )
 
-        async def _write(session: Any) -> OAuthToken | None:
-            return await OAuthTokenRepository.update_tokens(
+        async def _write(session: Any) -> OAuthToken | _GrantGone | None:
+            # Save only over the grant this refresh started from. The grant lock is
+            # a no-op on SQLite, so a reconnect can commit while the vendor call is
+            # in flight; its tokens must not be overwritten by ones issued for the
+            # grant it replaced. Returns the row that blocked the write, else None.
+            saved = await OAuthTokenRepository.update_tokens_if_unchanged(
                 session,
                 resolved.credential_id,
+                expected_access_token=resolved.encrypted_access_token or "",
+                expected_refresh_token=resolved.encrypted_refresh_token,
                 encrypted_access_token=encrypted_access,
                 encrypted_refresh_token=encrypted_refresh,
                 expires_at=fresh_token.expires_at,
                 scope=fresh_token.scope,
             )
+            if saved:
+                return None
+            current = await OAuthTokenRepository.get_by_credential(session, resolved.credential_id)
+            return current if current is not None else _GRANT_GONE
 
         # Past the vendor send, so not bounded by the request deadline: the rotated
         # grant must be saved. It is a short transaction of its own (the caller still
         # holds the grant lock), replayed on a transient failure; the write is
         # idempotent.
-        updated = await self._ctx.control_db.run_in_transaction(_write)
-        if updated is None:
-            logger.error(
-                "refresh_token_row_missing",
-                credential_id=resolved.credential_id,
-            )
-            raise RefreshInvalidGrantError(resolved.credential_id)
+        blocking = await self._ctx.control_db.run_in_transaction(_write)
+        if blocking is None:
+            return fresh_token.access_token
+        return await self._after_superseded(resolved, blocking, skew)
 
-        return fresh_token.access_token
+    async def _after_superseded(
+        self, resolved: ResolvedCredential, current: OAuthToken | _GrantGone, skew: timedelta
+    ) -> str:
+        """Settle a refresh whose grant changed while the vendor call was in flight.
+
+        The refreshed tokens are dropped: they were issued for the grant that
+        was replaced, possibly for a different account. A newer stored token is
+        used when it is still good; a grant that was revoked or deleted is
+        reported as such; otherwise the caller is asked to retry.
+        """
+        if isinstance(current, _GrantGone):
+            logger.error("refresh_token_row_missing", credential_id=resolved.credential_id)
+            raise RefreshInvalidGrantError(resolved.credential_id)
+        logger.warning("refresh_superseded", credential_id=resolved.credential_id)
+        outcome = await self._plan_refresh(resolved, current, skew)
+        if isinstance(outcome, str):
+            return outcome
+        raise RefreshTransientError(resolved.credential_id, "grant_replaced")
 
     async def _prepare_write_within_deadline(
         self, stack: AsyncExitStack[bool | None], credential_id: str
@@ -486,6 +508,13 @@ class TokenRefresher:
             expires_at=result.expires_at,
             scope=result.scope,
         )
+
+
+class _GrantGone:
+    """Marker: the token row no longer exists."""
+
+
+_GRANT_GONE = _GrantGone()
 
 
 class _RefreshPlan:

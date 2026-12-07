@@ -9,9 +9,12 @@ itself lives in ``test_injection.py`` (``inject_auth``).
 
 from __future__ import annotations
 
+import asyncio
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -40,12 +43,15 @@ from jentic_one.shared.broker.execution import ErrorOrigin
 from jentic_one.shared.broker.protocols import ConnectableRegistration
 from jentic_one.shared.config import (
     ConfigError,
+    DatabaseConfig,
     VendorAuthConfig,
     VendorDeviceAuthorizationFlowConfig,
     VendorIdentityProbeConfig,
     VendorRegistryConfig,
 )
 from jentic_one.shared.crypto import DecryptionError
+from jentic_one.shared.db import DatabaseSession
+from jentic_one.shared.deadline import RequestDeadlineExpiredError, bind_request_deadline
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
 from jentic_one.shared.models.events import EventSeverity
@@ -74,7 +80,7 @@ def _ctx(
     ctx.config.vendors = vendors or VendorRegistryConfig()
 
     @asynccontextmanager
-    async def _noop_transaction() -> Any:
+    async def _noop_transaction(*, max_wait_s: float | None = None) -> Any:
         yield None
 
     ctx.admin_db.transaction = _noop_transaction
@@ -616,6 +622,60 @@ async def test_successful_inject_emits_one_audit_event(monkeypatch: pytest.Monke
     assert kwargs["api_version"] == "v1"
     # #740: audit event joins to the triggering execution via trace_id.
     assert kwargs["trace_id"] == "ab" * 16
+
+
+@pytest.mark.asyncio
+async def test_a_busy_audit_database_cannot_outlast_the_deadline_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The credential-access audit must be written before dispatch, but waiting for a busy audit
+    database ends at the request deadline (not at the database's own ``busy_timeout``)."""
+    _patch_resolved(monkeypatch, _resolved())
+    monkeypatch.setattr(
+        "jentic_one.broker.services.credentials.orchestrator.inject_auth",
+        AsyncMock(
+            return_value=MagicMock(
+                headers={"Authorization": "injected"}, query_params={}, cookies={}
+            )
+        ),
+    )
+    audit = AsyncMock(return_value="evt_1")
+    monkeypatch.setattr(
+        "jentic_one.broker.services.credentials.orchestrator.emit_credential_access", audit
+    )
+    admin_db = DatabaseSession(
+        DatabaseConfig(backend="sqlite", path=str(tmp_path / "admin.db"), busy_timeout_ms=1000)
+    )
+    await admin_db.connect()
+    ctx = _ctx()
+    ctx.admin_db = admin_db
+    locked, release = asyncio.Event(), asyncio.Event()
+
+    async def _hold_write_lock() -> None:
+        async with admin_db.transaction():
+            locked.set()
+            await release.wait()
+
+    holder = asyncio.create_task(_hold_write_lock())
+    await locked.wait()
+    try:
+        started = time.monotonic()
+        with bind_request_deadline(0.01), pytest.raises(RequestDeadlineExpiredError):
+            await _service(ctx).inject(
+                api_vendor="stripe",
+                api_name="charges",
+                api_version="v1",
+                identity=_IDENTITY,
+                trace_id="ab" * 16,
+            )
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        await holder
+        await admin_db.close()
+
+    assert elapsed < 0.5  # bounded by the deadline, nowhere near the 1 s busy_timeout
+    audit.assert_not_awaited()
 
 
 @pytest.mark.asyncio

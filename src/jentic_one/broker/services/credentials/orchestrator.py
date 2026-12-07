@@ -73,6 +73,7 @@ from jentic_one.shared.crypto import (
     EncryptionUnavailableError,
 )
 from jentic_one.shared.crypto.service import backend_name
+from jentic_one.shared.db.bounded import transaction_within_deadline
 from jentic_one.shared.deadline import within_encryption_deadline
 from jentic_one.shared.events import (
     emit_credential_access,
@@ -286,7 +287,7 @@ class CredentialService:
                     },
                 ) from None
 
-            async with self._ctx.admin_db.transaction() as session:
+            async with transaction_within_deadline(self._ctx.admin_db) as session:
                 await emit_credential_access(
                     session,
                     actor_id=identity.sub,
@@ -546,7 +547,7 @@ class CredentialService:
         owner-scoped event reads; otherwise ``created_by`` is the actor.
         """
         try:
-            async with self._ctx.admin_db.transaction() as session:
+            async with transaction_within_deadline(self._ctx.admin_db) as session:
                 await emit_event_best_effort(
                     session,
                     type=type,

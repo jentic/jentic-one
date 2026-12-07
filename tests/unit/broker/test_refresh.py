@@ -1826,3 +1826,80 @@ async def test_a_refresh_already_sent_waits_out_a_busy_database_to_save_the_gran
         )
         == "rt-2"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["fresh-reconnect", "expired-reconnect", "revoked"])
+async def test_a_refresh_never_overwrites_a_grant_replaced_while_the_vendor_call_was_in_flight(
+    sqlite_file_ctx: MagicMock, scenario: str
+) -> None:
+    """On SQLite nothing holds the grant lock across the vendor call, so a reconnect can commit
+    in the middle of a refresh. The refreshed tokens belong to the replaced grant (possibly to
+    another account) and must not be saved over the new one."""
+    fake = _fake_backend(sqlite_file_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_file_ctx,
+        refresh_token="rt-old",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+
+    async def _refresh(ctx: Context, *, token: OAuthTokenView) -> RefreshResult:
+        # The reconnect (or revoke) commits while the refresh waits on the vendor.
+        async with sqlite_file_ctx.control_db.transaction() as session:
+            if scenario == "revoked":
+                await OAuthTokenRepository.mark_revoked(session, _CRED_ID)
+            else:
+                await OAuthTokenRepository.replace_grant(
+                    session,
+                    _CRED_ID,
+                    encrypted_access_token=await fake.encrypt(
+                        "reconnected-access", context=oauth_access_token_context(_CRED_ID)
+                    ),
+                    encrypted_refresh_token=await fake.encrypt(
+                        "rt-reconnected", context=oauth_refresh_token_context(_CRED_ID)
+                    ),
+                    expires_at=datetime.now(UTC)
+                    + (
+                        timedelta(hours=1)
+                        if scenario == "fresh-reconnect"
+                        else -timedelta(minutes=1)
+                    ),
+                )
+        return RefreshResult(
+            access_token="old-account-access",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            refresh_token="rt-old-rotated",
+        )
+
+    sqlite_file_ctx.providers.get.return_value.refresh = AsyncMock(side_effect=_refresh)
+    refresher = TokenRefresher(sqlite_file_ctx)
+
+    if scenario == "fresh-reconnect":
+        # The newer grant is still good, so the refresh hands that one back.
+        token = await refresher.ensure_fresh(resolved=resolved, caller="test")
+        assert token == "reconnected-access"
+    elif scenario == "expired-reconnect":
+        with pytest.raises(RefreshTransientError) as excinfo:
+            await refresher.ensure_fresh(resolved=resolved, caller="test")
+        assert "grant_replaced" in str(excinfo.value)
+    else:
+        with pytest.raises(RefreshInvalidGrantError):
+            await refresher.ensure_fresh(resolved=resolved, caller="test")
+
+    row = await _get_token_row(sqlite_file_ctx)
+    assert row is not None
+    stored_access = await fake.decrypt(
+        row.encrypted_access_token, context=oauth_access_token_context(_CRED_ID)
+    )
+    assert stored_access != "old-account-access"
+    if scenario == "revoked":
+        assert row.revoked_at is not None  # the revoke was not undone
+    else:
+        assert stored_access == "reconnected-access"
+        assert row.encrypted_refresh_token is not None
+        assert (
+            await fake.decrypt(
+                row.encrypted_refresh_token, context=oauth_refresh_token_context(_CRED_ID)
+            )
+            == "rt-reconnected"
+        )

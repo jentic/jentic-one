@@ -519,7 +519,7 @@ async def test_broker_held_response_omits_upstream_status_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     @asynccontextmanager
-    async def transaction() -> AsyncIterator[object]:
+    async def transaction(*, max_wait_s: float | None = None) -> AsyncIterator[object]:
         yield object()
 
     async def fake_file_hold(*_args: Any, **_kwargs: Any) -> HoldOutcome:

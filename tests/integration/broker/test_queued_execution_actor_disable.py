@@ -153,7 +153,7 @@ class _UnwrittenSession:
         return getattr(self._session, name)
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[AsyncSession]:
+    async def transaction(self, *, max_wait_s: float | None = None) -> AsyncIterator[AsyncSession]:
         yield self._session
 
 

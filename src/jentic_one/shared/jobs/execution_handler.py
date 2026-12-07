@@ -52,6 +52,7 @@ from jentic_one.shared.config import SecurityConfig
 from jentic_one.shared.crypto import DecryptionError, EncryptionService
 from jentic_one.shared.crypto.contexts import cookie_context, held_payload_context
 from jentic_one.shared.crypto.service import backend_name
+from jentic_one.shared.db.bounded import transaction_within_deadline
 from jentic_one.shared.db.connectivity import involves_database_error, redact_sql
 from jentic_one.shared.db.protocols import TransactionalDatabase
 from jentic_one.shared.deadline import (
@@ -280,7 +281,7 @@ class ExecutionHandler:
     @staticmethod
     async def _job_execution_id(db: TransactionalDatabase, job_id: str) -> str | None:
         """Read ``jobs.execution_id`` for *job_id*; ``None`` when the column is NULL."""
-        async with db.transaction() as session:
+        async with transaction_within_deadline(db) as session:
             result = await session.execute(select(Job.execution_id).where(Job.id == job_id))
             value = result.scalar_one_or_none()
         return str(value) if value else None

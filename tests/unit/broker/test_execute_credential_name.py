@@ -37,7 +37,7 @@ def _ctx() -> MagicMock:
     ctx = MagicMock()
 
     @asynccontextmanager
-    async def _noop_transaction() -> Any:
+    async def _noop_transaction(*, max_wait_s: float | None = None) -> Any:
         yield None
 
     ctx.admin_db.transaction = _noop_transaction

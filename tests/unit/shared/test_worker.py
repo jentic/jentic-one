@@ -334,7 +334,7 @@ async def test_sweep_reraises_connection_loss_but_logs_other_errors() -> None:
         def __init__(self, exc: BaseException) -> None:
             self._exc = exc
 
-        def transaction(self) -> Any:
+        def transaction(self, *, max_wait_s: float | None = None) -> Any:
             raise self._exc
 
     lost = WorkerLoop(db=_FailingDb(_connection_dropped()), handler_registry=JobHandlerRegistry())  # type: ignore[arg-type]

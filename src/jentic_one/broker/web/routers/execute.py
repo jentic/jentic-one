@@ -165,6 +165,7 @@ from jentic_one.shared.crypto.errors import (
     EncryptionUnavailableError,
 )
 from jentic_one.shared.crypto.service import backend_name
+from jentic_one.shared.db.bounded import transaction_within_deadline
 from jentic_one.shared.deadline import (
     RequestDeadlineExpiredError,
     bind_request_deadline,
@@ -1532,7 +1533,10 @@ async def _handle_hold(
     # Nothing is filed for a request whose caller has already timed out.
     ensure_not_expired()
 
-    async with stage(ServerTimingStage.PERSIST), ctx.admin_db.transaction() as session:
+    async with (
+        stage(ServerTimingStage.PERSIST),
+        transaction_within_deadline(ctx.admin_db) as session,
+    ):
         try:
             hold = await file_hold(
                 session,
@@ -1679,7 +1683,10 @@ async def _handle_async(
         auth_method=auth_method,
     )
 
-    async with stage(ServerTimingStage.PERSIST), ctx.admin_db.transaction() as session:
+    async with (
+        stage(ServerTimingStage.PERSIST),
+        transaction_within_deadline(ctx.admin_db) as session,
+    ):
         job_id = await enqueue_job(
             session,
             JobKind.EXECUTION,
