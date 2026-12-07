@@ -18,6 +18,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import func, select, text
 
+from jentic_one.admin.core.schema.agent_credential_bindings import AgentCredentialBinding
 from jentic_one.auth.services.agent_service import AgentService
 from jentic_one.auth.services.errors import (
     SelfBindOverExpiredBindingError,
@@ -40,7 +41,8 @@ from jentic_one.control.services.integrations.errors import (
 )
 from jentic_one.control.services.integrations.flow_handlers.manual import ApiKeySecret
 from jentic_one.control.web.routers.credentials import binding_access_response
-from jentic_one.shared.auth.expiry import binding_expired
+from jentic_one.shared.auth.expiry import as_utc, binding_expired
+from jentic_one.shared.auth.grant_limits import GrantPolicyLimitError
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import DEFAULT_AGENT_PERMISSIONS
 from jentic_one.shared.context import Context
@@ -408,6 +410,38 @@ async def test_an_agent_may_bind_itself_for_another_api(env: Context) -> None:
     await _self_bind(env, fresh, _SELF_BINDING_AGENT)
 
     assert await is_bound(env, AGENT_ID, fresh)
+
+
+async def test_an_agent_self_bind_beside_a_live_binding_gets_the_org_limits(
+    env: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Binding itself a second credential cannot outlast the first, or the org's maximum."""
+    monkeypatch.setattr(env.config.grant_expiry, "max_expires_in", 7 * 86_400)
+    await _bound(env, expires_at=datetime.now(UTC) + timedelta(hours=1))
+    second = await existing_credential(env, name="Second")
+    service = AgentService(env)
+
+    # An end date of "never", or one past the maximum, is refused and binds nothing.
+    for limits in ({"expires_at": None}, {"expires_in": 30 * 86_400}):
+        with pytest.raises(GrantPolicyLimitError):
+            await service.bind_credential(
+                AGENT_ID,
+                credential_id=second,
+                identity=_SELF_BINDING_AGENT,
+                **limits,
+            )
+        assert not await is_bound(env, AGENT_ID, second)
+
+    # Setting no policy at all gets the org's default end date, never "no end date".
+    await _self_bind(env, second, _SELF_BINDING_AGENT)
+    async with env.admin_db.session() as session:
+        binding = (
+            await session.execute(
+                select(AgentCredentialBinding).where(AgentCredentialBinding.credential_id == second)
+            )
+        ).scalar_one()
+    assert binding.expires_at is not None
+    assert as_utc(binding.expires_at) <= datetime.now(UTC) + timedelta(days=7, minutes=1)
 
 
 async def test_the_owner_may_still_bind_the_agent_beside_an_expired_binding(
