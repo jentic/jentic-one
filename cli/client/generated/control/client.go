@@ -475,6 +475,7 @@ const (
 	ConnectSessionSummaryResponseStateAwaitingApp ConnectSessionSummaryResponseState = "awaiting_app"
 	ConnectSessionSummaryResponseStateConnected   ConnectSessionSummaryResponseState = "connected"
 	ConnectSessionSummaryResponseStateCreated     ConnectSessionSummaryResponseState = "created"
+	ConnectSessionSummaryResponseStateFailed      ConnectSessionSummaryResponseState = "failed"
 	ConnectSessionSummaryResponseStatePolling     ConnectSessionSummaryResponseState = "polling"
 )
 
@@ -486,6 +487,8 @@ func (e ConnectSessionSummaryResponseState) Valid() bool {
 	case ConnectSessionSummaryResponseStateConnected:
 		return true
 	case ConnectSessionSummaryResponseStateCreated:
+		return true
+	case ConnectSessionSummaryResponseStateFailed:
 		return true
 	case ConnectSessionSummaryResponseStatePolling:
 		return true
@@ -1546,6 +1549,7 @@ const (
 	ListConnectSessionsParamsStateAwaitingApp ListConnectSessionsParamsState = "awaiting_app"
 	ListConnectSessionsParamsStateConnected   ListConnectSessionsParamsState = "connected"
 	ListConnectSessionsParamsStateCreated     ListConnectSessionsParamsState = "created"
+	ListConnectSessionsParamsStateFailed      ListConnectSessionsParamsState = "failed"
 	ListConnectSessionsParamsStatePolling     ListConnectSessionsParamsState = "polling"
 )
 
@@ -1557,6 +1561,8 @@ func (e ListConnectSessionsParamsState) Valid() bool {
 	case ListConnectSessionsParamsStateConnected:
 		return true
 	case ListConnectSessionsParamsStateCreated:
+		return true
+	case ListConnectSessionsParamsStateFailed:
 		return true
 	case ListConnectSessionsParamsStatePolling:
 		return true
