@@ -1235,13 +1235,14 @@ def test_a_renewal_is_refused_when_its_period_exceeds_a_lowered_maximum(
     assert timedelta(days=29, hours=23) < left <= timedelta(days=30)
 
 
-def test_a_renewal_never_shortens_a_grant(
+def test_a_renewal_is_refused_when_the_end_date_is_beyond_a_lowered_maximum(
     admin_client: TestClient,
     web_context: Context,
     binding_agent_id: str,
     control_credential_id: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A renewal never shortens a grant, so one already past the maximum cannot be renewed."""
     url = f"/agents/{binding_agent_id}/credentials"
     ninety = (datetime.now(UTC) + timedelta(days=90)).isoformat()
     resp = admin_client.post(
@@ -1253,14 +1254,57 @@ def test_a_renewal_never_shortens_a_grant(
         },
     )
     assert resp.status_code == 201, resp.text
+    before = resp.json()
     monkeypatch.setattr(web_context.config.grant_expiry, "max_expires_in", 30 * 86_400)
+
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["type"].endswith("grant_policy_limit_exceeded")
+    after = next(
+        b
+        for b in admin_client.get(url).json()["data"]
+        if b["credential_id"] == control_credential_id
+    )
+    for key in ("expires_at", "renewal_period", "renewed_at"):
+        assert after[key] == before[key]
+
+    # The operator brings the end date within the maximum with PATCH, then renews.
+    within = (datetime.now(UTC) + timedelta(days=10)).isoformat()
+    resp = admin_client.patch(f"{url}/{control_credential_id}", json={"expires_at": within})
+    assert resp.status_code == 200, resp.text
     resp = admin_client.post(f"{url}/{control_credential_id}:renew")
     assert resp.status_code == 200, resp.text
-    assert datetime.fromisoformat(resp.json()["expires_at"]) == datetime.fromisoformat(ninety)
+    assert datetime.fromisoformat(resp.json()["expires_at"]) == datetime.fromisoformat(within)
 
 
-@pytest.mark.parametrize("bound_idle", ["P90D", "P7D", None])
-def test_a_renewal_leaves_the_idle_limit_as_it_was(
+def test_a_renewal_is_refused_when_there_is_no_end_date_and_the_org_now_wants_one(
+    admin_client: TestClient,
+    web_context: Context,
+    binding_agent_id: str,
+    control_credential_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = f"/agents/{binding_agent_id}/credentials"
+    resp = admin_client.post(url, json={"credential_id": control_credential_id, "expires_at": None})
+    assert resp.status_code == 201, resp.text
+    before_renewed_at = resp.json()["renewed_at"]
+    monkeypatch.setattr(web_context.config.grant_expiry, "max_expires_in", 1 * 86_400)
+
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["type"].endswith("grant_policy_limit_exceeded")
+    # Nothing was written: the binding still has no end date and was never renewed.
+    after = next(
+        b
+        for b in admin_client.get(url).json()["data"]
+        if b["credential_id"] == control_credential_id
+    )
+    assert after["expires_at"] is None
+    assert after["renewed_at"] == before_renewed_at
+
+
+@pytest.mark.parametrize("bound_idle", ["P90D", None])
+def test_a_renewal_is_refused_while_the_idle_limit_breaks_the_maximum(
     admin_client: TestClient,
     web_context: Context,
     binding_agent_id: str,
@@ -1268,8 +1312,8 @@ def test_a_renewal_leaves_the_idle_limit_as_it_was(
     monkeypatch: pytest.MonkeyPatch,
     bound_idle: str | None,
 ) -> None:
-    """A binding made before the org set an idle maximum keeps its limit through a
-    renewal and an edit that does not send one; only a limit sent is checked."""
+    """A binding made before the org set an idle maximum is renewed only once it is within it;
+    an edit that does not send an idle limit is still not checked on it."""
     url = f"/agents/{binding_agent_id}/credentials"
     body: dict[str, object] = {"credential_id": control_credential_id, "expires_at": None}
     if bound_idle:
@@ -1278,8 +1322,9 @@ def test_a_renewal_leaves_the_idle_limit_as_it_was(
     monkeypatch.setattr(web_context.config.grant_expiry, "max_idle_period", 14 * 86_400)
 
     resp = admin_client.post(f"{url}/{control_credential_id}:renew")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["max_idle_period"] == bound_idle
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["type"].endswith("grant_policy_limit_exceeded")
+    # A PATCH that sends no idle limit leaves it alone.
     resp = admin_client.patch(f"{url}/{control_credential_id}", json={"idle_warning": True})
     assert resp.status_code == 200, resp.text
     assert resp.json()["max_idle_period"] == bound_idle
@@ -1289,6 +1334,30 @@ def test_a_renewal_leaves_the_idle_limit_as_it_was(
     )
     assert too_long.status_code == 422, too_long.text
     assert too_long.json()["type"].endswith("grant_policy_limit_exceeded")
+
+    # The operator sets an idle limit within the maximum, and the renewal goes through.
+    resp = admin_client.patch(f"{url}/{control_credential_id}", json={"max_idle_period": "P7D"})
+    assert resp.status_code == 200, resp.text
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["max_idle_period"] == "P7D"
+
+
+def test_a_renewal_within_the_idle_maximum_keeps_the_idle_limit(
+    admin_client: TestClient,
+    web_context: Context,
+    binding_agent_id: str,
+    control_credential_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = f"/agents/{binding_agent_id}/credentials"
+    body = {"credential_id": control_credential_id, "expires_at": None, "max_idle_period": "P7D"}
+    assert admin_client.post(url, json=body).status_code == 201
+    monkeypatch.setattr(web_context.config.grant_expiry, "max_idle_period", 14 * 86_400)
+
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["max_idle_period"] == "P7D"
 
 
 def test_renew_does_not_resume_a_suspended_binding(
