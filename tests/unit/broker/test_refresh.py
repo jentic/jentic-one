@@ -1833,7 +1833,9 @@ async def test_a_refresh_already_sent_waits_out_a_busy_database_to_save_the_gran
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["fresh-reconnect", "expired-reconnect", "revoked"])
+@pytest.mark.parametrize(
+    "scenario", ["fresh-reconnect", "expired-reconnect", "revoked", "deleted-and-recreated"]
+)
 async def test_a_refresh_never_overwrites_a_grant_replaced_while_the_vendor_call_was_in_flight(
     sqlite_file_ctx: MagicMock, scenario: str
 ) -> None:
@@ -1852,6 +1854,22 @@ async def test_a_refresh_never_overwrites_a_grant_replaced_while_the_vendor_call
         async with sqlite_file_ctx.control_db.transaction() as session:
             if scenario == "revoked":
                 await OAuthTokenRepository.mark_revoked(session, _CRED_ID)
+            elif scenario == "deleted-and-recreated":
+                # A new row for the same credential starts back at version 0, so the
+                # version alone cannot tell it from the grant the refresh read.
+                await OAuthTokenRepository.delete_by_credential(session, _CRED_ID)
+                await OAuthTokenRepository.create(
+                    session,
+                    credential_id=_CRED_ID,
+                    encrypted_access_token=await fake.encrypt(
+                        "reconnected-access", context=oauth_access_token_context(_CRED_ID)
+                    ),
+                    encrypted_refresh_token=await fake.encrypt(
+                        "rt-reconnected", context=oauth_refresh_token_context(_CRED_ID)
+                    ),
+                    expires_at=datetime.now(UTC) + timedelta(hours=1),
+                    created_by="test",
+                )
             else:
                 await OAuthTokenRepository.replace_grant(
                     session,
@@ -1878,7 +1896,7 @@ async def test_a_refresh_never_overwrites_a_grant_replaced_while_the_vendor_call
     sqlite_file_ctx.providers.get.return_value.refresh = AsyncMock(side_effect=_refresh)
     refresher = TokenRefresher(sqlite_file_ctx)
 
-    if scenario == "fresh-reconnect":
+    if scenario in ("fresh-reconnect", "deleted-and-recreated"):
         # The newer grant is still good, so the refresh hands that one back.
         token = await refresher.ensure_fresh(resolved=resolved, caller="test")
         assert token == "reconnected-access"

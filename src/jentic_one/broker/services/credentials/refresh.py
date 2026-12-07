@@ -227,6 +227,7 @@ class TokenRefresher:
                             caller,
                             skew,
                             mints_without_row=plan.mints_without_row,
+                            grant_row_id=plan.grant_row_id,
                             grant_version=plan.grant_version,
                         )
                     )
@@ -349,6 +350,7 @@ class TokenRefresher:
                 }
             ),
             mints_without_row=False,
+            grant_row_id=row.id,
             grant_version=row.grant_version,
         )
 
@@ -359,6 +361,7 @@ class TokenRefresher:
         skew: timedelta,
         *,
         mints_without_row: bool = False,
+        grant_row_id: str = "",
         grant_version: int = 0,
     ) -> str:
         if mints_without_row:
@@ -381,12 +384,14 @@ class TokenRefresher:
             # Save only over the grant this refresh started from. The grant lock is
             # a no-op on SQLite, so a reconnect can commit while the vendor call is
             # in flight; its tokens must not be overwritten by ones issued for the
-            # grant it replaced. The guard is the grant's version, not its
-            # ciphertext: a key rotation re-encrypts the same grant and must not
-            # cost the refresh its new tokens. Returns the row that blocked the write, else None.
+            # grant it replaced. The guard is the row's id and the grant's version,
+            # not its ciphertext: a key rotation re-encrypts the same grant and must
+            # not cost the refresh its new tokens, while a grant deleted and created
+            # again is a new row. Returns the row that blocked the write, else None.
             saved = await OAuthTokenRepository.update_tokens_if_unchanged(
                 session,
                 resolved.credential_id,
+                expected_row_id=grant_row_id,
                 expected_grant_version=grant_version,
                 encrypted_access_token=encrypted_access,
                 encrypted_refresh_token=encrypted_refresh,
@@ -524,14 +529,20 @@ _GRANT_GONE = _GrantGone()
 class _RefreshPlan:
     """What to refresh, decided under the grant lock from the freshly read row."""
 
-    __slots__ = ("grant_version", "mints_without_row", "resolved")
+    __slots__ = ("grant_row_id", "grant_version", "mints_without_row", "resolved")
 
     def __init__(
-        self, resolved: ResolvedCredential, *, mints_without_row: bool, grant_version: int = 0
+        self,
+        resolved: ResolvedCredential,
+        *,
+        mints_without_row: bool,
+        grant_row_id: str = "",
+        grant_version: int = 0,
     ) -> None:
         self.resolved = resolved
         self.mints_without_row = mints_without_row
-        #: The stored grant's version the refresh started from (the write's guard).
+        #: The stored grant's row id and version the refresh started from (the write's guard).
+        self.grant_row_id = grant_row_id
         self.grant_version = grant_version
 
 

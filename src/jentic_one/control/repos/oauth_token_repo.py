@@ -148,6 +148,7 @@ class OAuthTokenRepository:
         session: AsyncSession,
         credential_id: str,
         *,
+        expected_row_id: str,
         expected_grant_version: int,
         encrypted_access_token: str,
         encrypted_refresh_token: str | None = None,
@@ -157,11 +158,14 @@ class OAuthTokenRepository:
         """Merge refreshed tokens only while the row still holds the grant that was read.
 
         A compare-and-swap for the broker refresh path: the update applies when
-        the row's ``grant_version`` is the one the refresh started from and the
-        grant is not revoked, and bumps the version. The version changes when a
-        reconnect or another refresh replaces the grant, but not when key
-        rotation re-encrypts it, so a rotation overlapping a refresh does not
-        cost the refresh its new tokens. Returns ``False`` when nothing
+        the row is the one the refresh started from (its ``id``, which is never
+        reused), its ``grant_version`` is unchanged and the grant is not
+        revoked, and bumps the version. The version changes when a reconnect or
+        another refresh replaces the grant, but not when key rotation
+        re-encrypts it, so a rotation overlapping a refresh does not cost the
+        refresh its new tokens. The row id covers a grant that was deleted and
+        created again meanwhile: the new row starts at version 0, so the
+        version alone could match. Returns ``False`` when nothing
         matched: the grant was replaced or revoked, or the row is gone, and the
         caller must discard the refreshed tokens. Merge semantics otherwise
         match :meth:`update_tokens`.
@@ -180,6 +184,7 @@ class OAuthTokenRepository:
         result = await session.execute(
             update(OAuthToken)
             .where(
+                OAuthToken.id == expected_row_id,
                 OAuthToken.credential_id == credential_id,
                 OAuthToken.grant_version == expected_grant_version,
                 OAuthToken.revoked_at.is_(None),
