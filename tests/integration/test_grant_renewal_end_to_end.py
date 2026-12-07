@@ -28,7 +28,7 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from starlette.requests import Request
 
 from jentic_one.admin.core.schema.agent_credential_bindings import AgentCredentialBinding
@@ -59,6 +59,7 @@ from jentic_one.shared.jobs.handlers import JobHandlerRegistry, JobResultPayload
 from jentic_one.shared.jobs.hold import (
     ENCRYPTED_PAYLOAD_KEY,
     GRANT_RENEWAL_AGENT_DIRECTIVE,
+    expire_lapsed_approvals,
     file_hold,
 )
 from jentic_one.shared.jobs.worker import WorkerLoop
@@ -500,11 +501,7 @@ async def test_a_hold_left_pending_across_a_console_renewal_gives_way_when_acces
     assert job_status == JobStatus.FAILED
 
 
-async def test_a_renewal_hold_past_its_window_but_not_yet_swept_gives_way(
-    integration_context: Context, parties: _Parties
-) -> None:
-    ctx = integration_context
-    held_id = (await _call(ctx, parties.agent))["held_execution_id"]
+async def _lapse(ctx: Context, held_id: str) -> None:
     async with ctx.admin_db.transaction() as session:
         await session.execute(
             update(HeldExecution)
@@ -512,8 +509,65 @@ async def test_a_renewal_hold_past_its_window_but_not_yet_swept_gives_way(
             .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
         )
 
-    again = await _call(ctx, parties.agent, body=b'{"amount": 2}')
 
+async def test_a_renewal_hold_past_its_window_but_not_yet_swept_counts_as_denied(
+    integration_context: Context, parties: _Parties
+) -> None:
+    ctx = integration_context
+    held_id = (await _call(ctx, parties.agent))["held_execution_id"]
+    await _lapse(ctx, held_id)
+
+    with pytest.raises(CredentialBindingExpiredError) as refused:
+        await _call(ctx, parties.agent, body=b'{"amount": 2}')
+    assert "denied on" in refused.value.detail
+    assert refused.value.extra["renewal_denied_at"]
+    # The refusal rolls back the filing transaction, so the lapsed hold is left for the
+    # sweep, and no second hold was filed beside it.
+    async with ctx.admin_db.session() as session:
+        ids = (
+            (
+                await session.execute(
+                    select(HeldExecution.id).where(HeldExecution.credential_id == _CREDENTIAL)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert [str(i) for i in ids] == [held_id]
+
+
+async def test_a_timed_out_renewal_hold_is_denied_until_the_owner_renews(
+    integration_context: Context, parties: _Parties
+) -> None:
+    ctx = integration_context
+    held_id = (await _call(ctx, parties.agent))["held_execution_id"]
+    await _lapse(ctx, held_id)
+    async with ctx.admin_db.transaction() as session:
+        assert await expire_lapsed_approvals(session) == 1
+
+    # The agent asks again: no new hold, whichever call it makes.
+    for amount in (2, 3):
+        with pytest.raises(CredentialBindingExpiredError) as refused:
+            await _call(ctx, parties.agent, body=f'{{"amount": {amount}}}'.encode())
+        assert refused.value.extra["renewal_denied_at"]
+    async with ctx.admin_db.session() as session:
+        count = (
+            await session.execute(
+                select(func.count())
+                .select_from(HeldExecution)
+                .where(HeldExecution.credential_id == _CREDENTIAL)
+            )
+        ).scalar_one()
+    assert count == 1
+
+    # The owner renews from the console; when it ends again, a new renewal is filed.
+    async with ctx.admin_db.transaction() as session:
+        await session.execute(
+            update(AgentCredentialBinding)
+            .where(AgentCredentialBinding.credential_id == _CREDENTIAL)
+            .values(renewed_at=datetime.now(UTC) + timedelta(seconds=1))
+        )
+    again = await _call(ctx, parties.agent, body=b'{"amount": 4}')
     assert again["held_execution_id"] != held_id
 
 
@@ -626,6 +680,41 @@ async def test_approving_is_refused_while_the_renewal_period_exceeds_the_org_max
     renewed = (await _binding(ctx)).expires_at
     assert renewed is not None
     assert as_utc(renewed) > datetime.now(UTC) + timedelta(days=2)
+
+
+async def test_approving_is_refused_while_the_binding_breaks_a_maximum_set_after_it(
+    integration_context: Context, parties: _Parties, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = integration_context
+    # The org set an idle maximum after the binding (which has no idle limit) was made.
+    monkeypatch.setattr(ctx.config.grant_expiry, "max_idle_period", 14 * 86_400)
+    held_id = (await _call(ctx, parties.agent))["held_execution_id"]
+    before = await _binding(ctx)
+    end_date = (datetime.now(UTC) + timedelta(days=3)).isoformat()
+    async with _admin_client(ctx, parties.owner) as client:
+        refused = await client.post(
+            f"/executions/holds/{held_id}:decide",
+            json={"decision": "approve", "renewal": {"expires_at": end_date}},
+        )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["type"].endswith("grant_policy_limit_exceeded")
+        assert (await client.get(f"/executions/holds/{held_id}")).json()["state"] == "pending"
+        after = await _binding(ctx)
+        assert (after.expires_at, after.renewed_at, after.max_idle_period) == (
+            before.expires_at,
+            before.renewed_at,
+            before.max_idle_period,
+        )
+
+        approved = await client.post(
+            f"/executions/holds/{held_id}:decide",
+            json={
+                "decision": "approve",
+                "renewal": {"expires_at": end_date, "max_idle_period": "P7D"},
+            },
+        )
+        assert approved.status_code == 200, approved.text
+    assert (await _binding(ctx)).max_idle_period == 7 * 86_400
 
 
 async def test_an_empty_renewal_recertifies_like_an_empty_patch(

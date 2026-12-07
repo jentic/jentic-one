@@ -162,10 +162,60 @@ def test_renew_restarts_the_grant() -> None:
 
 
 def test_renew_never_shortens_a_grant() -> None:
-    config = GrantExpiryConfig.model_validate({"max_expires_in": "P30D"})
     far = _NOW + timedelta(days=90)
-    kept = _plan(_Row(expires_at=far, renewal_period=_DAY), renew=True, config=config).values
+    kept = _plan(_Row(expires_at=far, renewal_period=_DAY), renew=True).values
     assert "expires_at" not in kept
+
+
+def test_renew_is_refused_when_a_maximum_set_after_binding_rules_out_the_resulting_limits() -> None:
+    """The org set (or lowered) its maximums after the binding was made: renewing re-checks all."""
+    config = GrantExpiryConfig.model_validate({"max_expires_in": "P1D", "max_idle_period": "P1D"})
+    # No end date: the org now wants every grant to end.
+    with pytest.raises(GrantPolicyLimitError) as no_end:
+        _plan(_Row(max_idle_period=_DAY), renew=True, config=config)
+    assert no_end.value.field == "expires_at"
+    # An end date beyond the maximum from now stays beyond it (a renewal never shortens).
+    with pytest.raises(GrantPolicyLimitError) as far_end:
+        _plan(
+            _Row(expires_at=_NOW + timedelta(days=30), max_idle_period=_DAY),
+            renew=True,
+            config=config,
+        )
+    assert far_end.value.field == "expires_at"
+    # No idle limit, or one longer than the maximum.
+    with pytest.raises(GrantPolicyLimitError) as no_idle:
+        _plan(
+            _Row(expires_at=_NOW - timedelta(hours=1), renewal_period=_DAY),
+            renew=True,
+            config=config,
+        )
+    assert no_idle.value.field == "max_idle_period"
+    with pytest.raises(GrantPolicyLimitError) as long_idle:
+        _plan(
+            _Row(
+                expires_at=_NOW - timedelta(hours=1),
+                renewal_period=_DAY,
+                max_idle_period=30 * _DAY,
+            ),
+            renew=True,
+            config=config,
+        )
+    assert long_idle.value.field == "max_idle_period"
+
+
+def test_renew_with_overrides_that_bring_the_limits_within_the_maximums_is_allowed() -> None:
+    config = GrantExpiryConfig.model_validate({"max_expires_in": "P1D", "max_idle_period": "P1D"})
+    row = _Row(expires_at=_NOW - timedelta(hours=1), renewal_period=_DAY)
+    change = GrantRenewalPolicy(max_idle_period=_DAY, expires_in=_DAY // 2)
+    values = _plan(row, change, renew=True, config=config).values
+    assert values["max_idle_period"] == _DAY
+    assert values["expires_at"] == _NOW + timedelta(hours=12)
+
+
+def test_renew_within_every_maximum_is_allowed() -> None:
+    config = GrantExpiryConfig.model_validate({"max_expires_in": "P30D", "max_idle_period": "P7D"})
+    row = _Row(expires_at=_NOW - timedelta(hours=1), renewal_period=_DAY, max_idle_period=_DAY)
+    assert _plan(row, renew=True, config=config).values["expires_at"] == _NOW + timedelta(days=1)
 
 
 def test_renew_is_refused_when_the_period_exceeds_a_lowered_maximum() -> None:

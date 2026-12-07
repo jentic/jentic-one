@@ -12,9 +12,11 @@ runs the request through here, so the rule lives in one place:
   refused too.
 - **A renewal** (``:renew``) moves the end date to ``now + renewal_period``
   (:func:`renewed_expiry`), never earlier than the end date the grant already
-  has. A ``renewal_period`` longer than the maximum (the org lowered it after
-  the grant was made) is refused rather than quietly shortened: an operator
-  sets a shorter one with PATCH first.
+  has. A renewal re-checks the binding's whole resulting end date, idle limit
+  and ``renewal_period`` against the current maximums (the org may have set or
+  lowered them after the grant was made), and refuses, writing nothing, rather
+  than quietly shortening: an operator brings the binding within them with
+  PATCH first.
 
 Limits are checked against the server's clock with a few minutes' grace: a
 browser works the end date out from its own clock as the reviewer confirms,

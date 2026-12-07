@@ -153,9 +153,10 @@ def plan_binding_update(
     """Work out what a PATCH (or a ``:renew`` with ``change`` as overrides) writes.
 
     ``before`` is the binding row. Raises :class:`GrantPolicyLimitError` for a
-    value beyond the org's maximums (fields left out are never checked, except
-    that a renewal refuses a ``renewal_period`` longer than the current
-    ``max_expires_in``),
+    value beyond the org's maximums (a PATCH is checked on the fields it sets;
+    a renewal on the binding's whole resulting end date, idle limit and
+    ``renewal_period``, so a binding the org's current maximums no longer allow
+    is refused until an operator brings it within them with PATCH),
     :class:`InvalidBindingChangeError` for values that contradict each other,
     :class:`CredentialBindingStillExpiredError` when the binding would stay
     ended, and :class:`CredentialBindingNoRenewalPeriodError` when a bare
@@ -189,17 +190,29 @@ def plan_binding_update(
         )
     _apply_change(state, change, now=now)
 
-    # The org's maximums apply to what the request sets, never to the rest.
-    sent_end: datetime | Unset | None = UNSET
-    if not isinstance(change.expires_in, Unset) or not isinstance(change.expires_at, Unset):
-        sent_end = state["expires_at"]
-    check_grant_limits(
-        config,
-        now=now,
-        expires_at=sent_end,
-        max_idle_period=change.max_idle_period,
-        renewal_period=change.renewal_period,
-    )
+    if renew:
+        # A renewal re-grants the binding, so the org's current maximums apply to
+        # everything it ends up with, not only to what the request sets: the org
+        # may have set or lowered them since the binding was granted.
+        check_grant_limits(
+            config,
+            now=now,
+            expires_at=state["expires_at"],
+            max_idle_period=state["max_idle_period"],
+            renewal_period=state["renewal_period"],
+        )
+    else:
+        # A PATCH is checked on what it sets, never on the rest.
+        sent_end: datetime | Unset | None = UNSET
+        if not isinstance(change.expires_in, Unset) or not isinstance(change.expires_at, Unset):
+            sent_end = state["expires_at"]
+        check_grant_limits(
+            config,
+            now=now,
+            expires_at=sent_end,
+            max_idle_period=change.max_idle_period,
+            renewal_period=change.renewal_period,
+        )
 
     ended_after = grant_end_reason(_policy(before, state), now=now)
     if ended_after is not None:

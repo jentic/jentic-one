@@ -449,13 +449,16 @@ async def _granted_since(
 async def renewal_denied_at(
     session: AsyncSession, *, agent_id: str, credential_id: str
 ) -> datetime | None:
-    """When a reviewer last denied renewing the binding, if not renewed since.
+    """When a renewal was last denied, or timed out undecided, if not renewed since.
 
-    A denial stands until the owner renews the binding from the console:
-    until then, no new renewal is filed for it. Only a hold filed since the
-    binding was last granted counts: one filed before a console renewal and
-    denied after it (cleared from the inbox, say) asked about access that has
-    been granted again since.
+    No decision in time means denied: a hold that lapsed (``expired``) stands
+    like one a reviewer denied. Either stands until the owner renews the
+    binding from the console: until then, no new renewal is filed for it. Only
+    a hold filed since the binding was last granted counts: one filed before a
+    console renewal and denied after it (cleared from the inbox, say) asked
+    about access that has been granted again since. (A pending hold that a
+    console renewal superseded is expired too, but was filed before that
+    renewal, so it does not count.)
     """
     exists, since = await _granted_since(session, agent_id=agent_id, credential_id=credential_id)
     if not exists:
@@ -464,7 +467,7 @@ async def renewal_denied_at(
         HeldExecution.agent_id == agent_id,
         HeldExecution.credential_id == credential_id,
         HeldExecution.kind == HeldExecutionKind.GRANT_RENEWAL.value,
-        HeldExecution.state == APPROVAL_DENIED,
+        HeldExecution.state.in_((APPROVAL_DENIED, APPROVAL_EXPIRED)),
     )
     if since is not None:
         stmt = stmt.where(HeldExecution.created_at > since)
@@ -511,7 +514,7 @@ class RenewalPendingError(Exception):
 
 
 class RenewalDeniedError(Exception):
-    """A reviewer denied renewing the binding, and it has not been renewed since."""
+    """A renewal was denied or timed out, and the binding has not been renewed since."""
 
     def __init__(self, denied_at: datetime) -> None:
         super().__init__(f"Renewal denied at {denied_at.isoformat()}")
@@ -586,8 +589,9 @@ async def file_hold(
 
     A ``grant_renewal`` hold skips the cap. After the join, a binding that
     already has a pending renewal raises :class:`RenewalPendingError`, and one
-    whose renewal a reviewer denied (and nobody renewed since) raises
-    :class:`RenewalDeniedError`: neither files a second hold.
+    whose renewal a reviewer denied or that timed out undecided (and nobody
+    renewed since) raises :class:`RenewalDeniedError`: neither files a second
+    hold.
     """
     fingerprint = compute_execution_fingerprint(
         agent_id=agent_id,
