@@ -1046,7 +1046,9 @@ class AgentService:
         leaves out takes the tighter of the existing one and the default, and
         a looser one it sets is refused with ``GrantPolicyLimitError``. So a
         second credential for the same API cannot outlast the access its
-        owner gave it. A user's bind is not held this way.
+        owner gave it. Beside a binding with a use count it is refused
+        outright (a second count would add to it). A user's bind is not held
+        this way.
         """
         now = datetime.now(UTC)
         policy = new_grant_policy(
@@ -1079,7 +1081,6 @@ class AgentService:
                 now=now,
                 end_requested=not (isinstance(expires_at, Unset) and isinstance(expires_in, Unset)),
                 idle_requested=not isinstance(max_idle_period, Unset),
-                quota_requested=not isinstance(max_quota, Unset),
             )
             try:
                 binding = await AgentCredentialBindingRepository.bind(

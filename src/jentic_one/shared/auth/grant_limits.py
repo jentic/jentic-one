@@ -281,7 +281,6 @@ def cap_self_bind(
     now: datetime,
     end_requested: bool,
     idle_requested: bool,
-    quota_requested: bool,
 ) -> NewGrantPolicy:
     """Hold an agent's binding of itself within its existing access to the same API.
 
@@ -289,10 +288,15 @@ def cap_self_bind(
     API overlaps the new credential's (from ``guard_binding_write``). An agent
     binding itself a second credential must not outlast what its owner (or an
     earlier approval) gave it, so each limit is held to the tightest one
-    among them, field by field: the end date to the earliest end date, the
-    idle limit to the shortest idle limit, the use count to the fewest uses
-    left. With no such binding there is nothing to hold it to, and ``policy``
-    is returned as it is.
+    among them, field by field: the end date to the earliest end date and the
+    idle limit to the shortest idle limit. With no such binding there is
+    nothing to hold it to, and ``policy`` is returned as it is.
+
+    Beside a binding with a use count the self-bind is refused outright (422
+    on ``max_quota``): a count is its owner saying "this many calls", and a
+    second binding's count would add to it rather than share it, so no cap on
+    the new binding alone can honour it. The agent asks its owner through a
+    connection request instead.
 
     A limit the request left out (``*_requested`` false, including the org's
     defaults when it set none) takes the tighter of its value and the
@@ -304,17 +308,15 @@ def cap_self_bind(
     """
     if not existing:
         return policy
+    if any(counts_uses(p) for p in existing):
+        raise _self_bind_refusal(
+            "This agent's existing access to this API is limited to a number of uses, and "
+            "a second binding would add to them: an agent cannot bind itself another "
+            "credential for this API. Ask your owner to approve one (request_connection)",
+            field="max_quota",
+        )
     end = min((as_utc(p.expires_at) for p in existing if p.expires_at is not None), default=None)
     idle = min((p.max_idle_period for p in existing if p.max_idle_period is not None), default=None)
-    uses = min(
-        (
-            p.quota_remaining if p.quota_remaining is not None else p.max_quota
-            for p in existing
-            if counts_uses(p) and p.max_quota is not None
-        ),
-        default=None,
-    )
-
     expires_at = policy.expires_at
     if end is not None:
         if expires_at is None:
@@ -348,16 +350,6 @@ def cap_self_bind(
                 )
             max_idle_period = idle
 
-    max_quota = policy.max_quota
-    if uses is not None and (max_quota is None or max_quota > uses):
-        if quota_requested:
-            raise _self_bind_refusal(
-                f"This agent's existing access to this API has {uses} "
-                f"use{'' if uses == 1 else 's'} left: set a use count no larger",
-                field="max_quota",
-            )
-        max_quota = uses
-
     renewal_period = policy.renewal_period
     if end is not None:
         left = max(int((end - now).total_seconds()), 1)
@@ -366,6 +358,6 @@ def cap_self_bind(
     return NewGrantPolicy(
         expires_at=expires_at,
         max_idle_period=max_idle_period,
-        max_quota=max_quota,
+        max_quota=policy.max_quota,
         renewal_period=renewal_period,
     )

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from pydantic import SecretStr
@@ -477,6 +478,36 @@ async def test_an_agent_self_bind_cannot_outlast_its_owners_binding(env: Context
         AGENT_ID, credential_id=second, identity=_SELF_BINDING_AGENT, max_quota=1_000_000
     )
     assert await _expires_at(env, second) == as_utc(owner_end)
+
+
+async def test_an_agent_cannot_bind_itself_beside_a_binding_with_a_use_count(
+    env: Context,
+) -> None:
+    """A second binding's uses would add to the first's, so the agent must ask instead."""
+    first = await _bound(env, expires_at=datetime.now(UTC) + timedelta(days=1))
+    async with env.admin_db.transaction() as session:
+        await session.execute(
+            text(
+                "UPDATE agent_credential_bindings SET max_quota = 5, quota_remaining = 2"
+                " WHERE agent_id = :a AND credential_id = :c"
+            ),
+            {"a": AGENT_ID, "c": first},
+        )
+    second = await existing_credential(env, name="Second")
+    service = AgentService(env)
+
+    cases: list[dict[str, Any]] = [{}, {"max_quota": 1}, {"expires_in": 3_600, "max_quota": 1}]
+    for limits in cases:
+        with pytest.raises(GrantPolicyLimitError) as exc:
+            await service.bind_credential(
+                AGENT_ID, credential_id=second, identity=_SELF_BINDING_AGENT, **limits
+            )
+        assert exc.value.field == "max_quota"
+        assert not await is_bound(env, AGENT_ID, second)
+
+    # Its owner may still bind it.
+    await service.bind_credential(AGENT_ID, credential_id=second, identity=OWNER, max_quota=5)
+    assert await is_bound(env, AGENT_ID, second)
 
 
 async def test_an_agent_self_bind_with_no_limits_inherits_its_owners_end_date(

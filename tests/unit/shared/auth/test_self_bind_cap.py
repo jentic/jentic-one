@@ -28,7 +28,6 @@ def _cap(
     *,
     end: bool = False,
     idle: bool = False,
-    quota: bool = False,
 ) -> NewGrantPolicy:
     return cap_self_bind(
         policy,
@@ -36,25 +35,22 @@ def _cap(
         now=NOW,
         end_requested=end,
         idle_requested=idle,
-        quota_requested=quota,
     )
 
 
 def test_with_no_existing_limited_binding_the_policy_is_unchanged() -> None:
     policy = NewGrantPolicy(expires_at=NOW + timedelta(days=90), max_idle_period=None, max_quota=5)
-    assert _cap(policy, [], end=True, quota=True) is policy
+    assert _cap(policy, [], end=True) is policy
 
 
 def test_a_request_that_sets_nothing_inherits_every_existing_limit() -> None:
-    existing = [
-        GrantPolicy(expires_at=OWNER_END, max_idle_period=3_600, max_quota=10, quota_remaining=4)
-    ]
+    existing = [GrantPolicy(expires_at=OWNER_END, max_idle_period=3_600)]
 
     capped = _cap(UNLIMITED, existing)
 
     assert capped.expires_at == OWNER_END
     assert capped.max_idle_period == 3_600
-    assert capped.max_quota == 4
+    assert capped.max_quota is None
     assert capped.renewal_period == DAY
 
 
@@ -134,19 +130,31 @@ def test_a_longer_idle_limit_the_request_set_is_refused() -> None:
     assert exc.value.field == "max_idle_period"
 
 
-def test_a_use_count_is_held_to_the_existing_bindings_uses_left() -> None:
-    existing = [GrantPolicy(max_quota=10, quota_remaining=3)]
+@pytest.mark.parametrize(
+    "policy",
+    [
+        UNLIMITED,
+        NewGrantPolicy(expires_at=None, max_idle_period=None, max_quota=1),
+        NewGrantPolicy(expires_at=NOW + timedelta(hours=1), max_idle_period=60, max_quota=1),
+    ],
+)
+def test_a_self_bind_beside_a_use_count_is_refused_whatever_it_asks(
+    policy: NewGrantPolicy,
+) -> None:
+    """A second binding's uses would add to the first's, so no cap on it alone holds."""
+    existing = [GrantPolicy(expires_at=OWNER_END), GrantPolicy(max_quota=10, quota_remaining=3)]
 
     with pytest.raises(GrantPolicyLimitError) as exc:
-        _cap(
-            NewGrantPolicy(expires_at=None, max_idle_period=None, max_quota=5), existing, quota=True
-        )
-    assert exc.value.field == "max_quota"
+        _cap(policy, existing, end=True)
 
-    kept = _cap(
-        NewGrantPolicy(expires_at=None, max_idle_period=None, max_quota=2), existing, quota=True
-    )
-    assert kept.max_quota == 2
+    assert exc.value.field == "max_quota"
+    assert "request_connection" in exc.value.message
+
+
+def test_a_use_count_the_agent_sets_is_kept_when_no_existing_binding_counts() -> None:
+    policy = NewGrantPolicy(expires_at=None, max_idle_period=None, max_quota=3)
+
+    assert _cap(policy, [GrantPolicy(expires_at=OWNER_END)]).max_quota == 3
 
 
 def test_a_limit_the_request_set_does_not_excuse_one_it_left_out() -> None:
