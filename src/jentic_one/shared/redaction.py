@@ -15,9 +15,9 @@ Two complementary strategies:
   shape.
 * **Value-based** — free-text strings are scanned for embedded auth material
   (``Bearer <token>``, ``Basic <b64>``, compact JWTs, bare platform tokens such
-  as ``jak_``/``at_`` keys, common provider key shapes such as ``sk-`` and
-  ``AKIA`` keys) so a credential that lands in an otherwise-innocuous field (an
-  error message, a URL) is still masked.
+  as ``jak_``/``at_`` keys and ``inv_`` invite tokens, common provider key
+  shapes such as ``sk-`` and ``AKIA`` keys) so a credential that lands in an
+  otherwise-innocuous field (an error message, a URL) is still masked.
 
 Both are applied recursively across nested dicts / lists / tuples so the whole
 ``event_dict`` is covered, not just its top level.
@@ -100,6 +100,13 @@ _VALUE_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (
         re.compile(r"(?<![A-Za-z0-9_-])(jak|jcs|at|rt|rat)_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"),
         rf"\1_{REDACTED}",
+    ),
+    # Invite tokens (``inv_``): the prefix plus 32 random bytes as lowercase,
+    # unpadded base32, exactly 52 characters of ``a-z2-7``. Anyone holding one
+    # can accept the invite, so it is masked like the other platform tokens.
+    (
+        re.compile(r"(?<![A-Za-z0-9_-])inv_[a-z2-7]{52}(?![A-Za-z0-9_-])"),
+        f"inv_{REDACTED}",
     ),
     # Common upstream provider key shapes. ``sk-`` keys (``sk-...``,
     # ``sk-proj-...``, ``sk-ant-...``) need a long body that contains a digit,
