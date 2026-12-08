@@ -49,6 +49,7 @@ _EXPECTED_PUBLIC: frozenset[str] = frozenset(
         "FederationPublishedKeyConfig",
         "FederationSigningKeyConfig",
         "GUARDED_FIELD_SURFACES",
+        "GrantExpiryConfig",
         "HeldExecutionsConfig",
         "IdempotencyConfig",
         "IdpConfig",

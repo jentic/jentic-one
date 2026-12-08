@@ -8,6 +8,7 @@ from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI, Response
@@ -433,6 +434,7 @@ async def test_idempotent_replay_record_has_no_secret(
     monkeypatch.setattr(execute_mod, "validate_upstream_url_async", _validate)
     monkeypatch.setattr(execute_mod, "authorize_execution", _authorize)
     monkeypatch.setattr(execute_mod, "_resolve_credentials", _resolve)
+    monkeypatch.setattr(execute_mod, "_take_use", AsyncMock(return_value=None))
     monkeypatch.setattr(execute_mod, "run_execution", _run_execution)
 
     app = FastAPI()

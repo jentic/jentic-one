@@ -469,6 +469,21 @@ class ExecutionHandler:
             signing = injection.signing
             if injection.server_variables or injected_defaults:
                 upstream_url = await validate_upstream_url_async(upstream_url, self._egress)
+            if (
+                self._credential_injector is not None
+                and identity is not None
+                and injection.credential_id is not None
+            ):
+                # The call is about to go out: only now does it use a quota (once per
+                # job, however many times it is attempted).
+                await self._credential_injector.take_use(
+                    identity=identity,
+                    credential_id=injection.credential_id,
+                    api_vendor=api_vendor or "",
+                    api_name=api_name or "",
+                    api_version=api_version or "",
+                    use_key=job_id,
+                )
 
             status = ExecutionStatus.COMPLETED
             http_status: int | None = None
