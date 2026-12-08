@@ -139,9 +139,9 @@ The outcomes:
   a call, counted from its last use or its last renewal, whichever is later
   (the broker records use about once an hour). Any limit reached ends the
   binding. A binding can also carry a use count (`max_quota`; 1 is single
-  use): every call through the binding takes one use and restarts the idle
-  clock, whether it succeeds or fails (refused by the binding's permission
-  rules, a failed token refresh, an upstream error), and the binding ends when none is left (`quota_remaining` reaches 0). A
+  use): every call that goes out to the upstream takes one use, whatever the
+  upstream answers, and the binding ends when none is left (`quota_remaining`
+  reaches 0). A
   binding with a count is checked on every call, never from a cache. A queued
   (asynchronous) call is charged once per job, however many times the worker
   retries it; the marker that remembers this is kept in the shared-state
@@ -178,7 +178,11 @@ The outcomes:
   A binding's use count is spent by calls that go out to the upstream
   (whatever it answers); a call refused by a permission rule, or that fails
   before sending, takes no use but still counts as an attempt that restarts
-  the idle clock (`last_attempted_use_at`). Under a use count of one, two
+  the idle clock (`last_attempted_use_at`). So the idle limit measures
+  whether the agent has stopped *trying* to use the binding, not whether its
+  calls succeed: an agent that keeps making calls its rules refuse keeps the
+  binding from going idle. Use an end date or a use count to bound access
+  regardless of activity. Under a use count of one, two
   concurrent calls may both refresh a token before one loses the last use.
   An org can set defaults and maximums for these limits in config
   (`grant_expiry.default_expires_in`, `max_expires_in`,
@@ -188,12 +192,13 @@ The outcomes:
   default applies when a request creating a binding sets none of
   `expires_at`, `max_idle_period` and `max_quota`; a maximum refuses
   (`422 grant_policy_limit_exceeded`) a longer limit, or none at all, on every
-  path that creates or renews a binding. A renewal that leaves the end date
-  out keeps it, capped at the maximum from now (or takes the maximum when it
-  has none; one that has passed must be replaced, `422
-  grant_end_date_passed`), and one that leaves the idle limit out keeps its own capped at the idle maximum (or takes
-  the org's default idle limit, or the maximum, when it has none), so renewing
-  a binding made before the org set a maximum brings it under it. `GET /agents/credentials:policy` reports them. With
+  path that creates or renews a binding. A renewal checks the binding's whole
+  resulting end date, idle limit and `renewal_period` against the current
+  maximums and refuses (`422 grant_policy_limit_exceeded`, nothing changed)
+  rather than quietly shortening it, so a binding made before the org set or
+  lowered a maximum is brought within it with `PATCH` first, then renewed.
+  Limits are checked with a few minutes' grace for clock skew, at creation and
+  at renewal alike. `GET /agents/credentials:policy` reports them. With
   `idle_warning` turned on (off by default), the agent's owner is warned in
   the 48 hours before the binding ends: one `credential_grant.expiring` event
   before its end date (for a binding granted for 4 days or more) and one
