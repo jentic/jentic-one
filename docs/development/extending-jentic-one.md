@@ -27,7 +27,10 @@ plug into (the surfaces, the `AppContainer` composition root, the broker's
 | `register_state_backend` | `jentic_one.shared.state` | Register a shared-state backend (rate-limit buckets, circuit counters, `Idempotency-Key` records, auth single-use markers) under a name operators select with `state.backend`. The builder receives a `StateBackendBuildContext` (the `state:` section, whose free-form `options` mapping it validates itself, and the process's surface set) and returns a `SharedStateBackend`. The process builds one backend at app assembly, shares it across every surface it serves, and closes it once at shutdown; an unregistered name fails startup listing the registered ones. `memory` (the default) and `redis` (deprecated) are built in. Prove it with `BaseStateBackendContract`. |
 | `register_access_filter_provider` | `jentic_one.control.scoping.filters` | OR an extra read-only visibility clause into control-surface read filters (`include_shared=True` call sites only; writes stay owner-scoped). Any table the clause references must be readable by the control DB role. Inspect registered providers via `access_filter_providers()`. |
 | `register_user_deleted_hook` | `jentic_one.admin.services.user_hooks` | Run an async `fn(ctx, user_id, identity)` after a user delete commits, e.g. to clean up the extension's own per-user rows. Hooks run inside the delete request, each bounded by `USER_DELETED_HOOK_TIMEOUT_S` (10 s). Best effort, not durable: a hook that raises or times out is logged, counted (`admin.user_deleted_hook.failures`) and skipped, and nothing retries it automatically. Hooks must be idempotent: deleting an already-deleted user runs them again. |
-| `jentic_one.composition` | `jentic_one.composition` | Public composition and CLI entrypoints (`build_app`, `build_context`, `build_default_container`, `expand_allowed_dbs`, `run_cli`) that assemble an `AppContainer`, `Context`, and `FastAPI` app through the same path `jentic-one serve` uses. |
+| `jentic_one.composition` | `jentic_one.composition` | Public composition and CLI entrypoints (`build_app`, `build_context`, `build_default_container`, `expand_allowed_dbs`, `run_cli`) that assemble an `AppContainer`, `Context`, and `FastAPI` app through the same path `jentic-one serve` uses. `build_app(ctx, apps, container=...)` uses your `AppContainer` for the combined app (any `apps` list of two or more surfaces) and hands it to every standalone surface factory that accepts one (`control`, `auth`, `broker`), and still runs the composition root's post-build wiring (such as the broker's registry resolver). On a standalone `registry` or `admin` process, whose factory takes no container, the container's extra routers and installers are mounted on the default app. |
+| Broker caller identity | `jentic_one.broker.web.deps.require_broker_identity` (validator: `app.state.broker_token_validator`) | Authenticate a request on an extra router mounted on the standalone broker exactly as the broker's own routes do: the same `jak_` keys, opaque `at_` tokens and trusted-issuer JWTs, with the same caches and revocation. Use the dependency, or call `await app.state.broker_token_validator.validate(credential)` (returns an `Identity`, raises `TokenValidationError`). |
+| `jentic_one.control.credentials_seam` | `jentic_one.control.credentials_seam` (drift guard: `tests/arch/test_credentials_seam_public_api.py`) | Read a stored credential's header (`get_credential_header`), create, update and delete credentials your extension manages (`create_managed_credential`, `update_managed_credential`, `delete_managed_credential`), and attach one of them to an outgoing `httpx.Request` (`apply_credential`, scoped to your `ManagedBy` marker). No function returns decrypted material. Re-exports the payload types and the `Credential` ORM class, so an extension imports nothing internal. See [Managed credentials](#managed-credentials). |
+| `registerManagedByRenderer` | `ui/src/shared/credentials/components` (`managedBy.tsx`) | Render the badge for credentials managed by your extension's kind; unregistered kinds show "Managed by <kind>". See [Managed credentials](#managed-credentials). |
 | `jentic_one.testing` | `jentic_one.testing` | Compliance base classes that prove your implementations honor the seam contracts. |
 | `jentic_one.testing.introspect` | `jentic_one.testing.introspect` | Read-only route, MCP tool, and scoping introspection (`build_app`, `route_facts`, `mcp_tool_facts`, `scoped_tables`, `access_filter_providers`, `RouteFact`, `McpToolFact`, `ScopedTable`, `INTROSPECTION_SCHEMA`) for downstream architecture and security gates. |
 | `pkg/core.AppContainer` | `cli/pkg/core` (Go) | Compose your own CLI binary with extra command groups. |
@@ -250,6 +253,64 @@ def build_broker_app(ctx: Context):
     return app
 ```
 
+#### Extra routers on the standalone broker
+
+To serve your own routes from the broker process (next to its forward proxy),
+put them on the container and build the app through `jentic_one.composition`.
+`build_app` hands the container to the broker's factory and installs the
+registry resolver itself, so it replaces the manual wiring above:
+
+```python
+from fastapi import APIRouter, Depends
+
+from jentic_one.broker.web.deps import require_broker_identity
+from jentic_one.composition import build_app, build_context
+from jentic_one.shared.auth.identity import Identity
+from jentic_one.shared.config import load_config
+from jentic_one.shared.web.container import AppContainer
+
+my_router = APIRouter()
+
+
+@my_router.get("/status")
+async def status(identity: Identity = Depends(require_broker_identity)) -> dict[str, str]:
+    return {"caller": identity.sub}
+
+
+config = load_config()
+ctx = build_context(config, ["broker"])
+container = AppContainer(ctx=ctx, extra_routers=[(my_router, "/my-ext", ["my-ext"])])
+app = build_app(ctx, ["broker"], container=container)
+```
+
+Starlette matches routes in registration order and the broker's root
+`/{upstream_url:path}` catch-all matches every path, so `create_surface_app`
+includes the catch-all **after** the container's extra routers: `/my-ext/status`
+answers from your router, and every other path still reaches the proxy. Give
+your routes a prefix that no upstream host can collide with, because a path
+you claim is no longer proxied.
+
+`require_broker_identity` reads the credential the same way the broker's
+routes do (the `x-jentic-api-key` header, then `Authorization: Bearer`) and
+validates it with `app.state.broker_token_validator`, the broker's composite
+validator (agent API keys, opaque access tokens and trusted-issuer JWTs,
+behind short-TTL caches the broker invalidates on revocation). A missing or
+invalid credential answers the standard 401 problem. To validate a credential
+you hold outside a FastAPI dependency (for example one forwarded in another
+header), call the validator directly:
+
+```python
+from jentic_one.shared.auth.errors import TokenValidationError
+
+try:
+    identity = await request.app.state.broker_token_validator.validate(credential)
+except TokenValidationError:
+    ...  # refuse: unknown, revoked, expired or inactive
+```
+
+The validator exists only on the standalone broker app; control-plane
+surfaces verify callers with their own `app.state.verify_token` chain.
+
 ### 3. Prove your implementations comply with the seam contracts
 
 `runtime_checkable` Protocols only validate method *presence* — an
@@ -342,6 +403,146 @@ stays one-directional, so an alternate binary composes its own tree without an
 import cycle). Migration ordering is **not** modelled in Go — the CLI only
 invokes the Python runner, which owns `DB_TARGETS` and its upgrade/rollback
 order.
+
+## Managed credentials
+
+An extension that keeps credentials of its own (for example, one per object it
+manages) stores them as ordinary credentials **managed by** that object, through
+`jentic_one.control.credentials_seam`. Its routes and services never import
+`jentic_one.control.core`, `repos` or `services`.
+
+```python
+from jentic_one.control.credentials_seam import (
+    APIReference,
+    CredentialCreate,
+    CredentialType,
+    CredentialUpdate,
+    ManagedBy,
+    apply_credential,
+    create_managed_credential,
+    delete_managed_credential,
+    update_managed_credential,
+)
+
+marker = ManagedBy(kind="my_ext_connection", ref=connection_id)
+
+header = await create_managed_credential(
+    ctx,
+    CredentialCreate(
+        type=CredentialType.API_KEY,
+        name="Upstream key",
+        api=APIReference(vendor="api.example.com", name="", version=""),
+        key=secret,
+        location="header",
+        field_name="X-Api-Key",
+    ),
+    identity=identity,  # becomes the credential's owner (created_by)
+    managed_by=marker,
+)
+
+# Rotate in place: same id, audited with `key_rotated`, broker caches invalidated.
+await update_managed_credential(
+    ctx,
+    header.id,
+    CredentialUpdate(type=CredentialType.API_KEY, key=new_secret),
+    identity=identity,
+    managed_by=marker,
+)
+
+# Use it — only after your own authorization decided the caller may. Build the
+# request completely, apply the credential last, and send without redirects.
+request = client.build_request("GET", "https://api.example.com/v1/items")
+request = await apply_credential(
+    ctx, header.id, request, managed_by=marker, expected_type=CredentialType.API_KEY
+)
+response = await client.send(request, follow_redirects=False)
+
+await delete_managed_credential(ctx, header.id, identity=identity, managed_by=marker)
+```
+
+The marker (`ManagedBy(kind, ref)`, columns `credentials.managed_by_kind` and
+`managed_by_ref`) is **set only at creation, only through the seam, and never
+changes**. No HTTP request model accepts it; a `managed_by` field in a
+`POST /credentials` body is ignored. API responses show it read-only as
+`managed_by: {kind, ref} | null`. It is unrelated to the provider-level `managed`
+flag of `GET /credentials/providers` (Pipedream-style providers).
+
+A managed credential:
+
+- **cannot be bound to an agent**: `POST /agents/{id}/credentials` returns
+  `409 credential_managed`, it is never offered as an existing credential in a
+  connect session, and the UI binding pickers leave it out;
+- **is never resolved by the broker for an agent call**, even when named with
+  `Jentic-Credential-Id` (that resolves as not found); the extension applies it
+  through the seam instead (`apply_credential`);
+- **is changed only by its extension**: `PATCH` and `DELETE /credentials/{id}`
+  return `409 credential_managed`, except that an `org:admin` may still `DELETE`
+  it (the way out when its managing object is gone). An OAuth reconnect,
+  `POST /credentials/{id}/connect`, returns `409 credential_managed` for everyone,
+  and a connect flow begun before the credential was managed stores no grant on
+  it: the callback (or the device-flow poll) re-checks the marker before it
+  writes. The seam's update and
+  delete refuse a marker the credential does not carry (`CredentialManagedError`).
+
+Create, update and delete run through the same `CredentialService` as the HTTP
+API: validation, owner scoping (a non-admin `identity` may change only the
+credentials it created), the audit records (the marker is in the snapshots; a
+secret rotation adds `*_rotated` markers, never the value) and broker cache
+invalidation are identical.
+
+**Using a managed credential: `apply_credential`.** The seam never hands out
+decrypted material. `apply_credential(ctx, credential_id, request, *, managed_by,
+expected_type)` takes an `httpx.Request` and returns a **new** one with the
+credential applied; the input request is never changed and its `extensions`
+carry over. `expected_type` is `CredentialType.API_KEY` or
+`CredentialType.SIGV4` (any other type raises `ValueError`):
+
+- an **API key** goes in the header, query parameter or cookie stored with it,
+  exactly where the broker would put it (default: the `Authorization` header). A
+  caller query parameter or cookie with the same name is replaced; the other
+  query segments are kept byte-exact;
+- a **SigV4** credential signs the final method, URL and body (the body is read
+  into memory once, so very large streamed uploads are not supported) and adds
+  `x-amz-security-token` for a session token.
+
+**It is scoped to your marker.** Only a credential whose stored marker equals
+`managed_by` in both `kind` and `ref` is applied. A missing id, an unmanaged
+credential and one managed by any other marker all raise the same
+`CredentialUnavailableError` with reason `"not found"`, before any other check,
+so a caller-supplied id cannot reach another user's credential or learn whether
+it exists. `managed_by=None` raises `TypeError`. For your own credential the
+error names the reason: `inactive`, `not connected`, `not a <type> credential`,
+`no stored key(s)` or `decryption failed`. The marker check does not decide who
+may use *your* credential: authorize your own caller before calling it. It is a
+Python API with no route. The design and its trade-offs are in the
+[credential material seam plan](../plans/issue-2155-credential-material-seam.md).
+
+**Retries and redirects.** Apply the credential last: any change to a SigV4
+request after `apply_credential` breaks the signature (the upstream answers
+403). Call it again on the original request for every retry, so each attempt
+gets a fresh `x-amz-date`, as the broker does. httpx keeps a custom header such
+as `X-Api-Key` on a cross-origin redirect, so send with
+`follow_redirects=False`, or re-apply the credential for each hop you choose to
+follow. A URL with userinfo (`user:pass@host`) raises `ValueError`. The key is
+sent to whatever URL you build: send it only to the API it belongs to.
+
+The seam never caches or logs the plaintext. `CredentialHeader.revision` (the
+row's `updated_at`) moves on every persisted change, including a rotation, so it
+can key a cache of anything you derive from the credential.
+
+In the UI, register a badge for your kind once, at import time:
+
+```tsx
+import { registerManagedByRenderer } from '@/shared/credentials/components';
+
+registerManagedByRenderer('my_ext_connection', ({ managedBy }) => (
+    <MyConnectionLink connectionId={managedBy.ref} />
+));
+```
+
+The credential cards show it; an unregistered kind shows the fallback
+"Managed by my ext connection". The edit sheet and the delete confirm (for a
+non-admin) show where the credential is managed instead of a form.
 
 ## Unknown config keys fail loudly
 

@@ -25,6 +25,40 @@ function renderGroup(credentials: Credential[]) {
 }
 
 describe('CredentialGroupCard', () => {
+	it('says every row can be bound only when none is managed', () => {
+		const api = { vendor: 'airlabs.co', name: 'default', version: '' };
+		const managedBy = { kind: 'example_connection', ref: 'conn_one' };
+		const { unmount } = renderGroup([
+			makeMockCredential({ name: 'One', api }),
+			makeMockCredential({ name: 'Two', api }),
+		]);
+		expect(screen.getByTestId('credential-group')).toHaveTextContent(
+			/Any of these can be bound to an agent/,
+		);
+		unmount();
+
+		const mixed = renderGroup([
+			makeMockCredential({ name: 'One', api }),
+			makeMockCredential({ name: 'Two', api, managed_by: managedBy }),
+		]);
+		const mixedGroup = screen.getByTestId('credential-group');
+		expect(mixedGroup).toHaveTextContent(
+			/Any of these except the managed ones can be bound to an agent/,
+		);
+		expect(mixedGroup).not.toHaveTextContent(/Any of these can be bound/);
+		mixed.unmount();
+
+		renderGroup([
+			makeMockCredential({ name: 'One', api, managed_by: managedBy }),
+			makeMockCredential({ name: 'Two', api, managed_by: managedBy }),
+		]);
+		const managedGroup = screen.getByTestId('credential-group');
+		expect(managedGroup).toHaveTextContent(
+			/These are managed by an extension and can’t be bound to an agent\./,
+		);
+		expect(managedGroup).not.toHaveTextContent(/you choose which/);
+	});
+
 	it('shows the full API reference in a tooltip when the API line is cut off, with no native title', async () => {
 		const api = {
 			vendor: 'very-long-vendor-name.example.com',
