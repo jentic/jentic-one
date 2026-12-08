@@ -364,6 +364,7 @@ export function HeldCallReview({
 							binding={call.renewal ?? null}
 							canRenew={call.renewal?.can_renew ?? false}
 							renewElsewhere={call.renewal?.renew_on_decide === false}
+							expiresAt={call.expires_at}
 							pending={
 								inFlight !== null || advancing !== null || renewBinding.isPending
 							}

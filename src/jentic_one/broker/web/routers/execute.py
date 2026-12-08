@@ -36,9 +36,11 @@ from jentic_one.broker.adapters.runners.base import (
     UpstreamRunner,
 )
 from jentic_one.broker.core.directives import (
+    AgentDirective,
     approval_pending_limit_directive,
     held_execution_directive,
     insecure_upstream_scheme_directive,
+    renewal_refused_directive,
     request_override_not_allowed_directive,
     switch_toolkit_directive,
 )
@@ -1435,13 +1437,17 @@ def _renewable(ctx: Context, identity: Identity, exc: CredentialBindingExpiredEr
 
 
 def _renewal_refusal(
-    exc: CredentialBindingExpiredError, *, detail: str, extra: dict[str, object]
+    exc: CredentialBindingExpiredError,
+    *,
+    detail: str,
+    extra: dict[str, object],
+    directive: AgentDirective | None = None,
 ) -> CredentialBindingExpiredError:
     """The ended binding's 403, saying why no renewal was filed this time."""
     refusal = CredentialBindingExpiredError(
         f"{exc.detail}; {detail}",
         extra={**exc.extra, **extra},
-        directive=exc.directive,
+        directive=directive or exc.directive,
         instance=exc.instance,
     )
     refusal.ended_credential_id = exc.ended_credential_id
@@ -1575,13 +1581,27 @@ async def _hold_call(
             ) from exc
         except RenewalDeniedError as exc:
             assert ended is not None
+            when = exc.denied_at.strftime("%Y-%m-%d %H:%M UTC")
             raise _renewal_refusal(
                 ended,
                 detail=(
-                    f"renewing it was denied on {exc.denied_at.strftime('%Y-%m-%d %H:%M UTC')}"
-                    " and only the operator can renew it now"
+                    f"the request to renew it timed out unanswered on {when}, which counts "
+                    "as denied"
+                    if exc.timed_out
+                    else f"renewing it was denied on {when}"
+                )
+                + ": no new renewal can be requested, and only the owner can renew it now, "
+                "from the console",
+                extra={
+                    "renewal_denied_at": exc.denied_at.isoformat(),
+                    "renewal_refusal": "timed_out" if exc.timed_out else "denied",
+                },
+                directive=renewal_refused_directive(
+                    vendor=ctx_req.api_vendor or "",
+                    name=ctx_req.api_name or "",
+                    version=ctx_req.api_version or "",
+                    timed_out=exc.timed_out,
                 ),
-                extra={"renewal_denied_at": exc.denied_at.isoformat()},
             ) from exc
         except PendingApprovalLimitError as exc:
             raise ApprovalPendingLimitError(

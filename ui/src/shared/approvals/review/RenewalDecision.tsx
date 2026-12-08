@@ -16,6 +16,10 @@
  * Where the deployment can't tell who may renew from here (`renewElsewhere`),
  * everyone sees the choices, and the renewal itself says if they may not.
  *
+ * Denying, or leaving it undecided until it expires, is final for the agent:
+ * it can't ask for this access again until someone renews it from the
+ * agent's access panel. `RenewalFinalNote` says so beside the buttons.
+ *
  * `AccessEndedSection` says why the access ended and when the agent last attempted a call,
  * above the request in the review pop-up.
  */
@@ -88,6 +92,8 @@ export interface RenewalDecisionProps {
 	 * known once it is tried.
 	 */
 	renewElsewhere?: boolean;
+	/** When the hold lapses undecided (`expires_at`), which counts as a denial. */
+	expiresAt?: string | null;
 	pending: boolean;
 	onDeny: (reason: string) => void;
 	onRenew: (policy: RenewalPolicyBody, run: boolean, reason: string) => void;
@@ -100,6 +106,7 @@ export function RenewalDecision({
 	binding,
 	canRenew: viewerMayRenew,
 	renewElsewhere = false,
+	expiresAt = null,
 	pending,
 	onDeny,
 	onRenew,
@@ -240,6 +247,7 @@ export function RenewalDecision({
 					className="mt-1"
 				/>
 			</div>
+			{!live && <RenewalFinalNote agentName={agentName} expiresAt={expiresAt} />}
 			<div className="flex flex-wrap gap-3">
 				<Button
 					type="button"
@@ -295,6 +303,31 @@ export function RenewalDecision({
 }
 
 export { isRenewalCall };
+
+/**
+ * Denying a renewal, or letting it expire, is final for the agent: it is told
+ * it cannot ask again, so the reviewer is told too, before deciding.
+ */
+export function RenewalFinalNote({
+	agentName,
+	expiresAt,
+}: {
+	agentName: string;
+	expiresAt?: string | null;
+}) {
+	const lapses = expiresAt && !Number.isNaN(Date.parse(expiresAt)) ? expiresAt : null;
+	return (
+		<p className="text-foreground-sub text-[13px]" data-testid="renewal-final-note">
+			Denying is final: <UserText>{agentName}</UserText> can&apos;t ask for this access again.
+			Only renewing it from the agent&apos;s access panel restores it.{' '}
+			{lapses ? (
+				<>If nobody decides by {formatTimestamp(lapses)}, it counts as denied.</>
+			) : (
+				'If nobody decides before it expires, it counts as denied.'
+			)}
+		</p>
+	);
+}
 
 /** Why an ended binding ended: "End date passed 3d ago", "Unused for 14 days", "Already used once". */
 export function endedText(renewal: RenewalContext): string {

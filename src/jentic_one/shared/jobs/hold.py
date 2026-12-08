@@ -27,6 +27,7 @@ from jentic_one.admin.core.schema.held_executions import HeldExecution
 from jentic_one.admin.core.schema.job_results import JobResult
 from jentic_one.admin.core.schema.jobs import Job
 from jentic_one.admin.repos.audit_repo import AuditRepository
+from jentic_one.shared.auth.expiry import as_utc
 from jentic_one.shared.db.locks import advisory_xact_lock
 from jentic_one.shared.db.utils import db_now
 from jentic_one.shared.events import emit_event_best_effort, summary_label, summary_text
@@ -81,11 +82,20 @@ _HELD_THEN_POLL = (
     "re-send the call."
 )
 
+#: What a denied or lapsed renewal means for the agent: it is the last ask.
+_RENEWAL_IS_FINAL = (
+    "If your owner denies this renewal, or nobody decides it before expires_at, you "
+    "cannot ask for renewal again: only your owner can renew your access, from the "
+    "console. "
+)
+
 #: What the agent is told with the 202 for a call held because its access ended.
 GRANT_RENEWAL_AGENT_DIRECTIVE = (
     "Your access to this API has ended, so this call is held and your owner has been "
     "asked to renew it. Most important: show the user the review_url, since they "
-    "cannot renew it without that link, and end your turn so they see it. Do not call "
+    "cannot renew it without that link, and end your turn so they see it. "
+    + _RENEWAL_IS_FINAL
+    + "Do not call "
     "get_execution_result until the user replies; then call it once with "
     "held_execution_id. It waits up to 30 seconds (timeout, at most 30). If it is "
     "still held, show the user the review_url again and end your turn again. Do not "
@@ -446,10 +456,18 @@ async def _granted_since(
     return True, binding.renewed_at or binding.bound_at
 
 
-async def renewal_denied_at(
+@dataclass(frozen=True, slots=True)
+class RefusedRenewal:
+    """The binding's last renewal hold that was denied or timed out."""
+
+    decided_at: datetime
+    timed_out: bool
+
+
+async def refused_renewal(
     session: AsyncSession, *, agent_id: str, credential_id: str
-) -> datetime | None:
-    """When a renewal was last denied, or timed out undecided, if not renewed since.
+) -> RefusedRenewal | None:
+    """The last renewal denied, or timed out undecided, if not renewed since.
 
     No decision in time means denied: a hold that lapsed (``expired``) stands
     like one a reviewer denied. Either stands until the owner renews the
@@ -463,16 +481,26 @@ async def renewal_denied_at(
     exists, since = await _granted_since(session, agent_id=agent_id, credential_id=credential_id)
     if not exists:
         return None
-    stmt = select(func.max(HeldExecution.decided_at)).where(
-        HeldExecution.agent_id == agent_id,
-        HeldExecution.credential_id == credential_id,
-        HeldExecution.kind == HeldExecutionKind.GRANT_RENEWAL.value,
-        HeldExecution.state.in_((APPROVAL_DENIED, APPROVAL_EXPIRED)),
+    stmt = (
+        select(HeldExecution.decided_at, HeldExecution.state)
+        .where(
+            HeldExecution.agent_id == agent_id,
+            HeldExecution.credential_id == credential_id,
+            HeldExecution.kind == HeldExecutionKind.GRANT_RENEWAL.value,
+            HeldExecution.state.in_((APPROVAL_DENIED, APPROVAL_EXPIRED)),
+            HeldExecution.decided_at.is_not(None),
+        )
+        .order_by(HeldExecution.decided_at.desc())
+        .limit(1)
     )
     if since is not None:
         stmt = stmt.where(HeldExecution.created_at > since)
-    denied: datetime | None = (await session.execute(stmt)).scalar_one_or_none()
-    return denied
+    row = (await session.execute(stmt)).first()
+    if row is None:
+        return None
+    return RefusedRenewal(
+        decided_at=as_utc(row.decided_at), timed_out=row.state == APPROVAL_EXPIRED
+    )
 
 
 async def _retire_superseded_renewal(
@@ -514,11 +542,18 @@ class RenewalPendingError(Exception):
 
 
 class RenewalDeniedError(Exception):
-    """A renewal was denied or timed out, and the binding has not been renewed since."""
+    """A renewal was denied or timed out, and the binding has not been renewed since.
 
-    def __init__(self, denied_at: datetime) -> None:
-        super().__init__(f"Renewal denied at {denied_at.isoformat()}")
+    ``timed_out`` tells a lapse (no decision before the hold's deadline) from
+    a reviewer's denial; both stand until the owner renews the binding.
+    """
+
+    def __init__(self, denied_at: datetime, *, timed_out: bool = False) -> None:
+        super().__init__(
+            f"Renewal {'timed out' if timed_out else 'denied'} at {denied_at.isoformat()}"
+        )
         self.denied_at = denied_at
+        self.timed_out = timed_out
 
 
 #: Namespace of the per-agent advisory lock that serialises hold filing.
@@ -621,9 +656,9 @@ async def file_hold(
         waiting = await pending_renewal(session, agent_id=agent_id, credential_id=credential_id)
         if waiting is not None:
             raise RenewalPendingError(str(waiting.id))
-        denied = await renewal_denied_at(session, agent_id=agent_id, credential_id=credential_id)
-        if denied is not None:
-            raise RenewalDeniedError(denied)
+        refused = await refused_renewal(session, agent_id=agent_id, credential_id=credential_id)
+        if refused is not None:
+            raise RenewalDeniedError(refused.decided_at, timed_out=refused.timed_out)
     else:
         pending = await count_pending_by_agent(session, agent_id)
         if pending >= max_pending:
@@ -708,11 +743,27 @@ def _approval_problem(
     return body
 
 
-def approval_denied_problem(approval_id: str, reason: str | None) -> dict[str, Any]:
-    """Result body for a held job a reviewer denied."""
+#: Appended to a denied or lapsed renewal hold's result: no second renewal is filed.
+_RENEWAL_CLOSED = (
+    ". While your access stays ended you cannot ask for renewal again: only your "
+    "owner can renew it, from the console. Tell the user, and do not re-send the call "
+    "until they have"
+)
+
+
+def approval_denied_problem(
+    approval_id: str, reason: str | None, *, renewal: bool = False
+) -> dict[str, Any]:
+    """Result body for a held job a reviewer denied.
+
+    For a ``grant_renewal`` hold (``renewal``) it says that the denial stands:
+    the agent cannot file another renewal until its owner renews the binding.
+    """
     detail = "A reviewer denied this held execution"
     if reason:
         detail = f"{detail}: {reason}"
+    if renewal:
+        detail += _RENEWAL_CLOSED
     return _approval_problem(
         type=APPROVAL_DENIED_TYPE,
         title="Execution approval denied",
@@ -736,12 +787,21 @@ def renewed_without_run_problem(approval_id: str) -> dict[str, Any]:
     )
 
 
-def approval_expired_problem(approval_id: str) -> dict[str, Any]:
-    """Result body for a held job whose approval window lapsed undecided."""
+def approval_expired_problem(approval_id: str, *, renewal: bool = False) -> dict[str, Any]:
+    """Result body for a held job whose approval window lapsed undecided.
+
+    For a ``grant_renewal`` hold (``renewal``) it says that the lapse counts as
+    a denial while the access stays ended. (A renewal hold a console renewal
+    superseded is expired too; the access is live again then, so the
+    condition reads true either way.)
+    """
+    detail = "No reviewer decided this held execution before its approval expired"
+    if renewal:
+        detail += _RENEWAL_CLOSED
     return _approval_problem(
         type=APPROVAL_EXPIRED_TYPE,
         title="Execution approval expired",
-        detail="No reviewer decided this held execution before its approval expired",
+        detail=detail,
         approval_id=approval_id,
         state=APPROVAL_EXPIRED,
     )
@@ -847,16 +907,19 @@ async def _expire_pending(
             HeldExecution.method,
             HeldExecution.path,
             HeldExecution.trace_id,
+            HeldExecution.kind,
         )
         .execution_options(synchronize_session=False)
     )
     expired = list(result.all())
     names = await _agent_names(session, {row.agent_id for row in expired})
-    for approval_id, job_id, agent_id, method, path, trace_id in expired:
+    for approval_id, job_id, agent_id, method, path, trace_id, kind in expired:
         await fail_held_job(
             session,
             job_id=job_id,
-            problem=approval_expired_problem(approval_id),
+            problem=approval_expired_problem(
+                approval_id, renewal=kind == HeldExecutionKind.GRANT_RENEWAL.value
+            ),
             error="approval expired",
         )
         actor_type = _filer_actor_type(agent_id)

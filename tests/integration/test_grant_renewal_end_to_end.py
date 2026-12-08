@@ -295,6 +295,8 @@ async def test_approving_a_renewal_renews_the_binding_and_runs_the_call(
     assert envelope["agent_directive"]["human_readable_instruction"] == (
         GRANT_RENEWAL_AGENT_DIRECTIVE
     )
+    # It warns up front that a denial or a lapse is the last ask.
+    assert "you cannot ask for renewal again" in GRANT_RENEWAL_AGENT_DIRECTIVE
 
     # The same call again joins the hold; a different one gets the 403 with its link.
     assert (await _call(ctx, parties.agent))["held_execution_id"] == held_id
@@ -402,13 +404,22 @@ async def test_a_denied_renewal_refuses_calls_until_the_owner_renews(
         decided = await client.post(
             f"/executions/holds/{held_id}:decide", json={"decision": "deny"}
         )
-    assert decided.status_code == 200, decided.text
+        assert decided.status_code == 200, decided.text
+        result = await client.get(f"/executions/holds/{held_id}/result")
     assert (await _binding(ctx)).expires_at is not None
+    # The agent polling its held call learns the denial stands.
+    assert "cannot ask for renewal again" in result.json()["detail"]
 
     with pytest.raises(CredentialBindingExpiredError) as refused:
         await _call(ctx, parties.agent, body=b'{"amount": 2}')
     assert "denied on" in refused.value.detail
+    assert "only the owner can renew it now, from the console" in refused.value.detail
     assert refused.value.extra["renewal_denied_at"]
+    assert refused.value.extra["renewal_refusal"] == "denied"
+    directive = refused.value.directive
+    assert directive is not None
+    assert directive.parameters["renewal"] == "denied"
+    assert "cannot ask for renewal again" in directive.human_readable_instruction
 
     # The owner renews from the console; when it ends again, a new renewal is filed.
     async with ctx.admin_db.transaction() as session:
@@ -519,8 +530,14 @@ async def test_a_renewal_hold_past_its_window_but_not_yet_swept_counts_as_denied
 
     with pytest.raises(CredentialBindingExpiredError) as refused:
         await _call(ctx, parties.agent, body=b'{"amount": 2}')
-    assert "denied on" in refused.value.detail
+    # Said as what happened: nobody answered, which counts as a denial.
+    assert "timed out unanswered on" in refused.value.detail
+    assert "counts as denied" in refused.value.detail
     assert refused.value.extra["renewal_denied_at"]
+    assert refused.value.extra["renewal_refusal"] == "timed_out"
+    directive = refused.value.directive
+    assert directive is not None
+    assert "timed out" in directive.human_readable_instruction
     # The refusal rolls back the filing transaction, so the lapsed hold is left for the
     # sweep, and no second hold was filed beside it.
     async with ctx.admin_db.session() as session:
@@ -544,6 +561,10 @@ async def test_a_timed_out_renewal_hold_is_denied_until_the_owner_renews(
     await _lapse(ctx, held_id)
     async with ctx.admin_db.transaction() as session:
         assert await expire_lapsed_approvals(session) == 1
+    async with _admin_client(ctx, parties.owner) as client:
+        result = await client.get(f"/executions/holds/{held_id}/result")
+    assert result.json()["type"].endswith("approval_expired")
+    assert "cannot ask for renewal again" in result.json()["detail"]
 
     # The agent asks again: no new hold, whichever call it makes.
     for amount in (2, 3):

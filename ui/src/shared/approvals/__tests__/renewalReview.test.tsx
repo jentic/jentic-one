@@ -343,6 +343,48 @@ describe('review pop-up on a call held because access ended', () => {
 	});
 });
 
+describe('a denied or expired renewal is final for the agent', () => {
+	it('says before deciding that denying, or letting it expire, is final', async () => {
+		seedRenewal('held_renew', true);
+		renderHost('/agents?review=held_renew');
+
+		const dialog = await screen.findByRole('dialog', { name: 'Review call' });
+		const note = await within(dialog).findByTestId('renewal-final-note');
+		expect(note).toHaveTextContent(
+			/^Denying is final: billing-ops can.t ask for this access again\. Only renewing it from the agent.s access panel restores it\. If nobody decides by .+, it counts as denied\.$/u,
+		);
+	});
+
+	it('says a denied renewal leaves only the access panel', async () => {
+		Object.assign(seedRenewal('held_renew', true), {
+			state: 'denied',
+			decided_by: 'usr_owner',
+			decided_at: minutesAgo(1),
+		});
+		renderHost('/agents?review=held_renew');
+
+		const dialog = await screen.findByRole('dialog', { name: 'Review call' });
+		expect(await within(dialog).findByTestId('renewal-denied-final')).toHaveTextContent(
+			/^billing-ops can.t ask for this access again: only renewing it from the agent.s access panel restores it\.$/u,
+		);
+		expect(within(dialog).queryByText(/nothing left to do/)).toBeNull();
+	});
+
+	it('says an expired renewal counts as denied, not that the agent can ask again', async () => {
+		Object.assign(seedRenewal('held_renew', true), {
+			state: 'expired',
+			expires_at: minutesAgo(1),
+		});
+		renderHost('/agents?review=held_renew');
+
+		const dialog = await screen.findByRole('dialog', { name: 'Review call' });
+		const text = await within(dialog).findByTestId('renewal-expired-final');
+		expect(text).toHaveTextContent(/counts as denying the renewal/);
+		expect(text).toHaveTextContent(/billing-ops can.t ask for this access again/u);
+		expect(within(dialog).queryByText(/can ask again if it still needs to/)).toBeNull();
+	});
+});
+
 describe('re-granting access in the dev mock', () => {
 	it('renews the binding itself, so the console stops showing it as ended', async () => {
 		seedRenewal('held_renew', true);

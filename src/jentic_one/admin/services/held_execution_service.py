@@ -361,7 +361,11 @@ class HeldExecutionService:
                     body=(
                         renewed_without_run_problem(approval_id)
                         if approve
-                        else approval_denied_problem(approval_id, body.reason)
+                        else approval_denied_problem(
+                            approval_id,
+                            body.reason,
+                            renewal=updated.kind == HeldExecutionKind.GRANT_RENEWAL.value,
+                        )
                     ),
                     content_type=PROBLEM_CONTENT_TYPE,
                     created_by=identity.sub,
