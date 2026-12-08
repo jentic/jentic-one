@@ -22,6 +22,9 @@ from jentic_one.shared.redaction import redact_event, redact_url_query
 
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="")
 
+#: structlog context keys :func:`bind_request_actor` adds for the rest of a request.
+_ACTOR_CONTEXT_KEYS = ("actor_type", "actor_id")
+
 _REQUEST_ID_MAX_LENGTH = 128
 _REQUEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9\-_]+$")
 
@@ -242,6 +245,18 @@ def _install_aborted_response_filter() -> None:
         error_logger.addFilter(_AbortedResponseFilter())
 
 
+def bind_request_actor(actor_type: str, actor_id: str) -> None:
+    """Tag every later log line of the current request with its authenticated caller.
+
+    Called by the identity dependencies once a credential verifies, so the
+    request's log lines carry ``actor_type`` and ``actor_id`` next to their
+    ``request_id``. :class:`RequestIDMiddleware` removes both when the request
+    ends. A value passed explicitly to a log call wins over the bound one
+    (``merge_contextvars`` only fills missing keys).
+    """
+    structlog.contextvars.bind_contextvars(actor_type=actor_type, actor_id=actor_id)
+
+
 def _is_valid_request_id(value: str) -> bool:
     """Check that a request ID is safe to propagate."""
     return len(value) <= _REQUEST_ID_MAX_LENGTH and _REQUEST_ID_PATTERN.match(value) is not None
@@ -312,4 +327,5 @@ class RequestIDMiddleware:
         try:
             await self._app(scope, receive, _request_id_send(send, req_id))
         finally:
-            structlog.contextvars.unbind_contextvars("request_id")
+            # ``bind_request_actor`` keys too: keep them off the next request.
+            structlog.contextvars.unbind_contextvars("request_id", *_ACTOR_CONTEXT_KEYS)
