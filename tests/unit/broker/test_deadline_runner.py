@@ -185,6 +185,7 @@ async def test_a_slow_upload_does_not_use_up_the_request_deadline() -> None:
         yield b"{}"
 
     request.stream = _slow_stream
+    request.state.jentic_body = None  # nothing cached yet (#2172 caches the read body)
     ctx = MagicMock()
     ctx.config.broker.resilience.upstream.max_request_bytes = 1024
     ctx.config.broker.resilience.upstream.max_request_bytes_by_type = {}

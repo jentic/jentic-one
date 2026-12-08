@@ -9,7 +9,7 @@ rotation), so the row carries an explicit version: set by every grant writer
 Non-null default ``0`` so existing rows need no backfill.
 
 Revision ID: f0a1b2c3d4e5
-Revises: e9f0a1b2c3d4
+Revises: f1a2b3c4d5e6
 """
 
 from collections.abc import Sequence
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "f0a1b2c3d4e5"  # pragma: allowlist secret
-down_revision: str | None = "e9f0a1b2c3d4"  # pragma: allowlist secret
+down_revision: str | None = "f1a2b3c4d5e6"  # pragma: allowlist secret
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

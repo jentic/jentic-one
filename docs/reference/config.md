@@ -516,6 +516,14 @@ Settings for credential grant (agent binding) expiry.
 | `grant_expiry.max_idle_period` | string \| null | `null` | `JENTIC__GRANT_EXPIRY__MAX_IDLE_PERIOD` | Longest idle limit a credential grant may carry (ISO 8601, P1D to P999D). When set, every grant must carry one: none, or a longer one, is refused (422). |
 | `grant_expiry.single_use_by_default` | boolean | `false` | `JENTIC__GRANT_EXPIRY__SINGLE_USE_BY_DEFAULT` | Whether a new credential grant whose creation sets no policy allows a single call (a use count of 1). |
 
+## `request_log`
+
+Structured log line for each authenticated `GET` request.
+
+| Key | Type | Default | Env var | Description |
+| --- | ---- | ------- | ------- | ----------- |
+| `request_log.enabled` | boolean | `true` | `JENTIC__REQUEST_LOG__ENABLED` | Emit one `authenticated_request` log event for every authenticated `GET` request: its path and query string (every query value is masked, and on broker paths userinfo and all upstream path segments except API versions are masked), the response status, the request ID and the calling user or agent (`actor_type`, `actor_id`). Unauthenticated requests and requests whose credential fails to verify are never logged. How long these lines are kept is up to the log sink. |
+
 ## `apps`
 
 Surfaces this process serves: any of `registry`, `admin`, `control`, `auth`, or `broker` alone (the broker cannot be combined with other surfaces). Also decides which secrets production requires.

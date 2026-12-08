@@ -7,7 +7,7 @@ approver decides the binding's actual policy when confirming. ``NULL`` (every
 existing row) means nothing was requested.
 
 Revision ID: f1a2b3c4d5e6
-Revises: e9f0a1b2c3d4
+Revises: a3b4c5d6e7f8
 Create Date: 2026-11-23
 
 """
@@ -19,7 +19,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "f1a2b3c4d5e6"  # pragma: allowlist secret
-down_revision: str | None = "e9f0a1b2c3d4"  # pragma: allowlist secret
+down_revision: str | None = "a3b4c5d6e7f8"  # pragma: allowlist secret
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
