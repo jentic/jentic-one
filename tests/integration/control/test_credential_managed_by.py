@@ -299,7 +299,7 @@ async def test_seam_update_needs_the_matching_marker_and_audits_rotation(
     assert updated.revision > header.revision
 
     material = await seam.resolve_credential_material(
-        ctx, header.id, expected_type=seam.CredentialType.SIGV4
+        ctx, header.id, managed_by=_MARKER, expected_type=seam.CredentialType.SIGV4
     )
     assert isinstance(material, seam.SigV4Material)
     assert material.access_key_id == "AKIAROTATEDSEAMEXAMPL"  # pragma: allowlist secret
@@ -374,11 +374,14 @@ async def test_seam_mutations_keep_owner_scoping(integration_context: Context, c
 async def test_resolve_credential_material_api_key(
     integration_context: Context, clean: None
 ) -> None:
-    view = await CredentialService(integration_context).create(
-        _api_key_payload("Plain key"), identity=_OWNER
+    header = await seam.create_managed_credential(
+        integration_context, _api_key_payload(), identity=_OWNER, managed_by=_MARKER
     )
     material = await seam.resolve_credential_material(
-        integration_context, view.credential_id, expected_type=seam.CredentialType.API_KEY
+        integration_context,
+        header.id,
+        managed_by=_MARKER,
+        expected_type=seam.CredentialType.API_KEY,
     )
     assert isinstance(material, seam.ApiKeyMaterial)
     assert material.key == _API_KEY
@@ -387,38 +390,95 @@ async def test_resolve_credential_material_api_key(
     assert _API_KEY not in repr(material)
 
 
-async def test_resolve_credential_material_refuses_unusable_credentials(
+async def test_resolve_credential_material_refuses_what_the_marker_does_not_own(
     integration_context: Context, clean: None
 ) -> None:
+    """Unmanaged, foreign-managed and missing ids all read as "not found"."""
     ctx = integration_context
     svc = CredentialService(ctx)
-    inactive = await svc.create(_api_key_payload("Inactive"), identity=_OWNER)
+    plain = await svc.create(_api_key_payload("Plain key"), identity=_OWNER)
+    plain_inactive = await svc.create(_api_key_payload("Plain inactive"), identity=_OWNER)
     await svc.update(
-        inactive.credential_id,
+        plain_inactive.credential_id,
         seam.CredentialUpdate(type=seam.CredentialType.API_KEY, active=False),
         identity=_OWNER,
     )
-    pending = await svc.create(_api_key_payload("Pending"), identity=_OWNER)
-    async with ctx.control_db.transaction() as session:
-        await CredentialRepository.set_state(session, pending.credential_id, "pending")
-    sigv4 = await svc.create(_sigv4_payload("Wrong type"), identity=_OWNER)
+    other_ref = await seam.create_managed_credential(
+        ctx, _api_key_payload("Other ref"), identity=_OWNER, managed_by=_OTHER_MARKER
+    )
+    other_kind = await seam.create_managed_credential(
+        ctx,
+        _api_key_payload("Other kind"),
+        identity=_OWNER,
+        managed_by=seam.ManagedBy(kind="other_extension", ref=_MARKER.ref),
+    )
+    for credential_id in (
+        plain.credential_id,
+        plain_inactive.credential_id,
+        other_ref.id,
+        other_kind.id,
+        "cred_missing",
+    ):
+        with pytest.raises(seam.CredentialUnavailableError) as exc_info:
+            await seam.resolve_credential_material(
+                ctx, credential_id, managed_by=_MARKER, expected_type=seam.CredentialType.API_KEY
+            )
+        assert exc_info.value.reason == "not found", credential_id
 
-    cases = {
-        inactive.credential_id: "inactive",
-        pending.credential_id: "not connected",
-        sigv4.credential_id: "not a api_key credential",
-        "cred_missing": "not found",
+    with pytest.raises(TypeError, match="ManagedBy"):
+        await seam.resolve_credential_material(
+            ctx,
+            plain.credential_id,
+            managed_by=None,  # type: ignore[arg-type]
+            expected_type=seam.CredentialType.API_KEY,
+        )
+
+
+async def _managed_unusable(ctx: Context) -> dict[str, str]:
+    """Managed credentials that are inactive, pending and of the wrong type, to their reasons."""
+    inactive = await seam.create_managed_credential(
+        ctx, _api_key_payload("Inactive"), identity=_OWNER, managed_by=_MARKER
+    )
+    await seam.update_managed_credential(
+        ctx,
+        inactive.id,
+        seam.CredentialUpdate(type=seam.CredentialType.API_KEY, active=False),
+        identity=_OWNER,
+        managed_by=_MARKER,
+    )
+    pending = await seam.create_managed_credential(
+        ctx, _api_key_payload("Pending"), identity=_OWNER, managed_by=_MARKER
+    )
+    async with ctx.control_db.transaction() as session:
+        await CredentialRepository.set_state(session, pending.id, "pending")
+    sigv4 = await seam.create_managed_credential(
+        ctx, _sigv4_payload("Wrong type"), identity=_OWNER, managed_by=_MARKER
+    )
+    return {
+        inactive.id: "inactive",
+        pending.id: "not connected",
+        sigv4.id: "not a api_key credential",
     }
+
+
+async def test_resolve_credential_material_refuses_unusable_own_credentials(
+    integration_context: Context, clean: None
+) -> None:
+    ctx = integration_context
+    cases = await _managed_unusable(ctx)
     for credential_id, reason in cases.items():
         with pytest.raises(seam.CredentialUnavailableError) as exc_info:
             await seam.resolve_credential_material(
-                ctx, credential_id, expected_type=seam.CredentialType.API_KEY
+                ctx, credential_id, managed_by=_MARKER, expected_type=seam.CredentialType.API_KEY
             )
         assert exc_info.value.reason == reason
 
     with pytest.raises(ValueError, match="No material"):
         await seam.resolve_credential_material(
-            ctx, sigv4.credential_id, expected_type=seam.CredentialType.BASIC
+            ctx,
+            next(iter(cases)),
+            managed_by=_MARKER,
+            expected_type=seam.CredentialType.BASIC,
         )
 
 

@@ -6,10 +6,10 @@ its own ("managed" credentials). It is the only supported way for extension
 code to touch credentials: everything an extension needs is exported here, so
 it imports nothing internal from ``jentic_one.control``.
 
-**``resolve_credential_material`` performs no authorization.** It returns the
-decrypted secret of any active, connected credential to whoever calls it. The
-extension must decide that the caller may use the credential *before* calling
-it. It is a Python API only: no route exposes it.
+**Material is scoped to the extension's own marker.** ``resolve_credential_material``
+decrypts only a credential whose ``ManagedBy`` marker equals the one passed in;
+any other id reads as "not found". The extension still decides that its caller
+may use the credential. It is a Python API only: no route exposes it.
 
 Managed credentials
 -------------------
@@ -164,27 +164,42 @@ async def get_credential_header(ctx: Context, credential_id: str) -> CredentialH
 
 
 async def resolve_credential_material(
-    ctx: Context, credential_id: str, *, expected_type: CredentialType
+    ctx: Context,
+    credential_id: str,
+    *,
+    managed_by: ManagedBy,
+    expected_type: CredentialType,
 ) -> ApiKeyMaterial | SigV4Material:
-    """Decrypt the credential's secret for in-process use.
+    """Decrypt the secret of a credential this extension manages.
 
-    **No authorization is performed: authorize the use before calling.**
+    Only a credential whose stored marker equals ``managed_by`` (both ``kind``
+    and ``ref``) is read. A missing, unmanaged or foreign-managed credential
+    raises the same ``CredentialUnavailableError`` with reason ``"not found"``,
+    before any other check, so a forwarded id reveals nothing about credentials
+    the extension does not manage.
 
-    Applies the broker's own filter (the credential must be ``active`` and
-    ``connected``) and checks its type against ``expected_type``
-    (``CredentialType.API_KEY`` or ``CredentialType.SIGV4``). The plaintext is
-    returned to the caller only: it is not cached or logged here.
+    For the extension's own credential, applies the broker's own filter (the
+    credential must be ``active`` and ``connected``) and checks its type against
+    ``expected_type`` (``CredentialType.API_KEY`` or ``CredentialType.SIGV4``).
+    The plaintext is returned to the caller only: it is not cached or logged
+    here.
 
-    Raises ``CredentialUnavailableError`` when the credential is missing,
-    inactive, not connected, of another type, has no stored secret, or fails to
-    decrypt. Raises ``ValueError`` for an ``expected_type`` this function does
-    not supply material for.
+    Raises ``TypeError`` when ``managed_by`` is not a ``ManagedBy`` (``None``
+    never matches an unmanaged credential), ``ValueError`` for an
+    ``expected_type`` this function does not supply material for, and
+    ``CredentialUnavailableError`` otherwise.
     """
+    if not isinstance(managed_by, ManagedBy):
+        raise TypeError("managed_by must be a ManagedBy")
     if expected_type not in _MATERIAL_TYPES:
         raise ValueError(f"No material is resolved for credential type '{expected_type}'")
     async with ctx.control_db.read_session() as session:
         credential = await CredentialRepository.get_header(session, credential_id)
-        if credential is None:
+        # Marker first, one reason for every mismatch: no existence oracle.
+        if (
+            credential is None
+            or managed_by_of(credential.managed_by_kind, credential.managed_by_ref) != managed_by
+        ):
             raise CredentialUnavailableError(credential_id, "not found")
         if not credential.active:
             raise CredentialUnavailableError(credential_id, "inactive")

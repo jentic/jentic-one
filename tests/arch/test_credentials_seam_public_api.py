@@ -65,6 +65,7 @@ EXPECTED_PARAMETERS: dict[str, list[tuple[str, inspect._ParameterKind]]] = {
     "resolve_credential_material": [
         ("ctx", _P.POSITIONAL_OR_KEYWORD),
         ("credential_id", _P.POSITIONAL_OR_KEYWORD),
+        ("managed_by", _P.KEYWORD_ONLY),
         ("expected_type", _P.KEYWORD_ONLY),
     ],
     "create_managed_credential": [
