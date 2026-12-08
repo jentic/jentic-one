@@ -25,7 +25,9 @@ Changes on `main` since 0.44.0; they ship in the next release.
   (`PATCH /credentials/{id}`), reconnect it (`POST /credentials/{id}/connect`)
   or delete it (`DELETE /credentials/{id}`); an `org:admin` may still delete
   it. The broker never injects such a credential
-  into an agent call. See
+  into an agent call; the extension applies it to its own outgoing requests
+  through the seam, which only ever uses a credential carrying that
+  extension's own marker. See
   [Managed credentials](../development/extending-jentic-one.md#managed-credentials).
 
 - **Logs and error details mask bare tokens and provider keys.** Central
