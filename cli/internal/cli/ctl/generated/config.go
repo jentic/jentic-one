@@ -2626,10 +2626,12 @@ func (j *ReleaseCheckConfig) UnmarshalJSON(value []byte) error {
 // Structured log line for each authenticated “GET“ request.
 type RequestLogConfig struct {
 	// Emit one ``authenticated_request`` log event for every authenticated ``GET``
-	// request: its path and query string (secret-looking values redacted), the
-	// response status, the request ID and the calling user or agent (``actor_type``,
-	// ``actor_id``). Unauthenticated requests and requests whose credential fails to
-	// verify are never logged. How long these lines are kept is up to the log sink.
+	// request: its path and query string (every query value is masked, and on broker
+	// paths userinfo and all upstream path segments except API versions are masked),
+	// the response status, the request ID and the calling user or agent
+	// (``actor_type``, ``actor_id``). Unauthenticated requests and requests whose
+	// credential fails to verify are never logged. How long these lines are kept is
+	// up to the log sink.
 	Enabled bool `json:"enabled" yaml:"enabled" mapstructure:"enabled"`
 }
 

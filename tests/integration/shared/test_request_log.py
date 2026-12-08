@@ -148,7 +148,7 @@ async def test_broker_redacts_url_userinfo_and_all_query_values(
     assert response.status_code == 403
 
     (event,) = _events(captured)
-    assert event["request"] == f"/https://api.example.test/items{expected_query}"
+    assert event["request"] == f"/https://api.example.test/{REDACTED}{expected_query}"
     assert "sample-user" not in event["request"]
     assert "sample-pass" not in event["request"]
 
@@ -156,10 +156,10 @@ async def test_broker_redacts_url_userinfo_and_all_query_values(
 @pytest.mark.parametrize(
     ("path", "expected"),
     [
-        ("/https://example-secret@host.test/items", "/https://host.test/items"),
+        ("/https://example-secret@host.test/items", f"/https://host.test/{REDACTED}"),
         (
             "/https://api.telegram.org/bot123456:ABC-secret/getMe",
-            f"/https://api.telegram.org/{REDACTED}/getMe",
+            f"/https://api.telegram.org/{REDACTED}/{REDACTED}",
         ),
     ],
 )
