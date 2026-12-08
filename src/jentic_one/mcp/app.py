@@ -100,6 +100,7 @@ from jentic_one.shared.events.mcp_session import (
 )
 from jentic_one.shared.models.actors import Origin as ActorOrigin
 from jentic_one.shared.web.links import deployment_base_url
+from jentic_one.shared.web.request_log import mark_authenticated
 
 #: The RFC 9728 protected-resource metadata path for the ``/mcp`` resource —
 #: must stay in lockstep with ``auth/web/routers/discovery._MCP_PRM_PATH``.
@@ -701,6 +702,7 @@ class McpMount:
             raise
         except Exception:
             return None
+        mark_authenticated(request, identity)
         return identity
 
     def _stash_call_state(

@@ -66,6 +66,7 @@ from jentic_one.shared.web.openapi_meta import (
 )
 from jentic_one.shared.web.openapi_responses import COMMON_ERROR_RESPONSES
 from jentic_one.shared.web.reference_router import get_reference_router
+from jentic_one.shared.web.request_log import RequestLoggingApp
 from jentic_one.shared.web.static import SPA_MOUNT_PATH
 from jentic_one.shared.web.system import get_system_router
 
@@ -738,7 +739,7 @@ def create_surface_app(
     public_base_url = "" if "broker" in enabled_apps else ctx.config.server.public_base_url
     meta = fastapi_metadata_kwargs(public_base_url)
     meta["title"] = title
-    app = FastAPI(lifespan=lifespan, **meta)
+    app = RequestLoggingApp(lifespan=lifespan, **meta)
     app.state.ctx = ctx
     background_tasks = install_background_tasks(app)
     if container.broker is not None:
@@ -1021,7 +1022,9 @@ def create_combined_app(
                 await _stop_telemetry(telemetry_handle)
                 await _run_shutdown_handlers(app)
 
-    root = FastAPI(lifespan=lifespan, **fastapi_metadata_kwargs(ctx.config.server.public_base_url))
+    root = RequestLoggingApp(
+        lifespan=lifespan, **fastapi_metadata_kwargs(ctx.config.server.public_base_url)
+    )
     root.state.ctx = ctx
     background_tasks = install_background_tasks(root)
     # Injected Broker (None by default → broker surface builds its default

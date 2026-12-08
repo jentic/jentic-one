@@ -31,6 +31,7 @@ from jentic_one.shared.config.platform import (
     EntitlementConfig,
     HeldExecutionsConfig,
     ReleaseCheckConfig,
+    RequestLogConfig,
     ServerConfig,
     TelemetryConfig,
 )
@@ -73,6 +74,7 @@ class AppConfig(BaseModel):
     entitlement: EntitlementConfig = Field(default_factory=EntitlementConfig)
     held_executions: HeldExecutionsConfig = Field(default_factory=HeldExecutionsConfig)
     grant_expiry: GrantExpiryConfig = Field(default_factory=GrantExpiryConfig)
+    request_log: RequestLogConfig = Field(default_factory=RequestLogConfig)
     apps: list[str] = Field(
         default_factory=lambda: ["registry", "admin", "control", "auth"],
         description=(

@@ -763,6 +763,9 @@ type ConfigSchemaJson struct {
 	// ReleaseCheck corresponds to the JSON schema field "release_check".
 	ReleaseCheck *ReleaseCheckConfig `json:"release_check,omitempty,omitzero" yaml:"release_check,omitempty" mapstructure:"release_check,omitempty"`
 
+	// RequestLog corresponds to the JSON schema field "request_log".
+	RequestLog *RequestLogConfig `json:"request_log,omitempty,omitzero" yaml:"request_log,omitempty" mapstructure:"request_log,omitempty"`
+
 	// Runtime corresponds to the JSON schema field "runtime".
 	Runtime *RuntimeConfig `json:"runtime,omitempty,omitzero" yaml:"runtime,omitempty" mapstructure:"runtime,omitempty"`
 
@@ -2875,6 +2878,36 @@ func (j *ReleaseCheckConfig) UnmarshalJSON(value []byte) error {
 	return nil
 }
 
+// Structured log line for each authenticated “GET“ request.
+type RequestLogConfig struct {
+	// Emit one ``authenticated_request`` log event for every authenticated ``GET``
+	// request: its path and query string (every query value is masked, and on broker
+	// paths userinfo and all upstream path segments except API versions are masked),
+	// the response status, the request ID and the calling user or agent
+	// (``actor_type``, ``actor_id``). Unauthenticated requests and requests whose
+	// credential fails to verify are never logged. How long these lines are kept is
+	// up to the log sink.
+	Enabled bool `json:"enabled" yaml:"enabled" mapstructure:"enabled"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *RequestLogConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain RequestLogConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["enabled"]; !ok || v == nil {
+		plain.Enabled = true
+	}
+	*j = RequestLogConfig(plain)
+	return nil
+}
+
 // Idempotency-aware upstream retry.
 //
 // The “RetryRunner“ decorator retries a failed attempt **only** when it is
@@ -3992,33 +4025,6 @@ func (j *VendorScopeConfigClassification) UnmarshalJSON(value []byte) error {
 	return nil
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *VendorScopeConfig) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["name"]; raw != nil && !ok {
-		return fmt.Errorf("field name in VendorScopeConfig: required")
-	}
-	type Plain VendorScopeConfig
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if v, ok := raw["classification"]; !ok || v == nil {
-		plain.Classification = "read"
-	}
-	if v, ok := raw["default"]; !ok || v == nil {
-		plain.Default = false
-	}
-	if v, ok := raw["description"]; !ok || v == nil {
-		plain.Description = ""
-	}
-	*j = VendorScopeConfig(plain)
-	return nil
-}
-
 // Background job-worker durability knobs.
 //
 // The worker claims a job, sets a **visibility deadline**
@@ -4169,3 +4175,30 @@ func (j *WorkerConfig) UnmarshalJSON(value []byte) error {
 }
 
 type VendorAuthConfigIdentityProbe_0 = VendorIdentityProbeConfig
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *VendorScopeConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["name"]; raw != nil && !ok {
+		return fmt.Errorf("field name in VendorScopeConfig: required")
+	}
+	type Plain VendorScopeConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["classification"]; !ok || v == nil {
+		plain.Classification = "read"
+	}
+	if v, ok := raw["default"]; !ok || v == nil {
+		plain.Default = false
+	}
+	if v, ok := raw["description"]; !ok || v == nil {
+		plain.Description = ""
+	}
+	*j = VendorScopeConfig(plain)
+	return nil
+}

@@ -45,6 +45,7 @@ from jentic_one.shared.resilience import RateLimiter
 from jentic_one.shared.state.backend import StateBackendCapacityError
 from jentic_one.shared.web.auth import extract_credential
 from jentic_one.shared.web.deps import derive_origin, get_ctx
+from jentic_one.shared.web.request_log import mark_authenticated
 
 _logger = structlog.get_logger(__name__)
 
@@ -157,6 +158,7 @@ async def require_broker_identity(request: Request) -> Identity:
         ) from exc
 
     resolved.origin = derive_origin(request.headers.get("user-agent"))
+    mark_authenticated(request, resolved)
 
     # Broker half of the two-plane ``mcp.session_started`` emit: an MCP session
     # whose only traffic is ``execute`` never touches the control plane, so it

@@ -72,6 +72,7 @@ _EXPECTED_PUBLIC: frozenset[str] = frozenset(
         "PublicUrlMismatch",
         "RateLimitConfig",
         "ReleaseCheckConfig",
+        "RequestLogConfig",
         "RetryConfig",
         "RuntimeConfig",
         "SHARED_IDEMPOTENCY_TTL_S",
