@@ -26,7 +26,6 @@ cancel scope (#627).
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -35,7 +34,7 @@ from fastapi import FastAPI, Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from jentic_one.shared.logging import request_id_ctx
-from jentic_one.shared.redaction import REDACTED, redact_sensitive_query, redact_value
+from jentic_one.shared.redaction import REDACTED, redact_query_string, redact_value
 from jentic_one.shared.web.cache_control import request_carries_credential
 
 if TYPE_CHECKING:
@@ -99,16 +98,14 @@ def _redact_broker_path(path: str) -> str:
     return f"/{match.group('scheme')}{authority}/{'/'.join(segments)}"
 
 
-def build_request_string(
-    scope: Scope, *, query_redactor: Callable[[str], str] = redact_sensitive_query
-) -> str:
+def build_request_string(scope: Scope) -> str:
     """The request's path plus query string, with sensitive data redacted."""
     # Read at the outermost app, where ``path`` is the full request path.
     path = str(redact_value(_redact_broker_path(scope.get("path", ""))))
     raw_query: bytes = scope.get("query_string", b"")
     if not raw_query:
         return path
-    query = query_redactor(raw_query.decode("latin-1"))
+    query = redact_query_string(raw_query.decode("latin-1"))
     return f"{path}?{query}" if query else path
 
 
@@ -119,12 +116,9 @@ class RequestLogMiddleware:
         self,
         app: ASGIApp,
         owner: FastAPI,
-        *,
-        query_redactor: Callable[[str], str] = redact_sensitive_query,
     ) -> None:
         self._app = app
         self._owner = owner
-        self._query_redactor = query_redactor
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -147,7 +141,7 @@ class RequestLogMiddleware:
 
         slot = _RequestLogSlot()
         scope[_SCOPE_KEY] = slot
-        request = build_request_string(scope, query_redactor=self._query_redactor)
+        request = build_request_string(scope)
 
         def _write(status_code: int | None) -> None:
             if slot.written or slot.identity is None:
@@ -178,14 +172,10 @@ class RequestLogMiddleware:
 class RequestLoggingApp(FastAPI):
     """Observe responses from the entire FastAPI stack, including server errors."""
 
-    def __init__(
-        self, *, query_redactor: Callable[[str], str] = redact_sensitive_query, **kwargs: Any
-    ) -> None:
+    def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         # Starlette's ServerErrorMiddleware sits outside all user middleware.
-        self._request_log_app = RequestLogMiddleware(
-            super().__call__, self, query_redactor=query_redactor
-        )
+        self._request_log_app = RequestLogMiddleware(super().__call__, self)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         await self._request_log_app(scope, receive, send)

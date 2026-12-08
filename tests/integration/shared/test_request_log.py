@@ -78,7 +78,7 @@ def _app(ctx: Context) -> FastAPI:
     return app
 
 
-@pytest.mark.parametrize("key", ["api_key", "%61pi_key"])
+@pytest.mark.parametrize("key", ["api_key", "%61pi_key", "key", "sig", "accessToken"])
 async def test_logs_only_authenticated_gets(
     integration_context: Context, captured: list[MutableMapping[str, Any]], key: str
 ) -> None:
@@ -94,7 +94,7 @@ async def test_logs_only_authenticated_gets(
 
     (event,) = _events(captured)
     assert event["method"] == "GET"
-    assert event["request"] == f"/things?page=2&api_key={REDACTED}"
+    assert event["request"] == f"/things?page={REDACTED}&{key}={REDACTED}"
     assert event["actor_id"] == "usr_reqlog"
     assert event["actor_type"] == "user"
     assert event["status_code"] == 200

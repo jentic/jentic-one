@@ -15,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from jentic_one.admin.services.auth_service import AuthService
 from jentic_one.shared.auth.identity import LoginPayload
 from jentic_one.shared.context import Context
+from jentic_one.shared.redaction import REDACTED
 from jentic_one.shared.web.app_factory import create_combined_app
 from jentic_one.shared.web.request_log import REQUEST_LOG_EVENT
 from tests.integration.auth.seeds import SEED_PASSWORD, seed_password_user
@@ -46,6 +47,6 @@ async def test_combined_app_logs_authenticated_get_with_user(
 
     events = [e for e in logs if e["event"] == REQUEST_LOG_EVENT]
     assert [(e["request"], e["actor_id"], e["actor_type"], e["status_code"]) for e in events] == [
-        ("/users/me?view=full", user_id, "user", 200)
+        (f"/users/me?view={REDACTED}", user_id, "user", 200)
     ]
     assert events[0]["request_id"] == ok.headers["x-request-id"]

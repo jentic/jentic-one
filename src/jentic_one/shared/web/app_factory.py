@@ -37,7 +37,6 @@ from jentic_one.shared.logging import RequestIDMiddleware
 from jentic_one.shared.metrics import make_metrics_asgi_app
 from jentic_one.shared.models.events import EventSeverity, EventType, HostOs
 from jentic_one.shared.models.jobs import JobKind
-from jentic_one.shared.redaction import redact_query_string, redact_sensitive_query
 from jentic_one.shared.state.backend import StateBackendCapacityError
 from jentic_one.shared.telemetry.client import TelemetryClient
 from jentic_one.shared.telemetry.instance_id import resolve_instance_id
@@ -711,12 +710,7 @@ def create_surface_app(
     public_base_url = "" if "broker" in enabled_apps else ctx.config.server.public_base_url
     meta = fastapi_metadata_kwargs(public_base_url)
     meta["title"] = title
-    # Upstream APIs can put credentials in query fields with arbitrary names.
-    app = RequestLoggingApp(
-        lifespan=lifespan,
-        query_redactor=redact_query_string if "broker" in enabled_apps else redact_sensitive_query,
-        **meta,
-    )
+    app = RequestLoggingApp(lifespan=lifespan, **meta)
     app.state.ctx = ctx
     background_tasks = install_background_tasks(app)
     if container.broker is not None:

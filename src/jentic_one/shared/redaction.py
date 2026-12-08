@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, MutableMapping
 from typing import Any, Final
-from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 REDACTED: Final = "***REDACTED***"
 
@@ -198,18 +198,6 @@ def redact_query_string(query: str) -> str:
         (f"{pair.split('=', 1)[0]}={REDACTED}" if "=" in pair else REDACTED) if pair else pair
         for pair in query.split("&")
     )
-
-
-def redact_sensitive_query(query: str) -> str:
-    """Redact secret fields and inline auth material in a URL query."""
-    pairs = [
-        (
-            _redact_str(key),
-            REDACTED if key.lower() == "code" or _is_sensitive_key(key) else _redact_str(value),
-        )
-        for key, value in parse_qsl(query, keep_blank_values=True)
-    ]
-    return urlencode(pairs, safe="*")
 
 
 def redact_mapping(data: Mapping[str, Any]) -> dict[str, Any]:
