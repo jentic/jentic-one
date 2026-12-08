@@ -568,7 +568,7 @@ class CredentialService:
             stamp = True
         if not stamp:
             return
-        async with self._ctx.admin_db.transaction() as session:
+        async with transaction_within_deadline(self._ctx.admin_db) as session:
             await BindingUseRepository.record_use(
                 session,
                 agent_id=identity.sub,
@@ -616,7 +616,7 @@ class CredentialService:
             with contextlib.suppress(Exception):
                 if await self._ctx.state_backend.get(charged_key) is not None:
                     return
-        async with self._ctx.admin_db.transaction() as session:
+        async with transaction_within_deadline(self._ctx.admin_db) as session:
             taken = await BindingUseRepository.take_use(
                 session,
                 agent_id=identity.sub,
