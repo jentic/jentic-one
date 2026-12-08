@@ -514,7 +514,8 @@ it exists. `managed_by=None` raises `TypeError`. For your own credential the
 error names the reason: `inactive`, `not connected`, `not a <type> credential`,
 `no stored key(s)` or `decryption failed`. The marker check does not decide who
 may use *your* credential: authorize your own caller before calling it. It is a
-Python API with no route.
+Python API with no route. The design and its trade-offs are in the
+[credential material seam plan](../plans/issue-2155-credential-material-seam.md).
 
 **Retries and redirects.** Apply the credential last: any change to a SigV4
 request after `apply_credential` breaks the signature (the upstream answers
