@@ -25,6 +25,7 @@ cancel scope (#627).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -34,7 +35,7 @@ from fastapi import FastAPI, Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from jentic_one.shared.logging import request_id_ctx
-from jentic_one.shared.redaction import redact_sensitive_query, redact_value
+from jentic_one.shared.redaction import REDACTED, redact_sensitive_query, redact_value
 from jentic_one.shared.web.cache_control import request_carries_credential
 
 if TYPE_CHECKING:
@@ -47,6 +48,10 @@ logger = structlog.get_logger(__name__)
 _SCOPE_KEY = "jentic.request_log"
 #: Event name of the per-request log line.
 REQUEST_LOG_EVENT = "authenticated_request"
+#: A broker path: ``/<scheme>://<authority>/<upstream path>``.
+_BROKER_TARGET = re.compile(r"^/(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*:/+)(?P<rest>.*)$", re.DOTALL)
+#: Upstream path segments that are safe to log verbatim: plain words and API versions.
+_SAFE_SEGMENT = re.compile(r"^(?:[A-Za-z][A-Za-z_-]{0,31}|v?\d{1,3})$")
 #: structlog context keys :func:`mark_authenticated` binds for the request.
 _ACTOR_KEYS = ("actor_type", "actor_id")
 
@@ -75,12 +80,31 @@ def mark_authenticated(request: Request, identity: Identity) -> None:
         slot.request_id = request_id_ctx.get() or None
 
 
+def _redact_broker_path(path: str) -> str:
+    """Mask credentials in a broker target path (``/https://host/...``).
+
+    Drops everything before the ``@`` in the authority (userinfo, with or
+    without a password) and keeps only upstream path segments that are plain
+    words or versions, so tokens embedded in the path (``/bot<token>/getMe``)
+    never reach the log. Non-broker paths pass through unchanged.
+    """
+    match = _BROKER_TARGET.match(path)
+    if match is None:
+        return path
+    authority, sep, tail = match.group("rest").partition("/")
+    authority = authority.rsplit("@", 1)[-1]
+    if not sep:
+        return f"/{match.group('scheme')}{authority}"
+    segments = [seg if _SAFE_SEGMENT.match(seg) or not seg else REDACTED for seg in tail.split("/")]
+    return f"/{match.group('scheme')}{authority}/{'/'.join(segments)}"
+
+
 def build_request_string(
     scope: Scope, *, query_redactor: Callable[[str], str] = redact_sensitive_query
 ) -> str:
     """The request's path plus query string, with sensitive data redacted."""
     # Read at the outermost app, where ``path`` is the full request path.
-    path = str(redact_value(scope.get("path", "")))
+    path = str(redact_value(_redact_broker_path(scope.get("path", ""))))
     raw_query: bytes = scope.get("query_string", b"")
     if not raw_query:
         return path

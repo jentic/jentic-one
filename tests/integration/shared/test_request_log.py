@@ -148,7 +148,39 @@ async def test_broker_redacts_url_userinfo_and_all_query_values(
     assert response.status_code == 403
 
     (event,) = _events(captured)
-    assert event["request"] == f"/https://{REDACTED}@api.example.test/items{expected_query}"
+    assert event["request"] == f"/https://api.example.test/items{expected_query}"
+    assert "sample-user" not in event["request"]
+    assert "sample-pass" not in event["request"]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/https://example-secret@host.test/items", "/https://host.test/items"),
+        (
+            "/https://api.telegram.org/bot123456:ABC-secret/getMe",
+            f"/https://api.telegram.org/{REDACTED}/getMe",
+        ),
+    ],
+)
+async def test_broker_redacts_username_only_userinfo_and_path_tokens(
+    integration_context: Context,
+    captured: list[MutableMapping[str, Any]],
+    path: str,
+    expected: str,
+) -> None:
+    class _Validator:
+        async def validate(self, credential: str) -> Identity:
+            return Identity(sub="usr_reqlog", actor_type=ActorType.USER, permissions=[])
+
+    app = create_broker_app(integration_context)
+    app.state.broker_token_validator = _Validator()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        await client.get(path, headers=_GOOD)
+
+    (event,) = _events(captured)
+    assert event["request"] == expected
 
 
 @pytest.mark.parametrize("shape", ["combined", "admin", "broker"])
