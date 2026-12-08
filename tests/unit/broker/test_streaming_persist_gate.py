@@ -47,7 +47,7 @@ class _BlockingAdmin:
         yield MagicMock()
         self.completed += 1
 
-    def transaction(self) -> Any:
+    def transaction(self, *, max_wait_s: float | None = None) -> Any:
         return self._tx()
 
 

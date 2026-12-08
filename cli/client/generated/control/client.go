@@ -187,6 +187,7 @@ const (
 	AuditTargetTypeApi                  AuditTargetType = "api"
 	AuditTargetTypeCredential           AuditTargetType = "credential"
 	AuditTargetTypeCredentialBinding    AuditTargetType = "credential_binding"
+	AuditTargetTypeEncryptionKey        AuditTargetType = "encryption_key"
 	AuditTargetTypeEvent                AuditTargetType = "event"
 	AuditTargetTypeExecutionRecord      AuditTargetType = "execution_record"
 	AuditTargetTypeHeldExecution        AuditTargetType = "held_execution"
@@ -222,6 +223,8 @@ func (e AuditTargetType) Valid() bool {
 	case AuditTargetTypeCredential:
 		return true
 	case AuditTargetTypeCredentialBinding:
+		return true
+	case AuditTargetTypeEncryptionKey:
 		return true
 	case AuditTargetTypeEvent:
 		return true
@@ -491,6 +494,7 @@ const (
 	ConnectSessionSummaryResponseStateAwaitingApp ConnectSessionSummaryResponseState = "awaiting_app"
 	ConnectSessionSummaryResponseStateConnected   ConnectSessionSummaryResponseState = "connected"
 	ConnectSessionSummaryResponseStateCreated     ConnectSessionSummaryResponseState = "created"
+	ConnectSessionSummaryResponseStateFailed      ConnectSessionSummaryResponseState = "failed"
 	ConnectSessionSummaryResponseStatePolling     ConnectSessionSummaryResponseState = "polling"
 )
 
@@ -502,6 +506,8 @@ func (e ConnectSessionSummaryResponseState) Valid() bool {
 	case ConnectSessionSummaryResponseStateConnected:
 		return true
 	case ConnectSessionSummaryResponseStateCreated:
+		return true
+	case ConnectSessionSummaryResponseStateFailed:
 		return true
 	case ConnectSessionSummaryResponseStatePolling:
 		return true
@@ -1619,6 +1625,7 @@ const (
 	ListConnectSessionsParamsStateAwaitingApp ListConnectSessionsParamsState = "awaiting_app"
 	ListConnectSessionsParamsStateConnected   ListConnectSessionsParamsState = "connected"
 	ListConnectSessionsParamsStateCreated     ListConnectSessionsParamsState = "created"
+	ListConnectSessionsParamsStateFailed      ListConnectSessionsParamsState = "failed"
 	ListConnectSessionsParamsStatePolling     ListConnectSessionsParamsState = "polling"
 )
 
@@ -1630,6 +1637,8 @@ func (e ListConnectSessionsParamsState) Valid() bool {
 	case ListConnectSessionsParamsStateConnected:
 		return true
 	case ListConnectSessionsParamsStateCreated:
+		return true
+	case ListConnectSessionsParamsStateFailed:
 		return true
 	case ListConnectSessionsParamsStatePolling:
 		return true

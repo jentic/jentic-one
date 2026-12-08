@@ -76,7 +76,13 @@ from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.aws.sigv4 import SigV4Material, merge_signed_headers, sign_request
 from jentic_one.shared.context import Context
 from jentic_one.shared.credentials.placement import api_key_placement
-from jentic_one.shared.crypto.encryption import DecryptionError
+from jentic_one.shared.crypto import DecryptionError
+from jentic_one.shared.crypto.contexts import (
+    FIELD_API_KEY,
+    FIELD_SECRET_ACCESS_KEY,
+    FIELD_SESSION_TOKEN,
+    credential_secret_context,
+)
 from jentic_one.shared.http.injection import strip_colliding_query_params
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
 from jentic_one.shared.url_validation import reject_url_userinfo
@@ -226,7 +232,10 @@ async def _resolve_material(
                 if cak is None:
                     raise CredentialUnavailableError(credential_id, "no stored key")
                 return _ApiKeyMaterial(
-                    key=ctx.encryption.decrypt(cak.encrypted_key),
+                    key=await ctx.encryption.decrypt(
+                        cak.encrypted_key,
+                        context=credential_secret_context(credential_id, FIELD_API_KEY),
+                    ),
                     field_name=cak.field_name,
                     location=cak.location,
                 )
@@ -235,11 +244,17 @@ async def _resolve_material(
                 raise CredentialUnavailableError(credential_id, "no stored keys")
             return SigV4Material(
                 access_key_id=sig.access_key_id,
-                secret_access_key=ctx.encryption.decrypt(sig.encrypted_secret_access_key),
+                secret_access_key=await ctx.encryption.decrypt(
+                    sig.encrypted_secret_access_key,
+                    context=credential_secret_context(credential_id, FIELD_SECRET_ACCESS_KEY),
+                ),
                 region=sig.region,
                 service=sig.service,
                 session_token=(
-                    ctx.encryption.decrypt(sig.encrypted_session_token)
+                    await ctx.encryption.decrypt(
+                        sig.encrypted_session_token,
+                        context=credential_secret_context(credential_id, FIELD_SESSION_TOKEN),
+                    )
                     if sig.encrypted_session_token
                     else None
                 ),

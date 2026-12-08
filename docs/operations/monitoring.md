@@ -87,8 +87,14 @@ qualitative one, not just an ordering:
 | ---------- | --------------------------------------------------------------------- |
 | `info`     | Routine: a lifecycle step happened as intended (import completed, credential connected, agent registration approved). |
 | `warning`  | Needs attention soon; nothing has failed *yet* — an advisory, a denial, a credential approaching expiry (`credential.expiring_soon`, `broker.pbac_denied`, an unserved binding, a binding about to reach its end date or idle limit: `credential_grant.expiring`, `credential_grant.idle_expiring`). |
-| `error`    | One thing failed (an execution, an import, a permanently dead-lettered job, an expired credential). |
+| `error`    | One thing failed (an execution, an import, a permanently dead-lettered job, an expired credential, an encryption key the backend refused: `encryption.access_denied`). |
 | `critical` | A failure *pattern* crossed an operator-configured threshold — not one failure but many of the same kind in a short window. |
+
+`encryption.access_denied` is deduplicated rather than emitted per request: a
+refused encryption grant fails every request that needs it, so each process
+raises one requires-action event per backend, key label, purpose, surface and
+operation every 5 minutes. It belongs to no user, so org admins see it. The
+requests themselves still get `503 encryption_access_denied`.
 
 `critical` is reserved to a single event type today,
 `execution.repeated_failure`: it emits `error` once an actor+credential+

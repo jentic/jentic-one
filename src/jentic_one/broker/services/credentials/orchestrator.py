@@ -29,9 +29,14 @@ from jentic_one.broker.core.directives import (
     credential_server_variable_mismatch_directive,
     suggested_permission_rules,
 )
+from jentic_one.broker.core.encryption_errors import (
+    encryption_access_denied_error,
+    encryption_unavailable_error,
+)
 from jentic_one.broker.core.errors import (
     AmbiguousCredentialMatchError,
     CredentialBindingExpiredError,
+    CredentialEncryptionUnavailableError,
     CredentialNeedsReconnectError,
     CredentialRefreshTransientError,
     CredentialUndecryptableError,
@@ -43,7 +48,7 @@ from jentic_one.broker.core.errors import (
 from jentic_one.broker.core.errors import (
     CredentialServerVariableMismatchError as DomainCredentialServerVariableMismatchError,
 )
-from jentic_one.broker.core.injection import inject_auth
+from jentic_one.broker.core.injection import inject_auth, injection_decrypts
 from jentic_one.broker.repos.binding_use_repo import BindingUseRepository
 from jentic_one.broker.services.credentials.connect_target import resolve_connect_target
 from jentic_one.broker.services.credentials.errors import (
@@ -68,7 +73,14 @@ from jentic_one.shared.auth.grant_policy import AfterExpiry
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import ConnectableRegistrationSourceProtocol
 from jentic_one.shared.context import Context
-from jentic_one.shared.crypto import DecryptionError
+from jentic_one.shared.crypto import (
+    DecryptionError,
+    EncryptionAccessDeniedError,
+    EncryptionUnavailableError,
+)
+from jentic_one.shared.crypto.service import backend_name
+from jentic_one.shared.db.bounded import transaction_within_deadline
+from jentic_one.shared.deadline import within_encryption_deadline
 from jentic_one.shared.events import (
     emit_credential_access,
     emit_event_best_effort,
@@ -195,7 +207,20 @@ class CredentialService:
                         resolved=resolved, caller=identity.sub
                     )
 
-                result = inject_auth(resolved, ctx=self._ctx, access_token=access_token)
+                if injection_decrypts(resolved):
+                    # Decrypting the secret columns waits on the encryption backend;
+                    # bound it (the token read above bounds itself) by the deadline.
+                    # Name the backend first: building it can fail, and the call to
+                    # inject must not be created until it is about to be awaited.
+                    backend = backend_name(self._ctx.encryption)
+                    result = await within_encryption_deadline(
+                        inject_auth(resolved, ctx=self._ctx, access_token=access_token),
+                        backend=backend,
+                    )
+                else:
+                    # Nothing to decrypt: never touch ctx.encryption, which a
+                    # deployment without a keyset cannot build.
+                    result = await inject_auth(resolved, ctx=self._ctx, access_token=access_token)
             except (DecryptionError, RefreshUndecryptableError) as exc:
                 # A blob resolved by id/name but its ciphertext will not
                 # decrypt: the encryption key that produced it is gone (a
@@ -245,8 +270,51 @@ class CredentialService:
                         ),
                     ),
                 ) from exc
+            except EncryptionUnavailableError as exc:
+                # Transient backend failure: the stored value is intact and the
+                # request was not dispatched, so the agent may retry.
+                raise self._encryption_unavailable(resolved, api, exc) from None
+            except EncryptionAccessDeniedError as exc:
+                # The backend refused the key: only an operator can restore
+                # access. Name the backend, never key material. This records the
+                # failure against the credential but is not an inbox item: one
+                # denied grant fails every request that needs it, and the
+                # backend reports it once per window as encryption.access_denied
+                # (Context.report_access_denied), which is.
+                await self._emit_credential_failure(
+                    type=EventType.CREDENTIAL_UNDECRYPTABLE,
+                    summary=(
+                        f"Credential {summary_label(resolved.name, resolved.credential_id)} "
+                        f"for '{api.vendor}' cannot be read: encryption backend "
+                        f"'{exc.backend}' denied access"
+                    ),
+                    identity=identity,
+                    credential_owner=resolved.created_by,
+                    requires_action=False,
+                    data={
+                        "credential_id": resolved.credential_id,
+                        "api_vendor": api.vendor,
+                        "reason": "encryption_access_denied",
+                        "backend": exc.backend,
+                    },
+                )
+                raise encryption_access_denied_error(
+                    exc,
+                    detail=(
+                        f"The encryption backend '{exc.backend}' denied access to "
+                        f"credential '{resolved.credential_id}' for '{api.vendor}'"
+                    ),
+                    extra={
+                        "credential_id": resolved.credential_id,
+                        "api_vendor": api.vendor,
+                    },
+                    parameters={
+                        "credential_id": resolved.credential_id,
+                        "vendor": api.vendor,
+                    },
+                ) from None
 
-            async with self._ctx.admin_db.transaction() as session:
+            async with transaction_within_deadline(self._ctx.admin_db) as session:
                 await emit_credential_access(
                     session,
                     actor_id=identity.sub,
@@ -573,6 +641,20 @@ class CredentialService:
                     charged_key, b"1", ttl_s=BINDING_USE_JOB_TTL.total_seconds()
                 )
 
+    @staticmethod
+    def _encryption_unavailable(
+        resolved: ResolvedCredential, api: APIReference, exc: EncryptionUnavailableError
+    ) -> CredentialEncryptionUnavailableError:
+        """Build the retryable 503 for a transient encryption backend failure."""
+        return encryption_unavailable_error(
+            exc,
+            detail=(
+                f"The encryption backend '{exc.backend}' is temporarily unavailable; "
+                f"credential '{resolved.credential_id}' for '{api.vendor}' could not be read"
+            ),
+            extra={"credential_id": resolved.credential_id, "api_vendor": api.vendor},
+        )
+
     async def _emit_credential_failure(
         self,
         *,
@@ -592,7 +674,7 @@ class CredentialService:
         owner-scoped event reads; otherwise ``created_by`` is the actor.
         """
         try:
-            async with self._ctx.admin_db.transaction() as session:
+            async with transaction_within_deadline(self._ctx.admin_db) as session:
                 await emit_event_best_effort(
                     session,
                     type=type,

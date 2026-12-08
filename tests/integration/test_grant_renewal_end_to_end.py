@@ -55,6 +55,7 @@ from jentic_one.shared.auth.grant_renewal import GrantRenewalPolicy
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.config import WorkerConfig
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto.contexts import held_payload_context
 from jentic_one.shared.jobs.handlers import JobHandlerRegistry, JobResultPayload
 from jentic_one.shared.jobs.hold import (
     ENCRYPTED_PAYLOAD_KEY,
@@ -848,7 +849,12 @@ async def test_a_renewal_hold_is_for_the_account_the_call_named(
         job = (await session.execute(select(Job).where(Job.id == hold.job_id))).scalar_one()
     assert hold.credential_id == _OTHERS_CREDENTIAL
     assert job.payload is not None
-    payload = json.loads(ctx.encryption.decrypt(job.payload[ENCRYPTED_PAYLOAD_KEY]))
+    payload = json.loads(
+        await ctx.encryption.decrypt(
+            job.payload[ENCRYPTED_PAYLOAD_KEY],
+            context=held_payload_context(execution_id=job.execution_id or None, job_id=str(job.id)),
+        )
+    )
     assert payload["credential_id"] == _OTHERS_CREDENTIAL
     assert payload["allowed_credential_ids"] == [_OTHERS_CREDENTIAL]
 
@@ -1079,7 +1085,7 @@ async def test_losing_the_race_for_the_last_use_is_held_like_any_ended_binding(
 
     assert lost.value.ended_credential_id == _CREDENTIAL
     assert lost.value.holds_for_renewal is holds
-    assert _renewable(ctx, parties.agent, lost.value) is (holds and ctx.has_encryption_keyset)
+    assert _renewable(ctx, parties.agent, lost.value) is (holds and ctx.encryption_enabled)
 
 
 async def _uses_left(ctx: Context) -> int | None:
@@ -1128,7 +1134,7 @@ async def test_naming_an_ended_binding_beside_a_live_one_is_told_it_ended(
     named = await _ended_denial(ctx, parties.agent, credential_id=_CREDENTIAL)
 
     assert named.ended_credential_id == _CREDENTIAL
-    assert _renewable(ctx, parties.agent, named) is ctx.has_encryption_keyset
+    assert _renewable(ctx, parties.agent, named) is ctx.encryption_enabled
 
     # Naming the live one, or nothing, is not a denial at all.
     derived = await derive_credential_bindings(
