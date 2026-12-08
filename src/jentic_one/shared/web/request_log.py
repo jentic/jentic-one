@@ -49,8 +49,10 @@ _SCOPE_KEY = "jentic.request_log"
 REQUEST_LOG_EVENT = "authenticated_request"
 #: A broker path: ``/<scheme>://<authority>/<upstream path>``.
 _BROKER_TARGET = re.compile(r"^/(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*:/+)(?P<rest>.*)$", re.DOTALL)
-#: Upstream path segments that are safe to log verbatim: plain words and API versions.
-_SAFE_SEGMENT = re.compile(r"^(?:[A-Za-z][A-Za-z_-]{0,31}|v?\d{1,3})$")
+#: The only upstream path segments logged verbatim: API versions (``v1``, ``v2``).
+#: Upstream paths are arbitrary, so every other segment is masked by default: a
+#: token can look like any word.
+_SAFE_SEGMENT = re.compile(r"^v\d{1,3}$")
 #: structlog context keys :func:`mark_authenticated` binds for the request.
 _ACTOR_KEYS = ("actor_type", "actor_id")
 
@@ -83,9 +85,9 @@ def _redact_broker_path(path: str) -> str:
     """Mask credentials in a broker target path (``/https://host/...``).
 
     Drops everything before the ``@`` in the authority (userinfo, with or
-    without a password) and keeps only upstream path segments that are plain
-    words or versions, so tokens embedded in the path (``/bot<token>/getMe``)
-    never reach the log. Non-broker paths pass through unchanged.
+    without a password) and masks every upstream path segment except API
+    versions, so tokens embedded in the path (``/bot<token>/getMe``,
+    ``/hooks/<letters-only token>``) never reach the log. Non-broker paths pass through unchanged.
     """
     match = _BROKER_TARGET.match(path)
     if match is None:
