@@ -31,6 +31,14 @@ class EventType:
     #: A credential grant with the warning on will reach its end date within
     #: 48 hours; addressed to the agent's owner.
     CREDENTIAL_GRANT_EXPIRING = "credential_grant.expiring"
+    #: An operator renewed a credential grant (``:renew`` or an approved
+    #: ``grant_renewal`` hold): its end date moved out by its renewal period.
+    #: Distinct from ``CREDENTIAL_BOUND_TO_AGENT`` so "a new binding" reactions
+    #: do not fire on renewals.
+    CREDENTIAL_GRANT_RENEWED = "credential_grant.renewed"
+    #: An operator changed a credential grant's limits with PATCH (end date,
+    #: idle limit, use count, renewal period or after-expiry behaviour).
+    CREDENTIAL_GRANT_UPDATED = "credential_grant.updated"
     CREDENTIAL_ACCESSED = "credential.accessed"
     # A credential was created whose API scope covers no imported registry API
     # identity — the create succeeds (importing the API later is a legitimate
@@ -196,6 +204,8 @@ class EventType:
             CREDENTIAL_EXPIRED,
             CREDENTIAL_GRANT_IDLE_EXPIRING,
             CREDENTIAL_GRANT_EXPIRING,
+            CREDENTIAL_GRANT_RENEWED,
+            CREDENTIAL_GRANT_UPDATED,
             CREDENTIAL_ACCESSED,
             CREDENTIAL_UNMATCHED_API,
             UPSTREAM_CIRCUIT_OPEN,
@@ -476,6 +486,8 @@ EVENT_TYPE_SEVERITIES: dict[str, frozenset[EventSeverity]] = {
     # funnel step here, not incident severity (see connect_service.py).
     EventType.CREDENTIAL_CONNECTION_FAILED: frozenset({EventSeverity.INFO}),
     EventType.CREDENTIAL_BOUND_TO_AGENT: frozenset({EventSeverity.INFO}),
+    EventType.CREDENTIAL_GRANT_RENEWED: frozenset({EventSeverity.INFO}),
+    EventType.CREDENTIAL_GRANT_UPDATED: frozenset({EventSeverity.INFO}),
     EventType.CREDENTIAL_UNBOUND_FROM_AGENT: frozenset({EventSeverity.INFO}),
     EventType.CREDENTIAL_PERMISSION_RULE_SET: frozenset({EventSeverity.INFO}),
     EventType.AGENT_CREATED: frozenset({EventSeverity.INFO}),

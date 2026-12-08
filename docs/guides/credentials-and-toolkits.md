@@ -175,6 +175,10 @@ The outcomes:
   keeps the uses left within it. An edit that leaves an ended binding ended is
   `409 credential_binding_still_expired`. The org's maximums apply to the
   fields sent, never to the others.
+  Each emits its own event, addressed to the agent's owner:
+  `credential.bound_to_agent` only for a new binding,
+  `credential_grant.renewed` for a renewal (including an approved held
+  renewal) and `credential_grant.updated` for an edit that changed something.
   A binding's use count is spent by calls that go out to the upstream
   (whatever it answers); a call refused by a permission rule, or that fails
   before sending, takes no use but still counts as an attempt that restarts
@@ -198,7 +202,13 @@ The outcomes:
   rather than quietly shortening it, so a binding made before the org set or
   lowered a maximum is brought within it with `PATCH` first, then renewed.
   Limits are checked with a few minutes' grace for clock skew, at creation and
-  at renewal alike. `GET /agents/credentials:policy` reports them. With
+  at renewal alike. `GET /agents/credentials:policy` reports them. An agent
+  with `agents:write` that binds itself a credential is also held within its
+  live, limited bindings for the same API, whatever the org's config: a limit
+  it leaves out takes the tighter of the existing one and the default, and an
+  end date, idle limit or use count it sets looser than the existing one (or
+  none beside one) is refused (`422 grant_policy_limit_exceeded`). So a second
+  credential cannot outlast the access its owner gave it. With
   `idle_warning` turned on (off by default), the agent's owner is warned in
   the 48 hours before the binding ends: one `credential_grant.expiring` event
   before its end date (for a binding granted for 4 days or more) and one
