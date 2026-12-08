@@ -8,8 +8,9 @@ from typing import Any
 
 from jwt.algorithms import OKPAlgorithm
 
-from jentic_one.shared.config import AuthConfig
+from jentic_one.shared.config import AuthConfig, FederationConfig
 from jentic_one.shared.crypto import ec_public_key_to_jwk, load_es256_private_key
+from jentic_one.shared.crypto.signing import load_p256_private_key_pem, load_p256_public_key_pem
 
 
 class CachedJWKSPublisher:
@@ -35,6 +36,31 @@ class CachedJWKSPublisher:
             pub = private_key.public_key()
             keys.append(ec_public_key_to_jwk(pub, key_config.kid))
         return {"keys": keys}
+
+
+def build_federation_jwks(config: FederationConfig) -> dict[str, list[dict[str, str]]]:
+    """The federation issuer's JWKS: ``published`` plus the public halves of ``signing``.
+
+    Published keys come first, in config order, then any signing key whose
+    ``kid`` is not already published. Config validation guarantees a ``kid``
+    in both lists names the same key, so the document never carries two keys
+    under one ``kid``. Only public material is emitted.
+    """
+    keys: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for published in config.published:
+        pub = load_p256_public_key_pem(published.public_pem, label=f"key {published.kid!r}")
+        keys.append(ec_public_key_to_jwk(pub, published.kid))
+        seen.add(published.kid)
+    for signing in config.signing:
+        if signing.kid in seen:
+            continue
+        private_key = load_p256_private_key_pem(
+            signing.private_key_pem.get_secret_value(), label=f"key {signing.kid!r}"
+        )
+        keys.append(ec_public_key_to_jwk(private_key.public_key(), signing.kid))
+        seen.add(signing.kid)
+    return {"keys": keys}
 
 
 @lru_cache(maxsize=128)
