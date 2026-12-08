@@ -13679,7 +13679,12 @@ type ClientInterface interface {
 	// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
 	// ends the binding then; omit both for a binding that never expires. The
 	// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
-	// by default, or the time from now to `expires_at`. Returns the new binding.
+	// by default, or the time from now to `expires_at`. An agent binding itself
+	// while it holds a live, limited binding for an API the credential also
+	// serves is held within it: a limit it leaves out takes the tighter of the
+	// existing one and the org default, and an end date, idle limit or use count
+	// it sets looser than the existing one (or "none" beside one) is refused with
+	// 422 (`grant_policy_limit_exceeded`). Returns the new binding.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -13703,7 +13708,12 @@ type ClientInterface interface {
 	// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
 	// ends the binding then; omit both for a binding that never expires. The
 	// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
-	// by default, or the time from now to `expires_at`. Returns the new binding.
+	// by default, or the time from now to `expires_at`. An agent binding itself
+	// while it holds a live, limited binding for an API the credential also
+	// serves is held within it: a limit it leaves out takes the tighter of the
+	// existing one and the org default, and an end date, idle limit or use count
+	// it sets looser than the existing one (or "none" beside one) is refused with
+	// 422 (`grant_policy_limit_exceeded`). Returns the new binding.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -17258,7 +17268,12 @@ func (c *Client) ListAgentCredentials(ctx context.Context, agentId string, reqEd
 // (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
 // ends the binding then; omit both for a binding that never expires. The
 // binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
-// by default, or the time from now to `expires_at`. Returns the new binding.
+// by default, or the time from now to `expires_at`. An agent binding itself
+// while it holds a live, limited binding for an API the credential also
+// serves is held within it: a limit it leaves out takes the tighter of the
+// existing one and the org default, and an end date, idle limit or use count
+// it sets looser than the existing one (or "none" beside one) is refused with
+// 422 (`grant_policy_limit_exceeded`). Returns the new binding.
 //
 // Takes any type of body and a specified content type.
 //
@@ -17292,7 +17307,12 @@ func (c *Client) BindAgentCredentialWithBody(ctx context.Context, agentId string
 // (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
 // ends the binding then; omit both for a binding that never expires. The
 // binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
-// by default, or the time from now to `expires_at`. Returns the new binding.
+// by default, or the time from now to `expires_at`. An agent binding itself
+// while it holds a live, limited binding for an API the credential also
+// serves is held within it: a limit it leaves out takes the tighter of the
+// existing one and the org default, and an end date, idle limit or use count
+// it sets looser than the existing one (or "none" beside one) is refused with
+// 422 (`grant_policy_limit_exceeded`). Returns the new binding.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -31712,7 +31732,12 @@ type ClientWithResponsesInterface interface {
 	// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
 	// ends the binding then; omit both for a binding that never expires. The
 	// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
-	// by default, or the time from now to `expires_at`. Returns the new binding.
+	// by default, or the time from now to `expires_at`. An agent binding itself
+	// while it holds a live, limited binding for an API the credential also
+	// serves is held within it: a limit it leaves out takes the tighter of the
+	// existing one and the org default, and an end date, idle limit or use count
+	// it sets looser than the existing one (or "none" beside one) is refused with
+	// 422 (`grant_policy_limit_exceeded`). Returns the new binding.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -31736,7 +31761,12 @@ type ClientWithResponsesInterface interface {
 	// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
 	// ends the binding then; omit both for a binding that never expires. The
 	// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
-	// by default, or the time from now to `expires_at`. Returns the new binding.
+	// by default, or the time from now to `expires_at`. An agent binding itself
+	// while it holds a live, limited binding for an API the credential also
+	// serves is held within it: a limit it leaves out takes the tighter of the
+	// existing one and the org default, and an end date, idle limit or use count
+	// it sets looser than the existing one (or "none" beside one) is refused with
+	// 422 (`grant_policy_limit_exceeded`). Returns the new binding.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -51757,7 +51787,12 @@ func (c *ClientWithResponses) ListAgentCredentialsWithResponse(ctx context.Conte
 // (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
 // ends the binding then; omit both for a binding that never expires. The
 // binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
-// by default, or the time from now to `expires_at`. Returns the new binding.
+// by default, or the time from now to `expires_at`. An agent binding itself
+// while it holds a live, limited binding for an API the credential also
+// serves is held within it: a limit it leaves out takes the tighter of the
+// existing one and the org default, and an end date, idle limit or use count
+// it sets looser than the existing one (or "none" beside one) is refused with
+// 422 (`grant_policy_limit_exceeded`). Returns the new binding.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -51787,7 +51822,12 @@ func (c *ClientWithResponses) BindAgentCredentialWithBodyWithResponse(ctx contex
 // (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
 // ends the binding then; omit both for a binding that never expires. The
 // binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
-// by default, or the time from now to `expires_at`. Returns the new binding.
+// by default, or the time from now to `expires_at`. An agent binding itself
+// while it holds a live, limited binding for an API the credential also
+// serves is held within it: a limit it leaves out takes the tighter of the
+// existing one and the org default, and an end date, idle limit or use count
+// it sets looser than the existing one (or "none" beside one) is refused with
+// 422 (`grant_policy_limit_exceeded`). Returns the new binding.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

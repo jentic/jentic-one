@@ -17283,7 +17283,12 @@ paths:
         (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
         ends the binding then; omit both for a binding that never expires. The
         binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
-        by default, or the time from now to `expires_at`. Returns the new binding.
+        by default, or the time from now to `expires_at`. An agent binding itself
+        while it holds a live, limited binding for an API the credential also
+        serves is held within it: a limit it leaves out takes the tighter of the
+        existing one and the org default, and an end date, idle limit or use count
+        it sets looser than the existing one (or "none" beside one) is refused with
+        422 (`grant_policy_limit_exceeded`). Returns the new binding.
       operationId: bindAgentCredential
       parameters:
       - description: ID of the agent.
