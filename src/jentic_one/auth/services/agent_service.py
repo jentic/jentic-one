@@ -1386,7 +1386,11 @@ class AgentService:
         )
         await emit_event_best_effort(
             session,
-            type=EventType.CREDENTIAL_BOUND_TO_AGENT,
+            # Not CREDENTIAL_BOUND_TO_AGENT: a renewal or an edit is no new
+            # binding, and whatever reacts to one must not fire here.
+            type=EventType.CREDENTIAL_GRANT_RENEWED
+            if renew
+            else EventType.CREDENTIAL_GRANT_UPDATED,
             severity=EventSeverity.INFO,
             summary=(
                 f"Credential {summary_label(ref.name, credential_id)} binding "

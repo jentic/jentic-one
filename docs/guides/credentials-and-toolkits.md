@@ -175,6 +175,10 @@ The outcomes:
   keeps the uses left within it. An edit that leaves an ended binding ended is
   `409 credential_binding_still_expired`. The org's maximums apply to the
   fields sent, never to the others.
+  Each emits its own event, addressed to the agent's owner:
+  `credential.bound_to_agent` only for a new binding,
+  `credential_grant.renewed` for a renewal (including an approved held
+  renewal) and `credential_grant.updated` for an edit that changed something.
   A binding's use count is spent by calls that go out to the upstream
   (whatever it answers); a call refused by a permission rule, or that fails
   before sending, takes no use but still counts as an attempt that restarts

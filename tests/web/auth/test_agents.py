@@ -819,6 +819,53 @@ def test_renew_restarts_the_grant_and_moves_the_end_date_by_the_renewal_period(
     assert resp.status_code == 422
 
 
+async def test_a_renewal_and_an_edit_emit_their_own_event_not_a_new_binding(
+    admin_client: TestClient,
+    web_context: Context,
+    binding_agent_id: str,
+    control_credential_id: str,
+) -> None:
+    """Only the bind emits ``credential.bound_to_agent``; PATCH and ``:renew`` have their own.
+
+    Whatever reacts to a new binding must not fire on a renewal or an edit.
+    """
+    watched = (
+        EventType.CREDENTIAL_BOUND_TO_AGENT,
+        EventType.CREDENTIAL_GRANT_UPDATED,
+        EventType.CREDENTIAL_GRANT_RENEWED,
+    )
+
+    async def emitted() -> list[str]:
+        async with web_context.admin_db.session() as session:
+            rows = await session.execute(
+                select(Event.type)
+                .where(
+                    Event.type.in_(watched),
+                    Event.data["credential_id"].as_string() == control_credential_id,
+                )
+                .order_by(Event.created_at, Event.id)
+            )
+            return [str(t) for t in rows.scalars()]
+
+    url = f"/agents/{binding_agent_id}/credentials"
+    resp = admin_client.post(
+        url, json={"credential_id": control_credential_id, "expires_in": "P1D"}
+    )
+    assert resp.status_code == 201, resp.text
+    assert await emitted() == [EventType.CREDENTIAL_BOUND_TO_AGENT]
+
+    resp = admin_client.patch(f"{url}/{control_credential_id}", json={"max_quota": 5})
+    assert resp.status_code == 200, resp.text
+    resp = admin_client.post(f"{url}/{control_credential_id}:renew")
+    assert resp.status_code == 200, resp.text
+
+    assert await emitted() == [
+        EventType.CREDENTIAL_BOUND_TO_AGENT,
+        EventType.CREDENTIAL_GRANT_UPDATED,
+        EventType.CREDENTIAL_GRANT_RENEWED,
+    ]
+
+
 async def test_an_ended_binding_is_revived_by_renew_not_by_an_empty_patch(
     admin_client: TestClient,
     web_context: Context,
