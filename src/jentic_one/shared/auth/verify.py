@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import structlog
 
@@ -14,9 +15,13 @@ from jentic_one.shared.auth.actor_status import (
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.owner_status import log_agent_owner_inactive
 from jentic_one.shared.auth.tokens import InvalidTokenError, decode_jwt
-from jentic_one.shared.context import Context
 from jentic_one.shared.db.errors import DatabaseUnavailableError
 from jentic_one.shared.models import ActorType
+
+if TYPE_CHECKING:
+    # Annotations only: importing Context at runtime closes the cycle
+    # shared.context -> shared.events -> admin.repos -> shared.auth -> here.
+    from jentic_one.shared.context import Context
 
 logger = structlog.get_logger(__name__)
 

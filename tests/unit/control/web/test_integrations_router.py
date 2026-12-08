@@ -58,6 +58,7 @@ from jentic_one.control.web.deps import get_connect_session_service
 from jentic_one.control.web.routers import integrations as integrations_router
 from jentic_one.control.web.schemas.integrations import AmendSessionRequest
 from jentic_one.shared.auth.identity import Identity
+from jentic_one.shared.config import GrantExpiryConfig
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.pagination import InvalidCursorError
 from jentic_one.shared.resilience import RateLimiter
@@ -105,6 +106,7 @@ _CTX = SimpleNamespace(
     config=SimpleNamespace(
         credentials=SimpleNamespace(connect=SimpleNamespace(state_ttl_seconds=600)),
         server=SimpleNamespace(public_base_url=""),
+        grant_expiry=GrantExpiryConfig(),
     )
 )
 
@@ -583,6 +585,24 @@ def test_list_sessions_forwards_state_and_vendor_filters() -> None:
     assert call is not None
     assert call.kwargs["state"] == "polling"
     assert call.kwargs["vendor"] == "gh"
+
+
+def test_list_sessions_lists_a_failed_session() -> None:
+    # Disabling a user cancels their open sessions by marking them ``failed``
+    # and leaving the rows, so the list must serve that state, not answer 500.
+    svc = AsyncMock(spec=ConnectSessionService)
+    failed = _summary("cs_cancelled", state="failed")
+    svc.list_all = AsyncMock(
+        return_value=SessionPage(data=[failed], has_more=False, next_cursor=None)
+    )
+    app = _build_app(svc=svc, identity=_READER_IDENTITY)
+    with TestClient(app) as client:
+        listed = client.get("/connect-sessions")
+        filtered = client.get("/connect-sessions", params={"state": "failed"})
+    assert listed.status_code == 200
+    assert [row["state"] for row in listed.json()["data"]] == ["failed"]
+    assert filtered.status_code == 200
+    assert svc.list_all.await_args.kwargs["state"] == "failed"
 
 
 def test_list_sessions_rejects_unknown_state_with_422() -> None:

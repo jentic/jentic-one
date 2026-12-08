@@ -64,6 +64,18 @@ BROKER_HOST_HEALTH = "http://127.0.0.1:{port}/health"
 SMALL_BODY = '{"probe":true}'
 #: Bodies written under results/bodies and handed to oha via ``-D`` (argv caps ~128 KB).
 BODY_SIZES = {"1k": 1024, "100k": 100 * 1024, "1m": 1024 * 1024}
+
+
+def _fake_encryption(*, latency_ms: int, fail: str = "") -> dict[str, str]:
+    """PERF_* overrides selecting the hook-registered fake encryption backend."""
+    return {
+        "PERF_HOOKS_PATH": "/perf-hooks",
+        "PERF_ENCRYPTION_BACKEND": "test-fake",
+        "PERF_ENCRYPTION_LATENCY_MS": str(latency_ms),
+        "PERF_ENCRYPTION_FAIL": fail,
+    }
+
+
 #: Variant name -> PERF_* overrides applied to the broker container.
 VARIANTS: dict[str, dict[str, str]] = {
     "default": {},
@@ -71,6 +83,12 @@ VARIANTS: dict[str, dict[str, str]] = {
     "cold-cache": {"PERF_RESOLVE_TTL": "0", "PERF_TOOLKIT_TTL": "0", "PERF_RULE_TTL": "0"},
     # Long TTLs so a measurement window never straddles a cache expiry (dbcost).
     "warm-cache": {"PERF_RESOLVE_TTL": "300", "PERF_TOOLKIT_TTL": "300", "PERF_RULE_TTL": "300"},
+    # Encryption backend (O4): the fake backend through the perf hook, with
+    # injected latency on every operation, or failing decrypt.
+    "enc-fake": _fake_encryption(latency_ms=0),
+    "enc-5ms": _fake_encryption(latency_ms=5),
+    "enc-50ms": _fake_encryption(latency_ms=50),
+    "enc-unavailable": _fake_encryption(latency_ms=0, fail="unavailable"),
 }
 
 
@@ -134,6 +152,22 @@ def cases(env: PerfEnv) -> list[Case]:
         Case("noauth-post-small-cold", variant="cold-cache", rates=(1, 10)),
         Case("noauth-post-small-cold-at", variant="cold-cache", caller="at", rates=(1, 10)),
         Case("noauth-post-small-cold-jwt", variant="cold-cache", caller="jwt", rates=(1, 10)),
+        # Encryption backend (O4). The bearer case decrypts its stored secret on
+        # every call, so it carries the backend's cost: enc-fake is the
+        # contract layer alone, enc-5ms / enc-50ms a slow backend, and
+        # enc-unavailable the 503 path (no upstream call, so no direct baseline).
+        Case("bearer-post-small-enc-fake", vendor="perf-bearer", variant="enc-fake", rates=(10,)),
+        Case("bearer-post-small-enc-5ms", vendor="perf-bearer", variant="enc-5ms", rates=(10,)),
+        Case("bearer-post-small-enc-50ms", vendor="perf-bearer", variant="enc-50ms", rates=(10,)),
+        Case(
+            "bearer-post-small-enc-unavailable",
+            vendor="perf-bearer",
+            variant="enc-unavailable",
+            expect_status=503,
+            rates=(10,),
+            max_requests=200,
+            no_direct=True,
+        ),
         # respond-async: oha only sees time-to-202; completion is a Locust user.
         Case(
             "noauth-async-202",

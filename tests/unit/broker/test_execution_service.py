@@ -143,7 +143,7 @@ async def test_run_execution_invokes_on_outcome_before_admin_db_transaction() ->
         events.append("on_outcome")
 
     class _FailingTx:
-        def transaction(self) -> object:
+        def transaction(self, *, max_wait_s: float | None = None) -> object:
             events.append("tx_open")
             raise RuntimeError("db write failed")
 

@@ -141,6 +141,9 @@
           "title": "Claim Ttl Seconds",
           "type": "integer"
         },
+        "federation": {
+          "$ref": "#/$defs/FederationConfig"
+        },
         "id_signing": {
           "description": "ES256 keys for signing OIDC ID tokens. The first entry signs; every entry is published in the JWKS, so append the next key and later move it first to rotate. The local-dev key is rejected in production.",
           "items": {
@@ -330,7 +333,7 @@
         },
         "request_deadline_s": {
           "default": 30.0,
-          "description": "Overall wall-clock budget (seconds) for one upstream call, enforced by the always-on DeadlineRunner outside the circuit breaker — distinct from the per-attempt connect/read timeout on the transport client. Exceeding it returns 504 with a ``wait`` agent directive; 0 disables the budget. Size ABOVE upstream read timeouts so a single healthy slow attempt isn't pre-empted by the envelope deadline.",
+          "description": "Overall wall-clock budget (seconds) for one upstream call, enforced by the always-on DeadlineRunner outside the circuit breaker — distinct from the per-attempt connect/read timeout on the transport client. Exceeding it returns 504 with a ``wait`` agent directive; 0 disables the budget. Size ABOVE upstream read timeouts so a single healthy slow attempt isn't pre-empted by the envelope deadline. The same value separately bounds the work before dispatch (decrypting credentials, OAuth token refresh and its lock wait, encrypting held or queued payloads). That budget starts when the broker begins handling the request and starts again once a request body has been read, so upload time is not counted; the async job worker applies it from when it picks a job up. Running out there returns 503 ``encryption_unavailable`` if the time ran out waiting on the encryption backend, otherwise 504; nothing is sent upstream.",
           "title": "Request Deadline S",
           "type": "number"
         },
@@ -859,6 +862,13 @@
           "title": "Active Id",
           "type": "string"
         },
+        "backend": {
+          "default": "local",
+          "description": "Encryption backend for credentials at rest. ``local`` (the default) uses the keyset below. Other names select a backend registered by an extension package, which reads its settings from its own config section; an unregistered name fails startup.",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$",
+          "title": "Backend",
+          "type": "string"
+        },
         "entries": {
           "description": "AES-256-GCM keys (32 bytes, base64) for credentials at rest. Every entry can decrypt; ids must be unique. Empty still boots, but credential writes and approval-gated executions then fail. Never remove a key that still has data encrypted under it.",
           "items": {
@@ -1029,6 +1039,203 @@
         }
       },
       "title": "EntitlementConfig",
+      "type": "object"
+    },
+    "FederationConfig": {
+      "description": "Workload identity federation: a dedicated OIDC issuer for outbound federation tokens.\n\nOff by default. When on, an in-process extension can mint short-lived\ntokens (``jentic_one.shared.auth.federation.mint_federation_token``) that a\nrelying party such as a cloud provider's STS trusts through this issuer's\ndiscovery document and JWKS. The issuer and its keys are separate from the\nlogin issuer and ``auth.id_signing``: a login ID token is never a\nfederation token.",
+      "properties": {
+        "allowed_audiences": {
+          "description": "The ``aud`` values a caller may request; any other is refused. Accepts a YAML list or a comma-separated string. Must not be empty when enabled.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Audiences",
+          "type": "array"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Enable federation token minting and, with ``auth.federation.serve_discovery``, the issuer's discovery and JWKS routes (both answer a plain 404 when off).",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "issuer": {
+          "default": "",
+          "description": "Federation issuer URL (``https://``, a path allowed, no query, fragment or trailing slash), stamped as ``iss``. Required when enabled. With ``serve_discovery`` its path must be ``/federation/<name>``.",
+          "title": "Issuer",
+          "type": "string"
+        },
+        "max_ttl_seconds": {
+          "default": 900,
+          "description": "Longest lifetime (seconds) of a minted federation token (60 to 3600).",
+          "maximum": 3600,
+          "minimum": 60,
+          "title": "Max Ttl Seconds",
+          "type": "integer"
+        },
+        "published": {
+          "description": "EC P-256 public keys published in the federation JWKS, so the serving process holds no private key. A ``kid`` also in ``signing`` must carry the same key.",
+          "items": {
+            "$ref": "#/$defs/FederationPublishedKeyConfig"
+          },
+          "title": "Published",
+          "type": "array"
+        },
+        "serve_discovery": {
+          "default": false,
+          "description": "Serve ``<issuer>/.well-known/openid-configuration`` and ``<issuer>/jwks.json`` from this process (auth surface). Off: publish them as static files (``jentic-one federation-documents``).",
+          "title": "Serve Discovery",
+          "type": "boolean"
+        },
+        "signer": {
+          "default": "pem",
+          "description": "Name of the registered federation signer (``register_federation_signer``). ``pem`` signs with ``signing``. An unknown name fails at startup.",
+          "title": "Signer",
+          "type": "string"
+        },
+        "signing": {
+          "description": "EC P-256 private keys for the ``pem`` signer; the first entry signs. Set only on the process that mints tokens. Their public halves are published too.",
+          "items": {
+            "$ref": "#/$defs/FederationSigningKeyConfig"
+          },
+          "title": "Signing",
+          "type": "array"
+        }
+      },
+      "title": "FederationConfig",
+      "type": "object"
+    },
+    "FederationPublishedKeyConfig": {
+      "description": "A public EC P-256 key published in the federation JWKS without its private half.",
+      "properties": {
+        "kid": {
+          "description": "Key id of the published key in the federation JWKS (``[a-zA-Z0-9_-]+``).",
+          "title": "Kid",
+          "type": "string"
+        },
+        "public_pem": {
+          "description": "PEM-encoded (SubjectPublicKeyInfo) EC P-256 public key.",
+          "title": "Public Pem",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kid",
+        "public_pem"
+      ],
+      "title": "FederationPublishedKeyConfig",
+      "type": "object"
+    },
+    "FederationSigningKeyConfig": {
+      "description": "A private EC P-256 key the built-in ``pem`` signer signs federation tokens with.",
+      "properties": {
+        "kid": {
+          "description": "Key id stamped in the ``kid`` header of federation tokens signed with this key and published in the federation JWKS (``[a-zA-Z0-9_-]+``).",
+          "title": "Kid",
+          "type": "string"
+        },
+        "private_key_pem": {
+          "description": "PEM-encoded EC P-256 private key (ES256). Set it only on the process that mints federation tokens; never reuse an ``auth.id_signing`` key.",
+          "format": "password",
+          "title": "Private Key Pem",
+          "type": "string",
+          "writeOnly": true
+        }
+      },
+      "required": [
+        "kid",
+        "private_key_pem"
+      ],
+      "title": "FederationSigningKeyConfig",
+      "type": "object"
+    },
+    "GrantExpiryConfig": {
+      "description": "Settings for credential grant (agent binding) expiry.",
+      "properties": {
+        "default_expires_in": {
+          "anyOf": [
+            {
+              "pattern": "^P(\\d+W)?(\\d+D)?(T(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Default lifetime of a new credential grant whose creation sets no policy (ISO 8601, e.g. P30D): it ends this long after it is granted. Unset (the open-source default): such a grant has no end date.",
+          "title": "Default Expires In"
+        },
+        "default_idle_period": {
+          "anyOf": [
+            {
+              "pattern": "^P(\\d+W)?(\\d+D)?(T(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Default idle limit of a new credential grant whose creation sets no policy (ISO 8601, P1D to P999D, e.g. P14D). Unset: no idle limit.",
+          "title": "Default Idle Period"
+        },
+        "idle_warning_interval": {
+          "default": "P1D",
+          "description": "How often the job runs that warns an agent's owner before a binding with the warning on ends (ISO 8601, e.g. P1D). Defaults to once a day. Keep the warning window at least twice this: a binding is only warned when a run finds its deadline inside the window, so with a longer interval a deadline can fall between two runs and pass without a warning.",
+          "pattern": "^P(\\d+W)?(\\d+D)?(T(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+          "title": "Idle Warning Interval",
+          "type": "string"
+        },
+        "idle_warning_min_length": {
+          "default": "P4D",
+          "description": "Shortest idle limit, or grant length before an end date, that is ever warned about (ISO 8601, e.g. P4D). Below this a warning would cover half the window or more and arrive for bindings doing exactly what they were set up to do. Defaults to 4 days.",
+          "pattern": "^P(\\d+W)?(\\d+D)?(T(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+          "title": "Idle Warning Min Length",
+          "type": "string"
+        },
+        "idle_warning_window": {
+          "default": "PT48H",
+          "description": "How long before a binding's end date or idle deadline its owner is warned (ISO 8601, e.g. PT48H), once per deadline. Defaults to 48 hours. Keep it at least twice idle_warning_interval, or a deadline can pass between two runs of the warning job unwarned.",
+          "pattern": "^P(\\d+W)?(\\d+D)?(T(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+          "title": "Idle Warning Window",
+          "type": "string"
+        },
+        "max_expires_in": {
+          "anyOf": [
+            {
+              "pattern": "^P(\\d+W)?(\\d+D)?(T(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Longest a credential grant may last from when it is granted or renewed (ISO 8601, e.g. P90D). When set, every grant must end: a grant with no end date, or one further out, is refused (422), and a creation that sets no policy gets the default (or this maximum when no default is set).",
+          "title": "Max Expires In"
+        },
+        "max_idle_period": {
+          "anyOf": [
+            {
+              "pattern": "^P(\\d+W)?(\\d+D)?(T(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Longest idle limit a credential grant may carry (ISO 8601, P1D to P999D). When set, every grant must carry one: none, or a longer one, is refused (422).",
+          "title": "Max Idle Period"
+        },
+        "single_use_by_default": {
+          "default": false,
+          "description": "Whether a new credential grant whose creation sets no policy allows a single call (a use count of 1).",
+          "title": "Single Use By Default",
+          "type": "boolean"
+        }
+      },
+      "title": "GrantExpiryConfig",
       "type": "object"
     },
     "HeldExecutionsConfig": {
@@ -1707,6 +1914,19 @@
         }
       },
       "title": "ReleaseCheckConfig",
+      "type": "object"
+    },
+    "RequestLogConfig": {
+      "description": "Structured log line for each authenticated ``GET`` request.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Emit one ``authenticated_request`` log event for every authenticated ``GET`` request: its path and query string (every query value is masked, and on broker paths userinfo and all upstream path segments except API versions are masked), the response status, the request ID and the calling user or agent (``actor_type``, ``actor_id``). Unauthenticated requests and requests whose credential fails to verify are never logged. How long these lines are kept is up to the log sink.",
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "RequestLogConfig",
       "type": "object"
     },
     "RetryConfig": {
@@ -2532,6 +2752,9 @@
     "entitlement": {
       "$ref": "#/$defs/EntitlementConfig"
     },
+    "grant_expiry": {
+      "$ref": "#/$defs/GrantExpiryConfig"
+    },
     "held_executions": {
       "$ref": "#/$defs/HeldExecutionsConfig"
     },
@@ -2546,6 +2769,9 @@
     },
     "release_check": {
       "$ref": "#/$defs/ReleaseCheckConfig"
+    },
+    "request_log": {
+      "$ref": "#/$defs/RequestLogConfig"
     },
     "runtime": {
       "$ref": "#/$defs/RuntimeConfig"

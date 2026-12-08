@@ -32,4 +32,5 @@ export enum AuditTargetType {
     OAUTH_GRANT = 'oauth_grant',
     HELD_EXECUTION = 'held_execution',
     OAUTH_APP_REGISTRATION = 'oauth_app_registration',
+    ENCRYPTION_KEY = 'encryption_key',
 }

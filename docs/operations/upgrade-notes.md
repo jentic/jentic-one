@@ -14,6 +14,43 @@ before moving on — see [0.41.0](#0410) for why.
 
 Changes on `main` since 0.44.0; they ship in the next release.
 
+- **Credentials can be managed by an extension.** A control migration adds two
+  nullable columns to `credentials`, `managed_by_kind` and `managed_by_ref`
+  (with a both-or-neither check constraint and an index). Existing credentials
+  stay unmanaged and behave as before; none is marked by the upgrade. A
+  credential an in-process extension created through
+  `jentic_one.control.credentials_seam` carries `managed_by: {kind, ref}` in
+  credential responses, and returns **`409 credential_managed`** when you try to
+  bind it to an agent (`POST /agents/{id}/credentials`), edit it
+  (`PATCH /credentials/{id}`), reconnect it (`POST /credentials/{id}/connect`)
+  or delete it (`DELETE /credentials/{id}`); an `org:admin` may still delete
+  it. The broker never injects such a credential
+  into an agent call; the extension applies it to its own outgoing requests
+  through the seam, which only ever uses a credential carrying that
+  extension's own marker. See
+  [Managed credentials](../development/extending-jentic-one.md#managed-credentials).
+
+- **Logs and error details mask bare tokens and provider keys.** Central
+  redaction now masks a platform token that appears on its own in free text
+  (an agent API key `jak_…`, a client secret `jcs_…`, an access, refresh or
+  registration token `at_…`/`rt_…`/`rat_…`, an invite token `inv_…`) and
+  common upstream key shapes
+  (`sk-…` keys, AWS `AKIA…`/`ASIA…` access key ids), keeping only the prefix:
+  `jak_***REDACTED***`. Log queries that matched on such a value need another
+  key.
+
+- **Rolling back past grant expiry needs the snapshot (or the downgrade),
+  never just the old image.** This release adds end dates, idle limits and
+  use counts to credential bindings. Older code ignores those columns, so
+  running it on the new schema (a `helm rollback` or an image re-pin without
+  restoring the database) lets every ended binding authorize again. Restore
+  the pre-upgrade [snapshot](upgrades.md#the-contract) as usual. If you use
+  the break-glass schema downgrade instead, it fails closed: it suspends every
+  binding that carries an end date, idle limit or use count
+  (`binding_expired` when it had ended, `binding_policy_removed` otherwise).
+  Resume each one deliberately afterwards; the older code will never end
+  them.
+
 - **Breaking: `jentic run` and local agent accounts are removed.** The CLI no
   longer creates a dedicated `<you>-local-agent` Unix user (with its home-dir
   ACL grants, passwordless-launch sudoers entry, and Seatbelt/bwrap session

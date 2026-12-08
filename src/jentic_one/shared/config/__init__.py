@@ -33,7 +33,12 @@ from jentic_one.shared.config.app import (
     resolved_control_egress,
 )
 from jentic_one.shared.config.auth import (
+    FEDERATION_ISSUER_PATH_RE,
+    FEDERATION_PEM_SIGNER,
     AuthConfig,
+    FederationConfig,
+    FederationPublishedKeyConfig,
+    FederationSigningKeyConfig,
     IdpConfig,
     LocalLoginConfig,
     OAuthRateLimitConfig,
@@ -89,6 +94,7 @@ from jentic_one.shared.config.encryption import (
     EncryptionConfig,
     EncryptionKey,
 )
+from jentic_one.shared.config.grant_expiry import GrantExpiryConfig
 from jentic_one.shared.config.loader import _CONFIG_EXTENSIONS as _CONFIG_EXTENSIONS
 from jentic_one.shared.config.loader import _ONESHOT_CONFIG_CACHE as _ONESHOT_CONFIG_CACHE
 from jentic_one.shared.config.loader import _apps_for_secret_guard as _apps_for_secret_guard
@@ -116,6 +122,7 @@ from jentic_one.shared.config.platform import (
     EntitlementConfig,
     HeldExecutionsConfig,
     ReleaseCheckConfig,
+    RequestLogConfig,
     ServerConfig,
     TelemetryConfig,
 )
@@ -132,6 +139,8 @@ from jentic_one.shared.config.runtime import (
 
 __all__ = [
     "DEFAULT_LATENCY_BUCKETS_MS",
+    "FEDERATION_ISSUER_PATH_RE",
+    "FEDERATION_PEM_SIGNER",
     "GUARDED_FIELD_SURFACES",
     "MAX_LATENCY_BUCKETS",
     "MEMORY_IDEMPOTENCY_TTL_S",
@@ -164,6 +173,10 @@ __all__ = [
     "EncryptionConfig",
     "EncryptionKey",
     "EntitlementConfig",
+    "FederationConfig",
+    "FederationPublishedKeyConfig",
+    "FederationSigningKeyConfig",
+    "GrantExpiryConfig",
     "HeldExecutionsConfig",
     "IdempotencyConfig",
     "IdpConfig",
@@ -182,6 +195,7 @@ __all__ = [
     "PublicUrlMismatch",
     "RateLimitConfig",
     "ReleaseCheckConfig",
+    "RequestLogConfig",
     "RetryConfig",
     "RuntimeConfig",
     "SearchConfig",

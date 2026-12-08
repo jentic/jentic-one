@@ -18,6 +18,7 @@ from jentic_one.shared.events.mcp_session import SESSION_ID_HEADER, schedule_mcp
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.actors import Origin
 from jentic_one.shared.web.auth import extract_credential
+from jentic_one.shared.web.request_log import mark_authenticated
 
 
 def get_ctx(request: Request) -> Context:
@@ -69,6 +70,7 @@ async def resolve_identity(request: Request) -> Identity:
         ) from None
 
     identity.origin = derive_origin(request.headers.get("user-agent"))
+    mark_authenticated(request, identity)
 
     # First authenticated MCP request per session emits ``mcp.session_started``
     # (fire-and-forget; two header checks on the non-MCP fast path). This is the

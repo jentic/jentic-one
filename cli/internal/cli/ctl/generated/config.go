@@ -206,6 +206,9 @@ type AuthConfig struct {
 	// default build mints none.
 	ClaimTtlSeconds int `json:"claim_ttl_seconds" yaml:"claim_ttl_seconds" mapstructure:"claim_ttl_seconds"`
 
+	// Federation corresponds to the JSON schema field "federation".
+	Federation *FederationConfig `json:"federation,omitempty,omitzero" yaml:"federation,omitempty" mapstructure:"federation,omitempty"`
+
 	// ES256 keys for signing OIDC ID tokens. The first entry signs; every entry is
 	// published in the JWKS, so append the next key and later move it first to
 	// rotate. The local-dev key is rejected in production.
@@ -460,7 +463,13 @@ type BrokerResilienceConfig struct {
 	// per-attempt connect/read timeout on the transport client. Exceeding it returns
 	// 504 with a ``wait`` agent directive; 0 disables the budget. Size ABOVE upstream
 	// read timeouts so a single healthy slow attempt isn't pre-empted by the envelope
-	// deadline.
+	// deadline. The same value separately bounds the work before dispatch (decrypting
+	// credentials, OAuth token refresh and its lock wait, encrypting held or queued
+	// payloads). That budget starts when the broker begins handling the request and
+	// starts again once a request body has been read, so upload time is not counted;
+	// the async job worker applies it from when it picks a job up. Running out there
+	// returns 503 ``encryption_unavailable`` if the time ran out waiting on the
+	// encryption backend, otherwise 504; nothing is sent upstream.
 	RequestDeadlineS float64 `json:"request_deadline_s" yaml:"request_deadline_s" mapstructure:"request_deadline_s"`
 
 	// Retry corresponds to the JSON schema field "retry".
@@ -736,6 +745,9 @@ type ConfigSchemaJson struct {
 	// Entitlement corresponds to the JSON schema field "entitlement".
 	Entitlement *EntitlementConfig `json:"entitlement,omitempty,omitzero" yaml:"entitlement,omitempty" mapstructure:"entitlement,omitempty"`
 
+	// GrantExpiry corresponds to the JSON schema field "grant_expiry".
+	GrantExpiry *GrantExpiryConfig `json:"grant_expiry,omitempty,omitzero" yaml:"grant_expiry,omitempty" mapstructure:"grant_expiry,omitempty"`
+
 	// HeldExecutions corresponds to the JSON schema field "held_executions".
 	HeldExecutions *HeldExecutionsConfig `json:"held_executions,omitempty,omitzero" yaml:"held_executions,omitempty" mapstructure:"held_executions,omitempty"`
 
@@ -750,6 +762,9 @@ type ConfigSchemaJson struct {
 
 	// ReleaseCheck corresponds to the JSON schema field "release_check".
 	ReleaseCheck *ReleaseCheckConfig `json:"release_check,omitempty,omitzero" yaml:"release_check,omitempty" mapstructure:"release_check,omitempty"`
+
+	// RequestLog corresponds to the JSON schema field "request_log".
+	RequestLog *RequestLogConfig `json:"request_log,omitempty,omitzero" yaml:"request_log,omitempty" mapstructure:"request_log,omitempty"`
 
 	// Runtime corresponds to the JSON schema field "runtime".
 	Runtime *RuntimeConfig `json:"runtime,omitempty,omitzero" yaml:"runtime,omitempty" mapstructure:"runtime,omitempty"`
@@ -1363,6 +1378,12 @@ type EncryptionConfig struct {
 	// this id.
 	ActiveId string `json:"active_id" yaml:"active_id" mapstructure:"active_id"`
 
+	// Encryption backend for credentials at rest. ``local`` (the default) uses the
+	// keyset below. Other names select a backend registered by an extension package,
+	// which reads its settings from its own config section; an unregistered name
+	// fails startup.
+	Backend string `json:"backend" yaml:"backend" mapstructure:"backend"`
+
 	// AES-256-GCM keys (32 bytes, base64) for credentials at rest. Every entry can
 	// decrypt; ids must be unique. Empty still boots, but credential writes and
 	// approval-gated executions then fail. Never remove a key that still has data
@@ -1383,6 +1404,12 @@ func (j *EncryptionConfig) UnmarshalJSON(value []byte) error {
 	}
 	if v, ok := raw["active_id"]; !ok || v == nil {
 		plain.ActiveId = "v1"
+	}
+	if v, ok := raw["backend"]; !ok || v == nil {
+		plain.Backend = "local"
+	}
+	if matched, _ := regexp.MatchString(`^[a-z0-9][a-z0-9_-]*$`, string(plain.Backend)); !matched {
+		return fmt.Errorf("field %s pattern match: must match %s", "Backend", `^[a-z0-9][a-z0-9_-]*$`)
 	}
 	*j = EncryptionConfig(plain)
 	return nil
@@ -1562,6 +1589,237 @@ func (j *EntitlementConfig) UnmarshalJSON(value []byte) error {
 		plain.Region = "us-east-1"
 	}
 	*j = EntitlementConfig(plain)
+	return nil
+}
+
+// Workload identity federation: a dedicated OIDC issuer for outbound federation
+// tokens.
+//
+// Off by default. When on, an in-process extension can mint short-lived
+// tokens (“jentic_one.shared.auth.federation.mint_federation_token“) that a
+// relying party such as a cloud provider's STS trusts through this issuer's
+// discovery document and JWKS. The issuer and its keys are separate from the
+// login issuer and “auth.id_signing“: a login ID token is never a
+// federation token.
+type FederationConfig struct {
+	// The ``aud`` values a caller may request; any other is refused. Accepts a YAML
+	// list or a comma-separated string. Must not be empty when enabled.
+	AllowedAudiences []string `json:"allowed_audiences,omitempty,omitzero" yaml:"allowed_audiences,omitempty" mapstructure:"allowed_audiences,omitempty"`
+
+	// Enable federation token minting and, with ``auth.federation.serve_discovery``,
+	// the issuer's discovery and JWKS routes (both answer a plain 404 when off).
+	Enabled bool `json:"enabled,omitempty,omitzero" yaml:"enabled,omitempty" mapstructure:"enabled,omitempty"`
+
+	// Federation issuer URL (``https://``, a path allowed, no query, fragment or
+	// trailing slash), stamped as ``iss``. Required when enabled. With
+	// ``serve_discovery`` its path must be ``/federation/<name>``.
+	Issuer string `json:"issuer,omitempty,omitzero" yaml:"issuer,omitempty" mapstructure:"issuer,omitempty"`
+
+	// Longest lifetime (seconds) of a minted federation token (60 to 3600).
+	MaxTtlSeconds int `json:"max_ttl_seconds" yaml:"max_ttl_seconds" mapstructure:"max_ttl_seconds"`
+
+	// EC P-256 public keys published in the federation JWKS, so the serving process
+	// holds no private key. A ``kid`` also in ``signing`` must carry the same key.
+	Published []FederationPublishedKeyConfig `json:"published,omitempty,omitzero" yaml:"published,omitempty" mapstructure:"published,omitempty"`
+
+	// Serve ``<issuer>/.well-known/openid-configuration`` and ``<issuer>/jwks.json``
+	// from this process (auth surface). Off: publish them as static files
+	// (``jentic-one federation-documents``).
+	ServeDiscovery bool `json:"serve_discovery,omitempty,omitzero" yaml:"serve_discovery,omitempty" mapstructure:"serve_discovery,omitempty"`
+
+	// Name of the registered federation signer (``register_federation_signer``).
+	// ``pem`` signs with ``signing``. An unknown name fails at startup.
+	Signer string `json:"signer" yaml:"signer" mapstructure:"signer"`
+
+	// EC P-256 private keys for the ``pem`` signer; the first entry signs. Set only
+	// on the process that mints tokens. Their public halves are published too.
+	Signing []FederationSigningKeyConfig `json:"signing,omitempty,omitzero" yaml:"signing,omitempty" mapstructure:"signing,omitempty"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *FederationConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain FederationConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["enabled"]; !ok || v == nil {
+		plain.Enabled = false
+	}
+	if v, ok := raw["issuer"]; !ok || v == nil {
+		plain.Issuer = ""
+	}
+	if v, ok := raw["max_ttl_seconds"]; !ok || v == nil {
+		plain.MaxTtlSeconds = 900
+	}
+	if 3600 < plain.MaxTtlSeconds {
+		return fmt.Errorf("field %s: must be <= %v", "max_ttl_seconds", 3600)
+	}
+	if 60 > plain.MaxTtlSeconds {
+		return fmt.Errorf("field %s: must be >= %v", "max_ttl_seconds", 60)
+	}
+	if v, ok := raw["serve_discovery"]; !ok || v == nil {
+		plain.ServeDiscovery = false
+	}
+	if v, ok := raw["signer"]; !ok || v == nil {
+		plain.Signer = "pem"
+	}
+	*j = FederationConfig(plain)
+	return nil
+}
+
+// A public EC P-256 key published in the federation JWKS without its private half.
+type FederationPublishedKeyConfig struct {
+	// Key id of the published key in the federation JWKS (``[a-zA-Z0-9_-]+``).
+	Kid string `json:"kid" yaml:"kid" mapstructure:"kid"`
+
+	// PEM-encoded (SubjectPublicKeyInfo) EC P-256 public key.
+	PublicPem string `json:"public_pem" yaml:"public_pem" mapstructure:"public_pem"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *FederationPublishedKeyConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["kid"]; raw != nil && !ok {
+		return fmt.Errorf("field kid in FederationPublishedKeyConfig: required")
+	}
+	if _, ok := raw["public_pem"]; raw != nil && !ok {
+		return fmt.Errorf("field public_pem in FederationPublishedKeyConfig: required")
+	}
+	type Plain FederationPublishedKeyConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	*j = FederationPublishedKeyConfig(plain)
+	return nil
+}
+
+// A private EC P-256 key the built-in “pem“ signer signs federation tokens with.
+type FederationSigningKeyConfig struct {
+	// Key id stamped in the ``kid`` header of federation tokens signed with this key
+	// and published in the federation JWKS (``[a-zA-Z0-9_-]+``).
+	Kid string `json:"kid" yaml:"kid" mapstructure:"kid"`
+
+	// PEM-encoded EC P-256 private key (ES256). Set it only on the process that mints
+	// federation tokens; never reuse an ``auth.id_signing`` key.
+	PrivateKeyPem string `json:"private_key_pem" yaml:"private_key_pem" mapstructure:"private_key_pem"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *FederationSigningKeyConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["kid"]; raw != nil && !ok {
+		return fmt.Errorf("field kid in FederationSigningKeyConfig: required")
+	}
+	if _, ok := raw["private_key_pem"]; raw != nil && !ok {
+		return fmt.Errorf("field private_key_pem in FederationSigningKeyConfig: required")
+	}
+	type Plain FederationSigningKeyConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	*j = FederationSigningKeyConfig(plain)
+	return nil
+}
+
+// Settings for credential grant (agent binding) expiry.
+type GrantExpiryConfig struct {
+	// Default lifetime of a new credential grant whose creation sets no policy (ISO
+	// 8601, e.g. P30D): it ends this long after it is granted. Unset (the open-source
+	// default): such a grant has no end date.
+	DefaultExpiresIn interface{} `json:"default_expires_in,omitempty,omitzero" yaml:"default_expires_in,omitempty" mapstructure:"default_expires_in,omitempty"`
+
+	// Default idle limit of a new credential grant whose creation sets no policy (ISO
+	// 8601, P1D to P999D, e.g. P14D). Unset: no idle limit.
+	DefaultIdlePeriod interface{} `json:"default_idle_period,omitempty,omitzero" yaml:"default_idle_period,omitempty" mapstructure:"default_idle_period,omitempty"`
+
+	// How often the job runs that warns an agent's owner before a binding with the
+	// warning on ends (ISO 8601, e.g. P1D). Defaults to once a day. Keep the warning
+	// window at least twice this: a binding is only warned when a run finds its
+	// deadline inside the window, so with a longer interval a deadline can fall
+	// between two runs and pass without a warning.
+	IdleWarningInterval string `json:"idle_warning_interval" yaml:"idle_warning_interval" mapstructure:"idle_warning_interval"`
+
+	// Shortest idle limit, or grant length before an end date, that is ever warned
+	// about (ISO 8601, e.g. P4D). Below this a warning would cover half the window or
+	// more and arrive for bindings doing exactly what they were set up to do.
+	// Defaults to 4 days.
+	IdleWarningMinLength string `json:"idle_warning_min_length" yaml:"idle_warning_min_length" mapstructure:"idle_warning_min_length"`
+
+	// How long before a binding's end date or idle deadline its owner is warned (ISO
+	// 8601, e.g. PT48H), once per deadline. Defaults to 48 hours. Keep it at least
+	// twice idle_warning_interval, or a deadline can pass between two runs of the
+	// warning job unwarned.
+	IdleWarningWindow string `json:"idle_warning_window" yaml:"idle_warning_window" mapstructure:"idle_warning_window"`
+
+	// Longest a credential grant may last from when it is granted or renewed (ISO
+	// 8601, e.g. P90D). When set, every grant must end: a grant with no end date, or
+	// one further out, is refused (422), and a creation that sets no policy gets the
+	// default (or this maximum when no default is set).
+	MaxExpiresIn interface{} `json:"max_expires_in,omitempty,omitzero" yaml:"max_expires_in,omitempty" mapstructure:"max_expires_in,omitempty"`
+
+	// Longest idle limit a credential grant may carry (ISO 8601, P1D to P999D). When
+	// set, every grant must carry one: none, or a longer one, is refused (422).
+	MaxIdlePeriod interface{} `json:"max_idle_period,omitempty,omitzero" yaml:"max_idle_period,omitempty" mapstructure:"max_idle_period,omitempty"`
+
+	// Whether a new credential grant whose creation sets no policy allows a single
+	// call (a use count of 1).
+	SingleUseByDefault bool `json:"single_use_by_default,omitempty,omitzero" yaml:"single_use_by_default,omitempty" mapstructure:"single_use_by_default,omitempty"`
+}
+
+type GrantExpiryConfigDefaultExpiresIn_0 *string
+
+type GrantExpiryConfigDefaultIdlePeriod_0 *string
+
+type GrantExpiryConfigMaxExpiresIn_0 *string
+
+type GrantExpiryConfigMaxIdlePeriod_0 *string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *GrantExpiryConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain GrantExpiryConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["idle_warning_interval"]; !ok || v == nil {
+		plain.IdleWarningInterval = "P1D"
+	}
+	if matched, _ := regexp.MatchString(`^P(\d+W)?(\d+D)?(T(\d+H)?(\d+M)?(\d+S)?)?$`, string(plain.IdleWarningInterval)); !matched {
+		return fmt.Errorf("field %s pattern match: must match %s", "IdleWarningInterval", `^P(\d+W)?(\d+D)?(T(\d+H)?(\d+M)?(\d+S)?)?$`)
+	}
+	if v, ok := raw["idle_warning_min_length"]; !ok || v == nil {
+		plain.IdleWarningMinLength = "P4D"
+	}
+	if matched, _ := regexp.MatchString(`^P(\d+W)?(\d+D)?(T(\d+H)?(\d+M)?(\d+S)?)?$`, string(plain.IdleWarningMinLength)); !matched {
+		return fmt.Errorf("field %s pattern match: must match %s", "IdleWarningMinLength", `^P(\d+W)?(\d+D)?(T(\d+H)?(\d+M)?(\d+S)?)?$`)
+	}
+	if v, ok := raw["idle_warning_window"]; !ok || v == nil {
+		plain.IdleWarningWindow = "PT48H"
+	}
+	if matched, _ := regexp.MatchString(`^P(\d+W)?(\d+D)?(T(\d+H)?(\d+M)?(\d+S)?)?$`, string(plain.IdleWarningWindow)); !matched {
+		return fmt.Errorf("field %s pattern match: must match %s", "IdleWarningWindow", `^P(\d+W)?(\d+D)?(T(\d+H)?(\d+M)?(\d+S)?)?$`)
+	}
+	if v, ok := raw["single_use_by_default"]; !ok || v == nil {
+		plain.SingleUseByDefault = false
+	}
+	*j = GrantExpiryConfig(plain)
 	return nil
 }
 
@@ -2617,6 +2875,36 @@ func (j *ReleaseCheckConfig) UnmarshalJSON(value []byte) error {
 		plain.Repo = "jentic/jentic-one"
 	}
 	*j = ReleaseCheckConfig(plain)
+	return nil
+}
+
+// Structured log line for each authenticated “GET“ request.
+type RequestLogConfig struct {
+	// Emit one ``authenticated_request`` log event for every authenticated ``GET``
+	// request: its path and query string (every query value is masked, and on broker
+	// paths userinfo and all upstream path segments except API versions are masked),
+	// the response status, the request ID and the calling user or agent
+	// (``actor_type``, ``actor_id``). Unauthenticated requests and requests whose
+	// credential fails to verify are never logged. How long these lines are kept is
+	// up to the log sink.
+	Enabled bool `json:"enabled" yaml:"enabled" mapstructure:"enabled"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *RequestLogConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain RequestLogConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["enabled"]; !ok || v == nil {
+		plain.Enabled = true
+	}
+	*j = RequestLogConfig(plain)
 	return nil
 }
 
@@ -3737,33 +4025,6 @@ func (j *VendorScopeConfigClassification) UnmarshalJSON(value []byte) error {
 	return nil
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *VendorScopeConfig) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["name"]; raw != nil && !ok {
-		return fmt.Errorf("field name in VendorScopeConfig: required")
-	}
-	type Plain VendorScopeConfig
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if v, ok := raw["classification"]; !ok || v == nil {
-		plain.Classification = "read"
-	}
-	if v, ok := raw["default"]; !ok || v == nil {
-		plain.Default = false
-	}
-	if v, ok := raw["description"]; !ok || v == nil {
-		plain.Description = ""
-	}
-	*j = VendorScopeConfig(plain)
-	return nil
-}
-
 // Background job-worker durability knobs.
 //
 // The worker claims a job, sets a **visibility deadline**
@@ -3914,3 +4175,30 @@ func (j *WorkerConfig) UnmarshalJSON(value []byte) error {
 }
 
 type VendorAuthConfigIdentityProbe_0 = VendorIdentityProbeConfig
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *VendorScopeConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["name"]; raw != nil && !ok {
+		return fmt.Errorf("field name in VendorScopeConfig: required")
+	}
+	type Plain VendorScopeConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["classification"]; !ok || v == nil {
+		plain.Classification = "read"
+	}
+	if v, ok := raw["default"]; !ok || v == nil {
+		plain.Default = false
+	}
+	if v, ok := raw["description"]; !ok || v == nil {
+		plain.Description = ""
+	}
+	*j = VendorScopeConfig(plain)
+	return nil
+}

@@ -12,6 +12,7 @@ from jentic_one.control.services.credentials.errors import (
     AgentBindingNotFoundError,
     ConnectRequiresReviewError,
     ConnectScopeWideningError,
+    CredentialManagedError,
     CredentialNotFoundError,
     ImmutableFieldError,
     InvalidCredentialInputError,
@@ -32,6 +33,7 @@ from jentic_one.control.services.integrations.errors import (
     AuthTypeNotDeclaredError,
     AuthTypeRequiredError,
     BaselineChangedError,
+    BindingExpiredError,
     BindingSuspendedError,
     ConfirmationForbiddenError,
     ConfirmKindMismatchError,
@@ -100,6 +102,7 @@ from jentic_one.shared.web.errors import (
 
 _ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     CredentialNotFoundError: (404, "credential_not_found"),
+    CredentialManagedError: (409, "credential_managed"),
     ImmutableFieldError: (409, "immutable_field"),
     UnsupportedProviderForTypeError: (422, "unsupported_provider_for_type"),
     InvalidCredentialInputError: (400, "invalid_credential_input"),
@@ -182,6 +185,7 @@ _CONNECT_SESSION_ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     AgentNotFoundError: (400, "connect_session_agent_not_found"),
     AgentInactiveError: (409, "connect_session_agent_inactive"),
     BindingSuspendedError: (409, "connect_session_binding_suspended"),
+    BindingExpiredError: (409, "connect_session_binding_expired"),
     ScopeValidationError: (400, "connect_session_unknown_scopes"),
     NoOpForFlowError: (400, "connect_session_unsupported_flow"),
     InvalidOAuthAppRegistrationError: (400, "invalid_oauth_app_registration"),

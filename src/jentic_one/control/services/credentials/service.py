@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -43,6 +44,7 @@ from jentic_one.control.services.credentials.access import (
     _CredentialAccessMixin,
 )
 from jentic_one.control.services.credentials.errors import (
+    CredentialManagedError,
     CredentialNotFoundError,
     ImmutableFieldError,
     InvalidCredentialInputError,
@@ -62,6 +64,7 @@ from jentic_one.control.services.credentials.schemas.credentials import (
     CredentialPage,
     CredentialRedactedView,
     CredentialUpdate,
+    ManagedBy,
     NoAuthFull,
     NoAuthRedacted,
     OAuth2Full,
@@ -69,6 +72,7 @@ from jentic_one.control.services.credentials.schemas.credentials import (
     ProviderDiscoveryEntry,
     Sigv4Full,
     Sigv4Redacted,
+    managed_by_of,
 )
 from jentic_one.control.services.credentials.schemas.provision import APIReference
 from jentic_one.control.services.credentials.token_endpoint import same_origin
@@ -88,6 +92,17 @@ from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import ORG_ADMIN
 from jentic_one.shared.config import DirectOAuth2ProviderConfig, resolved_control_egress
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto import EncryptionService, PreparedWrite
+from jentic_one.shared.crypto.contexts import (
+    FIELD_API_KEY,
+    FIELD_PASSWORD,
+    FIELD_SECRET_ACCESS_KEY,
+    FIELD_SESSION_TOKEN,
+    FIELD_TOKEN_VALUE,
+    credential_client_secret_context,
+    credential_secret_scope,
+)
+from jentic_one.shared.db.ids import generate_ksuid
 from jentic_one.shared.events import emit_event_best_effort, summary_label
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.api_identity import (
@@ -99,6 +114,7 @@ from jentic_one.shared.models.api_identity import (
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
 from jentic_one.shared.models.events import EventSeverity, EventType
 from jentic_one.shared.pagination import decode_cursor, encode_cursor
+from jentic_one.shared.redaction import secret_preview
 from jentic_one.shared.url_validation import validate_upstream_url_async
 
 logger = structlog.get_logger()
@@ -188,6 +204,41 @@ def _scope_reference(scope: CredentialScope) -> str:
     return f"{scope.vendor}/{scope.name or '*'}/{scope.version or '*'}"
 
 
+_STATIC_SECRET_TYPES = frozenset(
+    {
+        CredentialType.BEARER_TOKEN,
+        CredentialType.API_KEY,
+        CredentialType.BASIC,
+        CredentialType.SIGV4,
+    }
+)
+
+
+def _update_seals_static_secret(payload: CredentialUpdate) -> bool:
+    """Whether an update writes a static secret column (so needs a prepared write)."""
+    if payload.type == CredentialType.BEARER_TOKEN:
+        return payload.token is not None
+    if payload.type == CredentialType.API_KEY:
+        return payload.key is not None
+    if payload.type == CredentialType.BASIC:
+        return payload.password is not None
+    if payload.type == CredentialType.SIGV4:
+        return payload.secret_access_key is not None or payload.session_token is not None
+    return False
+
+
+@asynccontextmanager
+async def _prepared_secret_write(
+    encryption: EncryptionService, credential_id: str, *, needed: bool
+) -> AsyncIterator[PreparedWrite | None]:
+    """A prepared write for *credential_id*'s static secrets, or ``None`` when not needed."""
+    if not needed:
+        yield None
+        return
+    async with encryption.prepare_write(credential_secret_scope(credential_id)) as sealer:
+        yield sealer
+
+
 class CredentialService(_CredentialAccessMixin):
     """Style A standalone service for credential CRUD operations."""
 
@@ -264,8 +315,19 @@ class CredentialService(_CredentialAccessMixin):
             )
         return entries
 
-    async def create(self, payload: CredentialCreate, *, identity: Identity) -> CredentialFullView:
-        """Create a credential and echo the secret once."""
+    async def create(
+        self,
+        payload: CredentialCreate,
+        *,
+        identity: Identity,
+        managed_by: ManagedBy | None = None,
+    ) -> CredentialFullView:
+        """Create a credential and echo the secret once.
+
+        ``managed_by`` marks the credential as managed by an extension. Only
+        ``jentic_one.control.credentials_seam`` passes it; the HTTP router
+        never does, so no request body can set the marker.
+        """
         try:
             provider_obj = self._ctx.providers.get(payload.provider)
         except UnknownProviderError as exc:
@@ -303,9 +365,29 @@ class CredentialService(_CredentialAccessMixin):
         stored_type = to_stored(payload.type, grant_type=payload.grant_type)
         encryption = self._ctx.encryption
 
-        async with self._ctx.control_db.transaction() as session:
+        # Allocate the id and do any encryption backend I/O before the write
+        # transaction opens, so a slow backend never holds a connection or the
+        # SQLite writer lock. Sealing inside the transaction is local.
+        credential_id = generate_ksuid("cred")
+        encrypted_client_secret: str | None = None
+        if (
+            payload.type == CredentialType.OAUTH2
+            and (payload.grant_type or "client_credentials") != "device_code"
+            and payload.client_secret
+        ):
+            encrypted_client_secret = await encryption.encrypt(
+                payload.client_secret, context=credential_client_secret_context(credential_id)
+            )
+
+        async with (
+            _prepared_secret_write(
+                encryption, credential_id, needed=payload.type in _STATIC_SECRET_TYPES
+            ) as sealer,
+            self._ctx.control_db.transaction() as session,
+        ):
             credential = await CredentialRepository.create(
                 session,
+                credential_id=credential_id,
                 type=stored_type.value,
                 name=payload.name,
                 api_vendor=api_scope.vendor,
@@ -319,6 +401,8 @@ class CredentialService(_CredentialAccessMixin):
                 provider=payload.provider,
                 created_by=identity.sub,
                 server_variables=payload.server_variables,
+                managed_by_kind=managed_by.kind if managed_by is not None else None,
+                managed_by_ref=managed_by.ref if managed_by is not None else None,
             )
 
             secret: (
@@ -327,9 +411,10 @@ class CredentialService(_CredentialAccessMixin):
 
             if payload.type == CredentialType.BEARER_TOKEN:
                 assert payload.token
+                assert sealer is not None
                 secret = await write_bearer_token_secret(
                     session,
-                    encryption,
+                    sealer,
                     credential_id=credential.id,
                     token=SecretStr(payload.token),
                     created_by=identity.sub,
@@ -339,9 +424,10 @@ class CredentialService(_CredentialAccessMixin):
                 assert payload.key
                 assert payload.location
                 assert payload.field_name
+                assert sealer is not None
                 secret = await write_api_key_secret(
                     session,
-                    encryption,
+                    sealer,
                     credential_id=credential.id,
                     key=SecretStr(payload.key),
                     location=payload.location,
@@ -352,9 +438,10 @@ class CredentialService(_CredentialAccessMixin):
             elif payload.type == CredentialType.BASIC:
                 assert payload.username
                 assert payload.password
+                assert sealer is not None
                 secret = await write_basic_secret(
                     session,
-                    encryption,
+                    sealer,
                     credential_id=credential.id,
                     username=payload.username,
                     password=SecretStr(payload.password),
@@ -389,9 +476,7 @@ class CredentialService(_CredentialAccessMixin):
                         scopes=payload.scopes,
                     )
                 else:
-                    encrypted_secret: str | None = None
-                    if payload.client_secret:
-                        encrypted_secret = encryption.encrypt(payload.client_secret)
+                    encrypted_secret = encrypted_client_secret
 
                     if not provider_obj.managed or payload.client_id:
                         scope = " ".join(payload.scopes) if payload.scopes else None
@@ -424,9 +509,10 @@ class CredentialService(_CredentialAccessMixin):
                 assert payload.secret_access_key
                 assert payload.aws_region
                 assert payload.aws_service
+                assert sealer is not None
                 secret = await write_sigv4_secret(
                     session,
-                    encryption,
+                    sealer,
                     credential_id=credential.id,
                     access_key_id=payload.access_key_id,
                     secret_access_key=SecretStr(payload.secret_access_key),
@@ -457,6 +543,7 @@ class CredentialService(_CredentialAccessMixin):
                 created_by=credential.created_by,
                 created_at=credential.created_at,
                 server_variables=credential.server_variables,
+                managed_by=managed_by,
                 secret=secret,
             )
 
@@ -480,6 +567,7 @@ class CredentialService(_CredentialAccessMixin):
                 "type": str(payload.type),
                 "provider": payload.provider,
                 "active": view.active,
+                "managed_by": _managed_by_audit(managed_by),
             },
             origin=identity.origin.value,
         )
@@ -699,9 +787,20 @@ class CredentialService(_CredentialAccessMixin):
         return credential
 
     async def update(
-        self, credential_id: str, payload: CredentialUpdate, *, identity: Identity
+        self,
+        credential_id: str,
+        payload: CredentialUpdate,
+        *,
+        identity: Identity,
+        managed_by: ManagedBy | None = None,
     ) -> CredentialRedactedView:
         """Update/rotate a credential.
+
+        A credential an extension manages is changed only by that extension:
+        it passes the credential's own ``managed_by`` (through the credentials
+        seam). Any other update of a managed credential, and an update that
+        passes a marker the credential does not carry, raises
+        ``CredentialManagedError``.
 
         Payload-only checks run first. The DNS-resolving ``token_url``
         validation runs before the write transaction opens, so no resolver
@@ -720,10 +819,35 @@ class CredentialService(_CredentialAccessMixin):
         validated_token_url: str | None = None
         if oauth2_token_affecting:
             async with self._ctx.control_db.session() as session:
-                await self._get_updatable(session, credential_id, payload, access_filters)
+                existing = await self._get_updatable(
+                    session, credential_id, payload, access_filters
+                )
+                _check_managed_by(existing, managed_by)
             validated_token_url = await self._validate_update_token_url(payload)
         oauth_token_dropped = False
-        async with self._ctx.control_db.transaction() as session:
+        # Encryption backend I/O happens before the write transaction opens, so a
+        # slow backend never holds a connection or the refresh lock taken below.
+        encryption = self._ctx.encryption
+        encrypted_client_secret = (
+            await encryption.encrypt(
+                payload.client_secret, context=credential_client_secret_context(credential_id)
+            )
+            if payload.type == CredentialType.OAUTH2 and payload.client_secret is not None
+            else None
+        )
+        async with (
+            _prepared_secret_write(
+                encryption, credential_id, needed=_update_seals_static_secret(payload)
+            ) as sealer,
+            # On SQLite the refresh lock is an in-process one, taken before the
+            # transaction opens (see ``DatabaseSession.process_lock``).
+            (
+                self._ctx.control_db.process_lock(hashtext_name=credential_id)
+                if oauth2_token_affecting
+                else nullcontext()
+            ),
+            self._ctx.control_db.transaction() as session,
+        ):
             if oauth2_token_affecting:
                 # Serialise with the broker's single-flight refresh, with a
                 # connect's token write and with concurrent OAuth2 client edits:
@@ -743,6 +867,7 @@ class CredentialService(_CredentialAccessMixin):
                 # cannot see, so locking by id discloses nothing.
                 await OAuthTokenRepository.acquire_refresh_lock(session, credential_id)
             credential = await self._get_updatable(session, credential_id, payload, access_filters)
+            _check_managed_by(credential, managed_by)
 
             before_state = self._audit_snapshot(credential)
 
@@ -785,11 +910,10 @@ class CredentialService(_CredentialAccessMixin):
                 )
                 changed = True
 
-            encryption = self._ctx.encryption
-
             if payload.type == CredentialType.BEARER_TOKEN and payload.token is not None:
-                encrypted = encryption.encrypt(payload.token)
-                preview = encryption.preview(payload.token)
+                assert sealer is not None
+                encrypted = sealer.seal(payload.token, field=FIELD_TOKEN_VALUE)
+                preview = secret_preview(payload.token)
                 await TokenValueCredentialRepository.update_token(
                     session,
                     credential_id,
@@ -799,8 +923,9 @@ class CredentialService(_CredentialAccessMixin):
                 changed = True
 
             elif payload.type == CredentialType.API_KEY and payload.key is not None:
-                encrypted = encryption.encrypt(payload.key)
-                preview = encryption.preview(payload.key)
+                assert sealer is not None
+                encrypted = sealer.seal(payload.key, field=FIELD_API_KEY)
+                preview = secret_preview(payload.key)
                 await CustomerAPIKeyRepository.update_key(
                     session,
                     credential_id,
@@ -811,11 +936,10 @@ class CredentialService(_CredentialAccessMixin):
 
             elif payload.type == CredentialType.BASIC:
                 if payload.username is not None or payload.password is not None:
-                    encrypted_pw = (
-                        encryption.encrypt(payload.password)
-                        if payload.password is not None
-                        else None
-                    )
+                    encrypted_pw = None
+                    if payload.password is not None:
+                        assert sealer is not None
+                        encrypted_pw = sealer.seal(payload.password, field=FIELD_PASSWORD)
                     await BasicCredentialRepository.update(
                         session,
                         credential_id,
@@ -830,7 +954,11 @@ class CredentialService(_CredentialAccessMixin):
                 or payload.scopes is not None
             ):
                 oauth_token_dropped = await self._apply_oauth2_update(
-                    session, credential, payload, validated_token_url=validated_token_url
+                    session,
+                    credential,
+                    payload,
+                    validated_token_url=validated_token_url,
+                    encrypted_client_secret=encrypted_client_secret,
                 )
                 changed = True
 
@@ -841,21 +969,20 @@ class CredentialService(_CredentialAccessMixin):
                     raise InvalidCredentialInputError(
                         "access_key_id and secret_access_key must be rotated together"
                     )
-                encrypted_sig = (
-                    encryption.encrypt(payload.secret_access_key)
-                    if payload.secret_access_key is not None
-                    else None
-                )
-                sig_preview = (
-                    encryption.preview(payload.secret_access_key)
-                    if payload.secret_access_key is not None
-                    else None
-                )
-                encrypted_session = (
-                    encryption.encrypt(payload.session_token)
-                    if payload.session_token is not None
-                    else None
-                )
+                encrypted_sig: str | None = None
+                sig_preview: str | None = None
+                encrypted_session: str | None = None
+                if payload.secret_access_key is not None or payload.session_token is not None:
+                    assert sealer is not None
+                    if payload.secret_access_key is not None:
+                        encrypted_sig = sealer.seal(
+                            payload.secret_access_key, field=FIELD_SECRET_ACCESS_KEY
+                        )
+                        sig_preview = secret_preview(payload.secret_access_key)
+                    if payload.session_token is not None:
+                        encrypted_session = sealer.seal(
+                            payload.session_token, field=FIELD_SESSION_TOKEN
+                        )
                 if (
                     payload.access_key_id is not None
                     or encrypted_sig is not None
@@ -911,8 +1038,22 @@ class CredentialService(_CredentialAccessMixin):
             )
         return view
 
-    async def delete(self, credential_id: str, *, identity: Identity) -> None:
-        """Delete a credential by ID (cascade removes siblings) and its agent bindings."""
+    async def delete(
+        self,
+        credential_id: str,
+        *,
+        identity: Identity,
+        managed_by: ManagedBy | None = None,
+    ) -> None:
+        """Delete a credential by ID (cascade removes siblings) and its agent bindings.
+
+        A managed credential is deleted by the extension that manages it,
+        passing its ``managed_by`` through the credentials seam. Without a
+        marker, only ``org:admin`` may delete one (the way out for a
+        credential whose managing object is gone); anyone else gets
+        ``CredentialManagedError``, as does a marker the credential does not
+        carry.
+        """
         access_filters = build_access_filters(identity, Credential, for_write=True)
         async with self._ctx.control_db.session() as session:
             existing = await CredentialRepository.get_by_id(
@@ -920,6 +1061,12 @@ class CredentialService(_CredentialAccessMixin):
             )
             if existing is None:
                 raise CredentialNotFoundError(credential_id)
+            if not (
+                managed_by is None
+                and existing.managed_by_kind is not None
+                and ORG_ADMIN in identity.permissions
+            ):
+                _check_managed_by(existing, managed_by)
             credential_name = existing.name
 
         # Purge admin-DB bindings before deleting the control credential so an
@@ -936,7 +1083,13 @@ class CredentialService(_CredentialAccessMixin):
             )
             if existing is None:
                 raise CredentialNotFoundError(credential_id)
-            before_state = {"name": existing.name, "active": existing.active}
+            before_state = {
+                "name": existing.name,
+                "active": existing.active,
+                "managed_by": _managed_by_audit(
+                    managed_by_of(existing.managed_by_kind, existing.managed_by_ref)
+                ),
+            }
             deleted = await CredentialRepository.delete(session, credential_id)
             if not deleted:
                 raise CredentialNotFoundError(credential_id)
@@ -1146,6 +1299,7 @@ class CredentialService(_CredentialAccessMixin):
             server_variables=credential.server_variables,
             oauth_app_registration_id=oar_id,
             oauth_app_registration_name=oar_name,
+            managed_by=managed_by_of(credential.managed_by_kind, credential.managed_by_ref),
         )
 
     async def _apply_oauth2_update(
@@ -1157,6 +1311,7 @@ class CredentialService(_CredentialAccessMixin):
         payload: CredentialUpdate,
         *,
         validated_token_url: str | None,
+        encrypted_client_secret: str | None,
     ) -> bool:
         """Apply each provided OAuth2 client field independently.
 
@@ -1228,11 +1383,7 @@ class CredentialService(_CredentialAccessMixin):
         await OAuthClientCredentialRepository.update(
             session,
             credential_id,
-            encrypted_client_secret=(
-                self._ctx.encryption.encrypt(payload.client_secret)
-                if payload.client_secret is not None
-                else None
-            ),
+            encrypted_client_secret=encrypted_client_secret,
             token_url=validated_token_url,
             scope=" ".join(payload.scopes) if payload.scopes is not None else SCOPE_UNSET,
         )
@@ -1334,6 +1485,9 @@ class CredentialService(_CredentialAccessMixin):
         state: dict[str, Any] = {
             "name": credential.name,
             "active": credential.active,
+            "managed_by": _managed_by_audit(
+                managed_by_of(credential.managed_by_kind, credential.managed_by_ref)
+            ),
             "server_variables": (
                 dict(credential.server_variables) if credential.server_variables else None
             ),
@@ -1586,6 +1740,23 @@ class CredentialService(_CredentialAccessMixin):
             if isinstance(name, str) and slugify_api_field(name) == scope.name:
                 return True
         return False
+
+
+def _check_managed_by(credential: Credential, managed_by: ManagedBy | None) -> None:
+    """Refuse a change unless ``managed_by`` is exactly the credential's own marker.
+
+    An unmanaged credential takes no marker (``None``); a managed one takes
+    only its own. Anything else is ``CredentialManagedError``.
+    """
+    if managed_by_of(credential.managed_by_kind, credential.managed_by_ref) != managed_by:
+        raise CredentialManagedError(credential.id)
+
+
+def _managed_by_audit(managed_by: ManagedBy | None) -> dict[str, str] | None:
+    """The marker as an audit-snapshot value (``None`` when unmanaged)."""
+    if managed_by is None:
+        return None
+    return {"kind": managed_by.kind, "ref": managed_by.ref}
 
 
 def _registration_ids(credentials: Sequence[Credential]) -> list[str]:

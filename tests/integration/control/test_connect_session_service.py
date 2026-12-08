@@ -20,7 +20,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -65,7 +65,10 @@ from jentic_one.control.repos.device_authorization_credential_repo import (
 from jentic_one.control.repos.effects_repo import EffectsRepository
 from jentic_one.control.repos.prerequisite_repo import PrerequisiteRepository
 from jentic_one.control.services.credentials.connect_service import ConnectService
-from jentic_one.control.services.credentials.errors import CredentialNotFoundError
+from jentic_one.control.services.credentials.errors import (
+    CredentialManagedError,
+    CredentialNotFoundError,
+)
 from jentic_one.control.services.credentials.providers.base import NotConnectableError
 from jentic_one.control.services.credentials.schemas.connect import (
     ConnectRequest,
@@ -139,7 +142,14 @@ from jentic_one.shared.config import (
     VendorScopeConfig,
 )
 from jentic_one.shared.context import Context
-from jentic_one.shared.crypto import hash_secret
+from jentic_one.shared.crypto import (
+    EncryptionAccessDeniedError,
+    EncryptionUnavailableError,
+    LocalEncryptionService,
+    hash_secret,
+    oauth_access_token_context,
+    oauth_refresh_token_context,
+)
 from jentic_one.shared.db.errors import DatabaseIntegrityError
 from jentic_one.shared.db.ids import generate_ksuid
 from jentic_one.shared.db.session import DatabaseSession
@@ -148,6 +158,7 @@ from jentic_one.shared.models.credentials import CredentialType
 from jentic_one.shared.models.events import EventSeverity, EventType
 from jentic_one.shared.pagination import InvalidCursorError, encode_cursor
 from jentic_one.shared.web.deps import resolve_identity
+from jentic_one.testing.encryption import FakeBackendBehaviour, FakeEncryptionBackend
 from jentic_one.wiring import InProcessCatalogAutoImporter
 from tests.harness.http_doubles import spec_client
 
@@ -1088,7 +1099,7 @@ async def test_advance_polling_credential_advances_a_re_connect_of_a_connected_c
     # The load-bearing assertion: we ACTUALLY called
     # ``DeviceAuthorizationHandler.advance`` — the previous
     # ``state != "pending"`` gate would have returned before this.
-    advance_mock.assert_awaited_once_with(credential.id)
+    advance_mock.assert_awaited_once_with(credential.id, before_poll=ANY)
 
 
 async def test_standalone_device_finalise_uses_the_polled_generation(
@@ -1485,6 +1496,73 @@ async def test_complete_from_callback_refuses_state_replay(
     # Vendor token endpoint MUST have been hit exactly once — the
     # second attempt failed the nonce-consume gate before any HTTP.
     assert post_calls == 1
+
+
+async def test_complete_from_callback_backend_outage_makes_no_vendor_call(
+    integration_context: Context,
+    seed_test_vendors: None,
+    seed_agent: None,
+    clean_session_tables: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The token write is prepared before the code is exchanged. A backend
+    # outage there surfaces as itself, the vendor is never called, and the
+    # consumed nonce stays spent: a repeated callback is refused.
+    ctx = integration_context
+    svc = ConnectSessionService(ctx)
+    created = await svc.create_session(
+        vendor_key="testauth", agent_id=_AGENT_ID, identity=_USER_IDENTITY
+    )
+    confirmed = await svc.confirm(
+        created.session_id,
+        revision_id=await _revision(ctx, created.session_id),
+        poll_token=created.poll_token,
+        confirmed_scopes=["scope-a"],
+        permission_rules=[],
+        identity=_USER_IDENTITY,
+        browser_binding=_BINDING.claim,
+    )
+    assert isinstance(confirmed, AuthCodeConfirmResult)
+    raw_state = _state_from_authorize_url(confirmed.authorize_url)
+
+    inner = ctx.encryption
+    assert isinstance(inner, LocalEncryptionService)
+    behaviour = FakeBackendBehaviour(
+        fail_with=lambda: EncryptionUnavailableError("down", backend="test-fake")
+    )
+    monkeypatch.setattr(ctx, "_encryption", FakeEncryptionBackend(inner, behaviour))
+
+    post_calls = 0
+
+    def _vendor(request: httpx.Request) -> httpx.Response:
+        nonlocal post_calls
+        post_calls += 1
+        return httpx.Response(200, json={"access_token": "at_ok", "scope": "scope-a"})
+
+    with patch(
+        "jentic_one.shared.http.idp_client.build_always_pinned_transport",
+        return_value=httpx.MockTransport(_vendor),
+    ):
+        with pytest.raises(EncryptionUnavailableError):
+            await svc.complete_from_callback(
+                raw_state=raw_state, code="the-code", browser_binding=_BINDING.value
+            )
+        assert behaviour.calls == ["prepare_write"]
+        behaviour.fail_with = None
+        with pytest.raises(StateReplayedError):
+            await svc.complete_from_callback(
+                raw_state=raw_state, code="the-code", browser_binding=_BINDING.value
+            )
+
+    assert post_calls == 0
+    async with ctx.control_db.session() as session:
+        row = await ConnectSessionRepository.get_by_id(session, created.session_id)
+        assert row is None
+        outcome = await ConnectSessionOutcomeRepository.get_by_session_id(
+            session, created.session_id
+        )
+        assert outcome is not None
+        assert outcome.error_code == "encryption_unavailable"
 
 
 # ---------------------------------------------------------------------------
@@ -4590,8 +4668,12 @@ async def _seed_connected_testdev_credential(
             OAuthToken(
                 id=generate_ksuid("otok"),
                 credential_id=credential_id,
-                encrypted_access_token=ctx.encryption.encrypt(f"at_{name}"),
-                encrypted_refresh_token=ctx.encryption.encrypt(f"rt_{name}"),
+                encrypted_access_token=await ctx.encryption.encrypt(
+                    f"at_{name}", context=oauth_access_token_context(credential_id)
+                ),
+                encrypted_refresh_token=await ctx.encryption.encrypt(
+                    f"rt_{name}", context=oauth_refresh_token_context(credential_id)
+                ),
                 scope=scope,
                 created_by=_USER_ID,
             )
@@ -4817,3 +4899,168 @@ async def test_review_deleted_agent_between_reads(
         assert [s for s in admin_statements if "FROM agents WHERE id =" in s] == []
     finally:
         await _cleanup_test_agents(ctx, "agnt_qdel_")
+
+
+async def _standalone_device_credential(ctx: Context) -> str:
+    async with ctx.control_db.transaction() as session:
+        credential = await CredentialRepository.create(
+            session,
+            type=CredentialType.OAUTH2,
+            name="standalone device credential",
+            api_vendor="foo",
+            api_name="bar",
+            api_version="v1",
+            provider="device_authorization",
+            created_by=_USER_ID,
+        )
+        await DeviceAuthorizationCredentialRepository.create(
+            session,
+            credential_id=credential.id,
+            client_id="public-client",
+            token_url="https://idp.example.com/token",
+            authorization_endpoint="https://idp.example.com/device/code",
+            requested_scopes=["read"],
+            created_by=_USER_ID,
+        )
+        return credential.id
+
+
+async def _mark_managed(ctx: Context, credential_id: str) -> None:
+    async with ctx.control_db.transaction() as session:
+        credential = await CredentialRepository.get_by_id(session, credential_id)
+        assert credential is not None
+        credential.managed_by_kind = "example_connection"
+        credential.managed_by_ref = "conn_1"
+
+
+async def _begin_device_flow(ctx: Context, credential_id: str) -> None:
+    begin = df.BeginResult(
+        device_code="device-code-a",
+        user_code="CODE-A",
+        verification_uri="https://idp.example.com/device",
+        verification_uri_complete=None,
+        expires_in=900,
+        interval=1,
+    )
+    with patch.object(df, "begin_device_authorization", new=AsyncMock(return_value=begin)):
+        challenge = await ConnectService(ctx).begin(
+            credential_id, ConnectRequest(scopes=["read"]), identity=_USER_IDENTITY
+        )
+    assert isinstance(challenge, DeviceAuthorizationChallenge)
+
+
+async def _device_flow_state(ctx: Context, credential_id: str) -> tuple[bool, str | None]:
+    """(a token is stored, the in-flight device code ciphertext)."""
+    async with ctx.control_db.session() as session:
+        token = await OAuthTokenRepository.get_by_credential(session, credential_id)
+        aux = await DeviceAuthorizationCredentialRepository.get_by_credential(
+            session, credential_id
+        )
+    assert aux is not None
+    return token is not None, aux.encrypted_device_code
+
+
+async def test_device_connect_refuses_a_managed_credential(
+    integration_context: Context, clean_session_tables: None
+) -> None:
+    ctx = integration_context
+    credential_id = await _standalone_device_credential(ctx)
+    await _mark_managed(ctx, credential_id)
+    begin = AsyncMock()
+    with (
+        patch.object(df, "begin_device_authorization", new=begin),
+        pytest.raises(CredentialManagedError),
+    ):
+        await ConnectService(ctx).begin(
+            credential_id, ConnectRequest(scopes=["read"]), identity=_USER_IDENTITY
+        )
+    begin.assert_not_awaited()
+    assert await _device_flow_state(ctx, credential_id) == (False, None)
+
+
+async def test_device_flow_in_flight_on_a_managed_credential_stores_no_grant(
+    integration_context: Context, clean_session_tables: None
+) -> None:
+    """A flow begun before the credential counted as managed is ended unpolled."""
+    ctx = integration_context
+    credential_id = await _standalone_device_credential(ctx)
+    await _begin_device_flow(ctx, credential_id)
+    await _mark_managed(ctx, credential_id)
+
+    poll = AsyncMock(
+        return_value=df.PollResult(status="success", access_token="grant-a", expires_in=3600)
+    )
+    with patch.object(df, "poll_device_authorization", new=poll):
+        await ConnectSessionService(ctx).advance_polling_credential(credential_id)
+
+    poll.assert_not_awaited()
+    assert await _device_flow_state(ctx, credential_id) == (False, None)
+
+
+async def test_device_finalise_rechecks_the_marker_before_storing_the_grant(
+    integration_context: Context, clean_session_tables: None
+) -> None:
+    """Marked managed while the vendor was polled: the grant is discarded."""
+    ctx = integration_context
+    credential_id = await _standalone_device_credential(ctx)
+    await _begin_device_flow(ctx, credential_id)
+
+    async def poll_then_manage(**_: object) -> df.PollResult:
+        await _mark_managed(ctx, credential_id)
+        return df.PollResult(status="success", access_token="grant-a", expires_in=3600)
+
+    with patch.object(df, "poll_device_authorization", new=poll_then_manage):
+        await ConnectSessionService(ctx).advance_polling_credential(credential_id)
+
+    assert await _device_flow_state(ctx, credential_id) == (False, None)
+
+
+@pytest.mark.parametrize(
+    ("error", "expect_state"),
+    [
+        (EncryptionAccessDeniedError("denied", backend="test-fake"), None),
+        (EncryptionUnavailableError("down", backend="test-fake"), "polling"),
+    ],
+    ids=["access-denied-ends-the-session", "unavailable-keeps-polling"],
+)
+async def test_device_poll_backend_error_is_handled_by_the_session(
+    integration_context: Context,
+    seed_test_vendors: None,
+    seed_agent: None,
+    clean_session_tables: None,
+    error: Exception,
+    expect_state: str | None,
+) -> None:
+    # A backend failure while preparing the token write before a vendor poll:
+    # access denied ends the session with its error code (the user sees it);
+    # a transient outage leaves the session polling for the next tick.
+    ctx = integration_context
+    svc = ConnectSessionService(ctx)
+    created = await svc.create_session(
+        vendor_key="testdev", agent_id=_AGENT_ID, identity=_USER_IDENTITY
+    )
+    with patch.object(df, "begin_device_authorization", new=AsyncMock(return_value=_DEVICE_BEGIN)):
+        await svc.confirm(
+            created.session_id,
+            revision_id=await _revision(ctx, created.session_id),
+            poll_token=created.poll_token,
+            confirmed_scopes=["read:user"],
+            permission_rules=[_READ_RULE],
+            identity=_USER_IDENTITY,
+        )
+
+    with patch.object(DeviceAuthorizationHandler, "advance", new=AsyncMock(side_effect=error)):
+        await svc.advance_polling_session(created.session_id)
+
+    async with ctx.control_db.session() as session:
+        row = await ConnectSessionRepository.get_by_id(session, created.session_id)
+        outcome = await ConnectSessionOutcomeRepository.get_by_session_id(
+            session, created.session_id
+        )
+    if expect_state is None:
+        assert row is None
+        assert outcome is not None
+        assert outcome.error_code == "encryption_access_denied"
+    else:
+        assert row is not None and row.state == expect_state
+        assert outcome is None

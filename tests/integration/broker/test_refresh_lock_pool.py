@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 
 from jentic_one.broker.services.credentials.errors import RefreshTransientError
 from jentic_one.broker.services.credentials.refresh import TokenRefresher
@@ -32,9 +32,16 @@ from jentic_one.shared.config import (
     EgressConfig,
 )
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto import LocalEncryptionService
+from jentic_one.shared.crypto.contexts import (
+    credential_client_secret_context,
+    oauth_access_token_context,
+    oauth_refresh_token_context,
+)
 from jentic_one.shared.db.session import DatabaseSession
 from jentic_one.shared.models import StoredCredentialType
 from jentic_one.shared.schemas import APIReference
+from jentic_one.testing.encryption import FakeEncryptionBackend
 
 pytestmark = pytest.mark.integration
 
@@ -141,14 +148,20 @@ async def _seed_expired_credential(ctx: Context) -> ResolvedCredential:
                 id=_CRED_ID,
                 token_url="https://idp.example.com/token",
                 client_id="client-lock-pool",
-                encrypted_client_secret=ctx.encryption.encrypt("client-secret"),
+                encrypted_client_secret=await ctx.encryption.encrypt(
+                    "client-secret", context=credential_client_secret_context(_CRED_ID)
+                ),
             )
         )
         session.add(
             OAuthToken(
                 credential_id=_CRED_ID,
-                encrypted_access_token=ctx.encryption.encrypt("at-0"),
-                encrypted_refresh_token=ctx.encryption.encrypt("rt-0"),
+                encrypted_access_token=await ctx.encryption.encrypt(
+                    "at-0", context=oauth_access_token_context(_CRED_ID)
+                ),
+                encrypted_refresh_token=await ctx.encryption.encrypt(
+                    "rt-0", context=oauth_refresh_token_context(_CRED_ID)
+                ),
                 expires_at=datetime.now(UTC) - timedelta(minutes=5),
             )
         )
@@ -271,3 +284,46 @@ async def test_try_lock_fallback_still_serialises_cross_process_refresh(
     assert holder_token == "at-1"
     assert waiter_token == "at-1"
     assert vendor.sent_refresh_tokens == ["rt-0"]
+
+
+@pytest.mark.asyncio
+async def test_no_transaction_is_open_while_the_encryption_backend_is_called(
+    integration_context: Context,
+    clean_tokens: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every encryption call of a refresh (write keys, client secret, refresh token) is made with
+    no PostgreSQL session idle in transaction: the backend can be slow, and a transaction left
+    open across it would be held (and killed by ``idle_in_transaction_session_timeout``)."""
+    _require_postgres(integration_context.control_db)
+    vendor = _GatedRotatingVendor()
+    monkeypatch.setattr(integration_context, "_providers", ProviderRegistry({_PROVIDER: vendor}))
+    stale = await _seed_expired_credential(integration_context)
+    inner = integration_context.encryption
+    assert isinstance(inner, LocalEncryptionService)
+    fake = FakeEncryptionBackend(inner)
+    monkeypatch.setattr(integration_context, "_encryption", fake)
+    idle_in_transaction: list[tuple[str, int]] = []
+
+    async def _check(op: str) -> None:
+        async with integration_context.control_db.read_session() as session:
+            count = (
+                await session.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity"
+                        " WHERE datname = current_database()"
+                        " AND pid <> pg_backend_pid()"
+                        " AND state LIKE 'idle in transaction%'"
+                    )
+                )
+            ).scalar_one()
+        if count:
+            idle_in_transaction.append((op, int(count)))
+
+    fake.behaviour.on_call = _check
+
+    token = await TokenRefresher(integration_context).ensure_fresh(resolved=stale, caller="ctx1")
+
+    assert token == "at-1"
+    assert fake.behaviour.calls == ["prepare_write", "prepare_write", "decrypt", "decrypt"]
+    assert idle_in_transaction == []

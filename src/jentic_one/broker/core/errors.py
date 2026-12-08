@@ -208,6 +208,29 @@ class CredentialUndecryptableError(BrokerError):
     """
 
 
+class CredentialEncryptionUnavailableError(BrokerError):
+    """The encryption backend failed transiently while reading a credential (503).
+
+    The stored value is intact; the backend was throttled, timed out or
+    unreachable. The request was not dispatched, so the agent may retry,
+    after ``Retry-After`` when the backend gave a delay.
+    """
+
+    default_type = "encryption_unavailable"
+
+
+class CredentialEncryptionAccessDeniedError(BrokerError):
+    """The encryption backend refused to decrypt a credential (503).
+
+    The stored value is intact, but the backend denied access (permission
+    removed, key disabled or scheduled for deletion). Only an operator can
+    restore access, so the ``prompt_human`` directive tells the agent not to
+    retry.
+    """
+
+    default_type = "encryption_access_denied"
+
+
 class CredentialNeedsReconnectError(BrokerError):
     """The stored OAuth2 grant was revoked/disconnected — it must be reconnected (424).
 
@@ -291,6 +314,27 @@ class CredentialBindingSuspendedError(BrokerError):
     """
 
     default_type = "credential_binding_suspended"
+
+
+class CredentialBindingExpiredError(BrokerError):
+    """The agent's binding to a credential covering this API has expired (403).
+
+    Shaped like :class:`CredentialBindingSuspendedError`: only the operator can
+    restore access (renew the binding), and the directive never suggests a new
+    connect, which is refused while the expired binding stands. Distinct from
+    ``action_denied`` (no rule change brings it back) and from suspension
+    (resuming would not help).
+
+    ``ended_credential_id`` names the credential whose binding ended, when the
+    resolver knows it, so the execute route can hold the call for renewal
+    (D14). ``holds_for_renewal`` is False for a binding set to refuse after
+    it ends (``after_expiry`` ``refuse``): the plain 403 stands. Neither is
+    rendered into the problem body.
+    """
+
+    default_type = "credential_binding_expired"
+    ended_credential_id: str | None = None
+    holds_for_renewal: bool = True
 
 
 class CredentialPendingError(BrokerError):

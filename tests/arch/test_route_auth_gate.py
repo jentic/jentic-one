@@ -109,6 +109,17 @@ SCHEMA_HIDDEN_PUBLIC_OPERATIONS: dict[str, str] = {
         "SPA boot config (GET /app-config.json): only the health-probe path the "
         "SPA must call before sign-in."
     ),
+    "federationOpenidConfiguration": (
+        "Workload identity federation issuer discovery document "
+        "(auth/web/routers/federation.py): issuer URL, JWKS URL and algorithms "
+        "only, fetched without credentials by relying parties by design. "
+        "Config-gated (plain 404 unless auth.federation.serve_discovery)."
+    ),
+    "federationJwks": (
+        "Workload identity federation issuer JWKS: public keys only, fetched "
+        "without credentials by relying parties by design. Config-gated (plain "
+        "404 unless auth.federation.serve_discovery)."
+    ),
     "rootRedirect": "Bare-root 307 redirect into the SPA under /app; serves no data.",
     "iconRedirect": (
         "Browser/OS favicon and apple-touch-icon probes at the site root; 307 "

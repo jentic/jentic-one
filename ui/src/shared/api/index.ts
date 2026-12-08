@@ -101,6 +101,7 @@ export type { ConnectFlowStatusResponse } from '@/shared/api/generated/models/Co
 export type { CredentialCreateResponse } from '@/shared/api/generated/models/CredentialCreateResponse';
 export type { CredentialListResponse } from '@/shared/api/generated/models/CredentialListResponse';
 export type { CredentialRedactedResponse } from '@/shared/api/generated/models/CredentialRedactedResponse';
+export type { ManagedByResponse } from '@/shared/api/generated/models/ManagedByResponse';
 export type { ProviderDiscoveryResponse } from '@/shared/api/generated/models/ProviderDiscoveryResponse';
 export type { ProviderDiscoveryEntryResponse } from '@/shared/api/generated/models/ProviderDiscoveryEntryResponse';
 
@@ -273,4 +274,7 @@ export type { DecideHeldExecutionRequest } from '@/shared/api/generated/models/D
 // attention inbox and the Agents page; views use its hooks. Append-only.
 export { IntegrationsService } from '@/shared/api/generated/services/IntegrationsService';
 export type { ConnectSessionSummaryResponse } from '@/shared/api/generated/models/ConnectSessionSummaryResponse';
+export type { EndingSoonBindingResponse } from '@/shared/api/generated/models/EndingSoonBindingResponse';
+export { AfterExpiry } from '@/shared/api/generated/models/AfterExpiry';
+export type { GrantPolicyLimitsResponse } from '@/shared/api/generated/models/GrantPolicyLimitsResponse';
 export type { BindingAccessResponse } from '@/shared/api/generated/models/BindingAccessResponse';

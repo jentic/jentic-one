@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -71,6 +71,7 @@ from jentic_one.control.repos.prerequisite_repo import (
     PrerequisiteRepository,
 )
 from jentic_one.control.scoping.filters import bound_agent_visibility, build_access_filters
+from jentic_one.control.services.credentials.errors import CredentialManagedError
 from jentic_one.control.services.credentials.mapping import to_wire
 from jentic_one.control.services.credentials.state import (
     BrowserBindingClaim,
@@ -113,6 +114,7 @@ from jentic_one.control.services.integrations.errors import (
     AgentNotFoundError,
     AmendFieldsMismatchError,
     BaselineChangedError,
+    BindingExpiredError,
     BindingSuspendedError,
     ConfirmationForbiddenError,
     ConfirmKindMismatchError,
@@ -160,6 +162,7 @@ from jentic_one.control.services.integrations.flow_handlers import (
 )
 from jentic_one.control.services.integrations.flow_handlers.auth_code import (
     RegistrationInactiveError,
+    seal_client_secret,
 )
 from jentic_one.control.services.integrations.flow_handlers.base import (
     AuthCodeBeginResult,
@@ -171,6 +174,11 @@ from jentic_one.control.services.integrations.flow_handlers.manual import (
     manual_handler_for_scheme,
 )
 from jentic_one.control.services.integrations.flow_handlers.session_app import SessionApp
+from jentic_one.control.services.integrations.requested_policy import (
+    requested_expires_in_of,
+    requested_max_idle_period_of,
+    requested_policy,
+)
 from jentic_one.control.services.integrations.revisions import create_revision, revision_digest
 from jentic_one.control.services.vendors.service import (
     AmbiguousVendorError,
@@ -183,6 +191,10 @@ from jentic_one.control.services.vendors.service import (
 )
 from jentic_one.shared.access_guidance import catalog_api_id_covers, catalog_import_name
 from jentic_one.shared.audit import AuditAction, AuditTargetType, record_audit_best_effort
+from jentic_one.shared.auth.binding_write import guard_binding_write
+from jentic_one.shared.auth.expiry import binding_expired
+from jentic_one.shared.auth.grant_limits import check_grant_limits
+from jentic_one.shared.auth.grant_policy import grant_ended
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import (
     AGENTS_WRITE,
@@ -202,7 +214,19 @@ from jentic_one.shared.config import (
     resolved_control_egress,
 )
 from jentic_one.shared.context import Context
-from jentic_one.shared.crypto import hash_secret
+from jentic_one.shared.crypto import (
+    EncryptionAccessDeniedError,
+    EncryptionBackendError,
+    EncryptionService,
+    PreparedWrite,
+    app_registration_client_secret_context,
+    credential_client_secret_context,
+    credential_secret_scope,
+    hash_secret,
+    oauth_token_scope,
+)
+from jentic_one.shared.crypto.contexts import FIELD_ACCESS_TOKEN, FIELD_REFRESH_TOKEN
+from jentic_one.shared.crypto.oauth_tokens import prepare_oauth_token_write
 from jentic_one.shared.db.errors import DatabaseIntegrityError
 from jentic_one.shared.db.ids import generate_ksuid
 from jentic_one.shared.db.locks import lock_credential_identity_repair
@@ -450,6 +474,10 @@ class ReviewData:
     api_version: str | None
     target_kind: str = TARGET_KIND_VENDOR
     requested_scopes: list[str] = field(default_factory=list)
+    # How long the requester asked the access to last (seconds from approval).
+    requested_expires_in: int | None = None
+    # The idle limit the requester asked for (seconds).
+    requested_max_idle_period: int | None = None
     # Server data the approver decides on (never echoed from the caller).
     provenance: ProvenanceView | None = None
     agent: AgentView | None = None
@@ -508,6 +536,24 @@ class SchemeView:
 
 
 @dataclass(slots=True, frozen=True)
+class SessionAgentBindingView:
+    """The session's own agent's binding to a credential it could be bound to again.
+
+    Confirming with that credential binds nothing new: a binding that exists
+    keeps its own limits, so the review says what they are rather than offering
+    to set them.
+    """
+
+    expires_at: datetime | None
+    max_idle_period: int | None
+    max_quota: int | None
+    quota_remaining: int | None
+    suspended: bool
+    #: A limit of the binding has been reached (its end date, idle limit or uses).
+    ended: bool
+
+
+@dataclass(slots=True, frozen=True)
 class ExistingCredentialView:
     """A credential the approver could bind instead of connecting a new one.
 
@@ -532,6 +578,8 @@ class ExistingCredentialView:
     other_bound_agents_truncated: bool
     can_bind: bool
     needs_vendor_consent: bool
+    #: The session agent's own binding to it, when it already has one.
+    agent_binding: SessionAgentBindingView | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -607,6 +655,18 @@ class ConfirmChecks:
     digest: str | None
     agent_id: str | None = None
     revision_id: str | None = None
+    # The new binding's end date as the approver chose it (None = no expiry), and how
+    # long each ``:renew`` grants (seconds; None = a renewal cannot extend it).
+    expires_at: datetime | None = None
+    renewal_period: int | None = None
+    # The new binding's idle limit in seconds (None = none).
+    max_idle_period: int | None = None
+    # Whether the owner is warned before that idle limit is reached.
+    idle_warning: bool = False
+    # What a call through it gets once it has ended (``hold`` or ``refuse``).
+    after_expiry: str = "hold"
+    # The new binding's use count (None = unlimited; 1 is single use).
+    max_quota: int | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -738,6 +798,24 @@ _BOUND_AGENTS_LIMIT = 200
 # ---------------------------------------------------------------------------
 
 
+class _TokenWriteBeforePoll:
+    """Prepares a credential's token write on demand, right before a vendor poll."""
+
+    def __init__(
+        self, stack: AsyncExitStack, encryption: EncryptionService, credential_id: str
+    ) -> None:
+        self._stack = stack
+        self._encryption = encryption
+        self._credential_id = credential_id
+        self.prepared: PreparedWrite | None = None
+
+    async def prepare(self) -> None:
+        if self.prepared is None:
+            self.prepared = await self._stack.enter_async_context(
+                prepare_oauth_token_write(self._encryption, self._credential_id)
+            )
+
+
 @dataclass(slots=True, frozen=True)
 class _CapScope:
     """Whose open sessions a new session counts against."""
@@ -750,11 +828,11 @@ class _CapScope:
 def _session_app_from_registration(ctx: Context, registration: OAuthAppRegistration) -> SessionApp:
     """Project an admin-registered OAuth app row into the handler seam.
 
-    ``client_secret_provider`` is a lazy closure: device flow (a public
-    client) never calls it, and auth-code only invokes it once at
-    ``complete_from_callback`` time. Endpoints come off the flow-specific
-    extension row, which is eager-loaded via ``selectin`` on the ORM model,
-    so no extra DB round-trip is issued here.
+    ``client_secret_provider`` is a lazy async closure: device flow (a public
+    client) has none, and the auth-code registration path never stores a
+    copy of the secret, so it is decrypted only if a caller awaits it.
+    Endpoints come off the flow-specific extension row, which is eager-loaded
+    via ``selectin`` on the ORM model, so no extra DB round-trip is issued here.
     """
     if registration.flow_kind == "authorization_code":
         ac = registration.authorization_code_details
@@ -763,9 +841,10 @@ def _session_app_from_registration(ctx: Context, registration: OAuthAppRegistrat
             "(schema invariant broken)"
         )
         encrypted_secret = ac.encrypted_client_secret
+        secret_context = app_registration_client_secret_context(registration.id)
 
-        def _decrypt() -> str:
-            return ctx.encryption.decrypt(encrypted_secret)
+        async def _decrypt() -> str:
+            return await ctx.encryption.decrypt(encrypted_secret, context=secret_context)
 
         return SessionApp(
             flow_kind="authorization_code",
@@ -803,7 +882,7 @@ def _session_app_from_flow(flow: Any) -> SessionApp:
     if flow.kind == "authorization_code":
         secret_value: str = flow.client_secret.get_secret_value()
 
-        def _config_secret() -> str:
+        async def _config_secret() -> str:
             return secret_value
 
         return SessionApp(
@@ -1164,6 +1243,12 @@ class ConnectSessionService:
         # scheme's name or kind. The spec decides; this only picks among
         # what it declares.
         auth_type: str | None = None,
+        # How long the requested access should last, in seconds from
+        # approval. Stored as the session's ``requested_policy``; the
+        # approver picks the binding's actual end date on confirm.
+        requested_expires_in: int | None = None,
+        # The idle limit the request asks for, in seconds.
+        requested_max_idle_period: int | None = None,
     ) -> CreatedSession:
         """Create a pending session + upfront credential row.
 
@@ -1201,6 +1286,8 @@ class ConnectSessionService:
                 requested_permission_rules=requested_permission_rules or [],
                 credential_name=credential_name,
                 oauth_app_registration_id=oauth_app_registration_id,
+                requested_expires_in=requested_expires_in,
+                requested_max_idle_period=requested_max_idle_period,
             )
 
         # Entry, flow and minting app come from one source — the pinned
@@ -1221,7 +1308,7 @@ class ConnectSessionService:
         handler = handler_cls(self._ctx)
 
         api_scope = await self._vendor_api_scope(entry.vendor)
-        await self._refuse_suspended_binding(agent_id, api_scope)
+        await self._refuse_cut_off_binding(agent_id, api_scope)
         # The hold is on the agent asking again; a person can still connect for it.
         await self._check_rejection_cooldown(
             agent_id if agent_id == initiator_actor_id else None,
@@ -1259,6 +1346,10 @@ class ConnectSessionService:
         cap_scope = await self._check_open_session_caps(agent_id, identity, agent)
 
         session_app = self._session_app_for(resolved)
+        # Allocate the credential id and encrypt any app secret for it before the
+        # transaction opens: encryption backend I/O never holds a connection.
+        credential_id = generate_ksuid("cred")
+        session_app = await seal_client_secret(self._ctx, session_app, credential_id=credential_id)
 
         poll_token = secrets.token_urlsafe(32)
 
@@ -1267,6 +1358,7 @@ class ConnectSessionService:
                 await self._enforce_open_session_caps(session, cap_scope)
                 credential = await CredentialRepository.create(
                     session,
+                    credential_id=credential_id,
                     type=handler.stored_type.value,
                     # Credential name is display-only + user-editable. Prefer
                     # the caller-supplied label; fall back to the vendor's
@@ -1299,6 +1391,10 @@ class ConnectSessionService:
                     dedupe_key=dedupe_key,
                     requested_scopes=requested_scopes or [],
                     requested_permission_rules=requested_permission_rules or [],
+                    requested_policy=requested_policy(
+                        expires_in=requested_expires_in,
+                        max_idle_period=requested_max_idle_period,
+                    ),
                     preferred_flow=preferred_flow,
                     reason=reason,
                     created_by=initiator_actor_id,
@@ -1372,6 +1468,8 @@ class ConnectSessionService:
         requested_permission_rules: list[dict[str, object]],
         credential_name: str | None,
         oauth_app_registration_id: str | None,
+        requested_expires_in: int | None = None,
+        requested_max_idle_period: int | None = None,
     ) -> CreatedSession:
         """Open a session for a registry API identity.
 
@@ -1400,7 +1498,7 @@ class ConnectSessionService:
         api_scope = canonical_credential_scope(
             vendor=view.vendor, name=view.name, version=view.version
         )
-        await self._refuse_suspended_binding(agent_id, api_scope)
+        await self._refuse_cut_off_binding(agent_id, api_scope)
         await self._check_rejection_cooldown(
             agent_id if agent_id == initiator_actor_id else None,
             target_kind=TARGET_KIND_API,
@@ -1470,6 +1568,12 @@ class ConnectSessionService:
                 AWAITING_APP,
             )
 
+        # Encrypt any app secret for the new credential before the transaction.
+        credential_id = generate_ksuid("cred")
+        if session_app is not None:
+            session_app = await seal_client_secret(
+                self._ctx, session_app, credential_id=credential_id
+            )
         poll_token = secrets.token_urlsafe(32)
         try:
             async with self._ctx.control_db.transaction() as session:
@@ -1481,6 +1585,7 @@ class ConnectSessionService:
                 await self._enforce_open_session_caps(session, cap_scope)
                 credential = await CredentialRepository.create(
                     session,
+                    credential_id=credential_id,
                     type=stored_type.value,
                     name=(credential_name.strip() if credential_name else None)
                     or view.display_name
@@ -1520,6 +1625,10 @@ class ConnectSessionService:
                     poll_token_hash=hash_secret(poll_token),
                     requested_scopes=requested_scopes,
                     requested_permission_rules=requested_permission_rules,
+                    requested_policy=requested_policy(
+                        expires_in=requested_expires_in,
+                        max_idle_period=requested_max_idle_period,
+                    ),
                     preferred_flow=preferred_flow,
                     reason=reason,
                     created_by=initiator_actor_id,
@@ -1622,28 +1731,28 @@ class ConnectSessionService:
         )
         raise ConnectOpenError(row.id, self._approval_url_for(row.id))
 
-    async def _refuse_suspended_binding(self, agent_id: str | None, scope: CredentialScope) -> None:
-        """Refuse a connect for an agent whose suspended binding covers the requested API.
+    async def _refuse_cut_off_binding(self, agent_id: str | None, scope: CredentialScope) -> None:
+        """Refuse a connect for an agent whose suspended or expired binding covers the API.
 
         A suspended binding is the operator's cut-off for that agent and
-        credential; a new connect for an API the suspended credential covers
-        would hand the agent that access again, so only the operator may lift
-        it (resume or remove the binding). Coverage is the bind-time rule: a
-        NULL credential axis is a wildcard, and an unscoped requested axis
-        matches any credential value. Called only after the caller's right to
-        name the agent is settled, so it says nothing about another owner's
-        agent.
+        credential, and an expired one has stopped authorizing calls; a new
+        connect for an API either credential covers would hand the agent that
+        access again, so only the operator may lift it (resume, renew or
+        remove the binding). Suspension is reported first
+        (:class:`BindingSuspendedError`), then expiry
+        (:class:`BindingExpiredError`), as the broker does. Coverage is the
+        bind-time rule: a NULL credential axis is a wildcard, and an unscoped
+        requested axis matches any credential value. Called only after the
+        caller's right to name the agent is settled, so it says nothing about
+        another owner's agent.
 
         Accepted semantics:
 
-        - Any suspended binding covering the API refuses the connect, even
-          when another, active binding already covers the same API. The
-          suspension stands until the operator resumes or removes it.
-        - The check reads in its own sessions before the bind transaction,
-          so a suspension that lands in the milliseconds between this check
-          and a ``confirm`` bind is not caught here. A suspension made after
-          the bind is outside this check by design; the broker enforces it
-          per call.
+        - Any suspended or expired binding covering the API refuses the
+          connect, even when another, active binding already covers the same
+          API. The cut-off stands until the operator acts on that binding.
+        - This preflight gives early feedback. The write path locks overlapping
+          bindings and checks again when the grant is applied.
         """
         if agent_id is None:
             return
@@ -1651,28 +1760,30 @@ class ConnectSessionService:
             suspended = await EffectsRepository.list_suspended_credential_ids(
                 admin_session, agent_id
             )
-        if not suspended:
+            expired = await EffectsRepository.list_expired_credential_ids(admin_session, agent_id)
+        if not suspended and not expired:
             return
         async with self._ctx.control_db.session() as session:
-            covered = await CredentialRepository.any_covering(
-                session,
-                credential_ids=suspended,
-                vendor=scope.vendor,
-                name=scope.name,
-                version=scope.version,
-            )
-        if covered:
-            raise BindingSuspendedError(agent_id)
+            for credential_ids, error in (
+                (suspended, BindingSuspendedError),
+                (expired, BindingExpiredError),
+            ):
+                if credential_ids and await CredentialRepository.any_covering(
+                    session,
+                    credential_ids=credential_ids,
+                    vendor=scope.vendor,
+                    name=scope.name,
+                    version=scope.version,
+                ):
+                    raise error(agent_id)
 
-    async def _refuse_suspended_binding_for_session(
-        self, row: ConnectSession, agent_id: str
-    ) -> None:
-        """:meth:`_refuse_suspended_binding` for the API a session's pending credential targets."""
+    async def _refuse_cut_off_binding_for_session(self, row: ConnectSession, agent_id: str) -> None:
+        """:meth:`_refuse_cut_off_binding` for the API a session's pending credential targets."""
         async with self._ctx.control_db.session() as session:
             credential = await CredentialRepository.get_by_id(session, row.credential_id)
         if credential is None:
             return
-        await self._refuse_suspended_binding(
+        await self._refuse_cut_off_binding(
             agent_id,
             canonical_credential_scope(
                 vendor=credential.api_vendor,
@@ -2982,19 +3093,11 @@ class ConnectSessionService:
             )
 
     async def _apply_admin_change(self, row: ConnectSession, change: dict[str, Any]) -> None:
-        """The admin-DB half of an approved change: bind, detach a curated set, resume."""
+        """Detach a curated set or resume a binding after an approved edit."""
         assert row.agent_id is not None
-        if not (change["bind"] or change["detach_rule_set"] or change["resume"]):
+        if not (change["detach_rule_set"] or change["resume"]):
             return
         async with self._ctx.admin_db.transaction() as admin_session:
-            if change["bind"]:
-                await EffectsRepository.bind_agent_to_credential(
-                    admin_session,
-                    agent_id=row.agent_id,
-                    credential_id=row.credential_id,
-                    rule_set_id=None,
-                    created_by=change["approved_by"],
-                )
             if change["detach_rule_set"]:
                 await PrerequisiteRepository.set_binding_rule_set(
                     admin_session,
@@ -3401,11 +3504,14 @@ class ConnectSessionService:
     ) -> AgentCredentialBindingRow:
         """The binding an edit opens on, refusing callers who may not edit it.
 
-        An agent may edit only its own active binding. A human must be the
-        agent's approver *and* the credential's owner, as the direct rule
-        write and the direct resume both require: the rules bound what the
-        agent does with someone else's secret, and a suspension is that
-        owner's cut-off. Every refusal is the same not-found error.
+        An agent may edit only its own active binding: a suspended or expired
+        one is hidden from it, as it is from the agent's credential reads, and
+        no rule change would bring it back (only the operator resumes or
+        renews it). A human must be the agent's approver *and* the
+        credential's owner, as the direct rule write and the direct resume
+        both require: the rules bound what the agent does with someone else's
+        secret, and a suspension is that owner's cut-off. Every refusal is the
+        same not-found error.
         """
         if identity.actor_type == ActorType.AGENT:
             if agent_id != identity.sub:
@@ -3418,7 +3524,10 @@ class ConnectSessionService:
             binding = await PrerequisiteRepository.get_agent_credential_binding(
                 admin_session, agent_id=agent_id, credential_id=credential_id
             )
-        if binding is None or (binding.suspended and identity.actor_type == ActorType.AGENT):
+        if binding is None or (
+            identity.actor_type == ActorType.AGENT
+            and (binding.suspended or grant_ended(binding.policy))
+        ):
             raise EditBindingNotFoundError(credential_id)
         return binding
 
@@ -3683,6 +3792,8 @@ class ConnectSessionService:
             requested_by_actor_id=row.initiator_actor_id,
             scopes=scopes,
             requested_permission_rules=row.requested_permission_rules or [],
+            requested_expires_in=requested_expires_in_of(row.requested_policy),
+            requested_max_idle_period=requested_max_idle_period_of(row.requested_policy),
             api_vendor=api_vendor,
             api_name=api_name,
             api_version=api_version,
@@ -3865,6 +3976,11 @@ class ConnectSessionService:
                 visible_to=bound_agent_visibility(credential.created_by, identity),
             )
             wire_type = to_wire(StoredCredentialType(credential.type)).value
+            own_binding = await self._session_agent_binding(
+                credential.id,
+                row.agent_id,
+                visible_to=bound_agent_visibility(credential.created_by, identity),
+            )
             if not _is_oauth_type(credential.type):
                 views.append(
                     ExistingCredentialView(
@@ -3877,6 +3993,7 @@ class ConnectSessionService:
                         other_bound_agents_truncated=more_others,
                         can_bind=True,
                         needs_vendor_consent=False,
+                        agent_binding=own_binding,
                     )
                 )
                 continue
@@ -3900,6 +4017,7 @@ class ConnectSessionService:
                     other_bound_agents_truncated=more_others,
                     can_bind=not missing or (consentable and may_widen),
                     needs_vendor_consent=consentable,
+                    agent_binding=own_binding,
                 )
             )
         return views
@@ -4026,6 +4144,34 @@ class ConnectSessionService:
                 session, sorted(credential_ids), filters=filters
             )
 
+    async def _session_agent_binding(
+        self,
+        credential_id: str,
+        agent_id: str | None,
+        *,
+        visible_to: AgentVisibility | None = None,
+    ) -> SessionAgentBindingView | None:
+        """The session agent's own binding to the credential, or ``None`` if it has none."""
+        if agent_id is None:
+            return None
+        async with self._ctx.admin_db.session() as admin_session:
+            found = await PrerequisiteRepository.get_agent_credential_binding(
+                admin_session,
+                agent_id=agent_id,
+                credential_id=credential_id,
+                visible_to=visible_to,
+            )
+        if found is None:
+            return None
+        return SessionAgentBindingView(
+            expires_at=found.expires_at,
+            max_idle_period=found.policy.max_idle_period,
+            max_quota=found.policy.max_quota,
+            quota_remaining=found.policy.quota_remaining,
+            suspended=found.suspended,
+            ended=grant_ended(found.policy),
+        )
+
     async def _other_bound_agents(
         self,
         credential_id: str,
@@ -4135,7 +4281,10 @@ class ConnectSessionService:
         except KeyError:
             return False
         handler = handler_cls(self._ctx)
-        session_app = self._session_app_for(source)
+        # Encrypted before the transaction: backend I/O holds no row lock.
+        session_app = await seal_client_secret(
+            self._ctx, self._session_app_for(source), credential_id=row.credential_id
+        )
         async with self._ctx.control_db.transaction() as session:
             won = await ConnectSessionRepository.transition_state(
                 session,
@@ -4306,6 +4455,15 @@ class ConnectSessionService:
         # The approver's browser: an authorization-code flow binds its
         # callback to it, since the approver is the one who goes to the vendor.
         browser_binding: BrowserBindingClaim | None = None,
+        # The new binding's end date as the approver chose it (None = none), and how
+        # long each ``:renew`` of it grants (seconds; None = cannot extend it).
+        expires_at: datetime | None = None,
+        renewal_period: int | None = None,
+        # The new binding's idle limit in seconds (None = none).
+        max_idle_period: int | None = None,
+        idle_warning: bool = False,
+        after_expiry: str = "hold",
+        max_quota: int | None = None,
     ) -> ConfirmResult:
         """Confirm scopes + permissions and kick off the vendor-side flow.
 
@@ -4371,6 +4529,12 @@ class ConnectSessionService:
         # freshly-persisted value without another read round-trip.
         late_bound = row.agent_id is None and agent_id is not None
         effective_agent_id = row.agent_id if row.agent_id is not None else agent_id
+        if effective_agent_id is not None:
+            self._enforce_grant_limits(
+                expires_at=expires_at,
+                max_idle_period=max_idle_period,
+                renewal_period=renewal_period,
+            )
 
         # The agent named on the session (agent-initiated) or in the
         # payload (late-bind) has never been validated — it must exist
@@ -4382,8 +4546,8 @@ class ConnectSessionService:
                 effective_agent_id, identity, late_bound=late_bound
             )
             # A late-bound agent was never checked at create, and a binding
-            # may have been suspended since the session opened.
-            await self._refuse_suspended_binding_for_session(row, effective_agent_id)
+            # may have been suspended, or expired, since the session opened.
+            await self._refuse_cut_off_binding_for_session(row, effective_agent_id)
         credential_owner_id = (
             target_agent.owner_id
             if target_agent is not None and target_agent.owner_id is not None
@@ -4482,14 +4646,23 @@ class ConnectSessionService:
             # the cross-DB binding is applied idempotently, so a re-connect
             # over an existing binding leaves the operator-owned row
             # untouched). ``_mark_terminal`` sweeps it if the flow dies.
-            async with self._ctx.admin_db.transaction() as admin_session:
-                await EffectsRepository.bind_agent_to_credential(
-                    admin_session,
-                    agent_id=effective_agent_id,
-                    credential_id=row.credential_id,
-                    rule_set_id=None,
-                    created_by=identity.sub,
-                )
+            try:
+                async with self._ctx.admin_db.transaction() as admin_session:
+                    await self._checked_bind(
+                        admin_session,
+                        agent_id=effective_agent_id,
+                        credential_id=row.credential_id,
+                        created_by=identity.sub,
+                        expires_at=expires_at,
+                        renewal_period=renewal_period,
+                        max_idle_period=max_idle_period,
+                        idle_warning=idle_warning,
+                        after_expiry=after_expiry,
+                        max_quota=max_quota,
+                    )
+            except (BindingSuspendedError, BindingExpiredError) as exc:
+                await self._fail_cut_off_bind(row, exc)
+                raise
 
         _logger.info(
             "connect_session.confirmed",
@@ -4579,6 +4752,12 @@ class ConnectSessionService:
         await self._require_revision(row, checks.revision_id)
         late_bound = row.agent_id is None and checks.agent_id is not None
         effective_agent_id = row.agent_id if row.agent_id is not None else checks.agent_id
+        if effective_agent_id is not None:
+            self._enforce_grant_limits(
+                expires_at=checks.expires_at,
+                max_idle_period=checks.max_idle_period,
+                renewal_period=checks.renewal_period,
+            )
         if isinstance(variant, ExistingCredentialConfirm) and effective_agent_id is None:
             # Binding an existing credential needs an agent to bind it to.
             raise ConfirmKindMismatchError(kind, [_allowed_confirm_kinds(row)[0]])
@@ -4588,8 +4767,8 @@ class ConnectSessionService:
                 effective_agent_id, identity, late_bound=late_bound
             )
             # A late-bound agent was never checked at create, and a binding
-            # may have been suspended since the session opened.
-            await self._refuse_suspended_binding_for_session(row, effective_agent_id)
+            # may have been suspended, or expired, since the session opened.
+            await self._refuse_cut_off_binding_for_session(row, effective_agent_id)
         credential_owner_id = (
             target_agent.owner_id
             if target_agent is not None and target_agent.owner_id is not None
@@ -4715,8 +4894,85 @@ class ConnectSessionService:
             raise RulesRequiredError()
         return view
 
+    def _enforce_grant_limits(
+        self,
+        *,
+        expires_at: datetime | None,
+        max_idle_period: int | None,
+        renewal_period: int | None = None,
+    ) -> None:
+        """Refuse a grant beyond the org's maximums (422), wherever the confirm came from.
+
+        Checked here, where an agent is bound, so a caller other than the HTTP
+        route cannot confirm past the maximum; a confirm that binds no agent has
+        no grant to limit.
+        """
+        check_grant_limits(
+            self._ctx.config.grant_expiry,
+            now=datetime.now(UTC),
+            expires_at=expires_at,
+            renewal_period=renewal_period,
+            max_idle_period=max_idle_period,
+        )
+
+    async def _checked_bind(
+        self,
+        admin_session: Any,
+        *,
+        agent_id: str,
+        credential_id: str,
+        created_by: str,
+        control_session: Any | None = None,
+        expires_at: datetime | None = None,
+        renewal_period: int | None = None,
+        max_idle_period: int | None = None,
+        idle_warning: bool = False,
+        after_expiry: str = "hold",
+        max_quota: int | None = None,
+    ) -> tuple[str, bool]:
+        async with guard_binding_write(
+            admin_session,
+            self._ctx.control_db,
+            agent_id=agent_id,
+            credential_id=credential_id,
+            suspended_error=BindingSuspendedError,
+            expired_error=BindingExpiredError,
+            control_session=control_session,
+        ):
+            bound = await EffectsRepository.bind_agent_to_credential(
+                admin_session,
+                agent_id=agent_id,
+                credential_id=credential_id,
+                rule_set_id=None,
+                created_by=created_by,
+                expires_at=expires_at,
+                renewal_period=renewal_period,
+                max_idle_period=max_idle_period,
+                idle_warning=idle_warning,
+                after_expiry=after_expiry,
+                max_quota=max_quota,
+            )
+            # The end date was chosen at confirm, but a binding is written when
+            # consent lands, possibly later: a new binding must not be created
+            # already ended. An existing binding keeps its own policy (the
+            # insert ignores this one), so only a fresh one is refused. Raising
+            # rolls the caller's transaction back, so nothing is written.
+            if not bound[1] and binding_expired(expires_at):
+                raise BindingExpiredError(agent_id)
+            return bound
+
     async def _bind_for_confirm(
-        self, agent_id: str, credential_id: str, *, created_by: str
+        self,
+        agent_id: str,
+        credential_id: str,
+        *,
+        created_by: str,
+        expires_at: datetime | None = None,
+        renewal_period: int | None = None,
+        max_idle_period: int | None = None,
+        idle_warning: bool = False,
+        after_expiry: str = "hold",
+        max_quota: int | None = None,
     ) -> bool:
         """Bind the agent (idempotent) and re-check it is still usable; True if newly bound.
 
@@ -4725,12 +4981,17 @@ class ConnectSessionService:
         removed; one that commits after revokes the binding itself.
         """
         async with self._ctx.admin_db.transaction() as admin_session:
-            _, already_bound = await EffectsRepository.bind_agent_to_credential(
+            _, already_bound = await self._checked_bind(
                 admin_session,
                 agent_id=agent_id,
                 credential_id=credential_id,
-                rule_set_id=None,
                 created_by=created_by,
+                expires_at=expires_at,
+                renewal_period=renewal_period,
+                max_idle_period=max_idle_period,
+                idle_warning=idle_warning,
+                after_expiry=after_expiry,
+                max_quota=max_quota,
             )
         async with self._ctx.admin_db.session() as admin_session:
             agent = await EffectsRepository.get_agent_owner(admin_session, agent_id)
@@ -4807,11 +5068,26 @@ class ConnectSessionService:
         newly_bound = False
         if agent_id is not None:
             newly_bound = await self._bind_for_confirm(
-                agent_id, row.credential_id, created_by=identity.sub
+                agent_id,
+                row.credential_id,
+                created_by=identity.sub,
+                expires_at=variant.checks.expires_at,
+                renewal_period=variant.checks.renewal_period,
+                max_idle_period=variant.checks.max_idle_period,
+                idle_warning=variant.checks.idle_warning,
+                after_expiry=variant.checks.after_expiry,
+                max_quota=variant.checks.max_quota,
             )
         cas_fields: dict[str, Any] = {"agent_id": agent_id} if late_bound else {}
         try:
-            async with self._ctx.control_db.transaction() as session:
+            # Prepare the write key before the transaction opens: backend I/O must
+            # not hold a connection or the session row's lock. Sealing is local.
+            async with (
+                self._ctx.encryption.prepare_write(
+                    credential_secret_scope(row.credential_id)
+                ) as sealer,
+                self._ctx.control_db.transaction() as session,
+            ):
                 won = await ConnectSessionRepository.transition_state(
                     session,
                     row.id,
@@ -4823,7 +5099,7 @@ class ConnectSessionService:
                 if won:
                     await handler.write_secret(
                         session,
-                        self._ctx.encryption,
+                        sealer,
                         row=row,
                         secret=variant.secret,
                         created_by=credential_owner_id,
@@ -4878,6 +5154,22 @@ class ConnectSessionService:
         chosen = next((c for c in candidates if c.credential_id == variant.credential_id), None)
         if chosen is None:
             raise ExistingCredentialNotFoundError(variant.credential_id)
+        # The confirm checked the API the session asks for, but an existing
+        # credential can serve more than that (a NULL name or version is a
+        # wildcard). Checked against the chosen credential's own scope, the
+        # rule becomes an overlap: a cut-off binding for any API it serves
+        # refuses the bind, or a broader credential would route around it.
+        async with self._ctx.control_db.session() as session:
+            chosen_row = await CredentialRepository.get_by_id(session, chosen.credential_id)
+        if chosen_row is not None:
+            await self._refuse_cut_off_binding(
+                agent_id,
+                canonical_credential_scope(
+                    vendor=chosen_row.api_vendor,
+                    name=chosen_row.api_name,
+                    version=chosen_row.api_version,
+                ),
+            )
         if chosen.missing_scopes:
             if not chosen.needs_vendor_consent:
                 raise InsufficientGrantedScopesError(chosen.credential_id, chosen.missing_scopes)
@@ -4892,7 +5184,15 @@ class ConnectSessionService:
             )
 
         newly_bound = await self._bind_for_confirm(
-            agent_id, chosen.credential_id, created_by=identity.sub
+            agent_id,
+            chosen.credential_id,
+            created_by=identity.sub,
+            expires_at=variant.checks.expires_at,
+            renewal_period=variant.checks.renewal_period,
+            max_idle_period=variant.checks.max_idle_period,
+            idle_warning=variant.checks.idle_warning,
+            after_expiry=variant.checks.after_expiry,
+            max_quota=variant.checks.max_quota,
         )
         cas_fields: dict[str, Any] = {"agent_id": agent_id} if late_bound else {}
         try:
@@ -4980,6 +5280,16 @@ class ConnectSessionService:
             "outcome": OUTCOME_CONNECTED,
             "approved_by": identity.sub,
             "revision_id": variant.checks.revision_id,
+            "expires_at": (
+                variant.checks.expires_at.isoformat()
+                if variant.checks.expires_at is not None
+                else None
+            ),
+            "renewal_period": variant.checks.renewal_period,
+            "max_idle_period": variant.checks.max_idle_period,
+            "idle_warning": variant.checks.idle_warning,
+            "after_expiry": variant.checks.after_expiry,
+            "max_quota": variant.checks.max_quota,
         }
         cas_fields: dict[str, Any] = {"agent_id": agent_id} if late_bound else {}
         # Taking the edit intent means the review reads this session as an
@@ -5051,6 +5361,11 @@ class ConnectSessionService:
 
         handler = AuthCodeFlowHandler(self._ctx)
         cas_fields: dict[str, Any] = {"agent_id": agent_id} if late_bound else {}
+        # Encrypted before the transaction: backend I/O holds no row lock.
+        encrypted_client_secret = await self._ctx.encryption.encrypt(
+            variant.client_secret.get_secret_value(),
+            context=credential_client_secret_context(row.credential_id),
+        )
         async with self._ctx.control_db.transaction() as session:
             won = await ConnectSessionRepository.transition_state(
                 session,
@@ -5067,9 +5382,7 @@ class ConnectSessionService:
                     credential_id=row.credential_id,
                     token_url=token_url,
                     client_id=variant.client_id,
-                    encrypted_client_secret=self._ctx.encryption.encrypt(
-                        variant.client_secret.get_secret_value()
-                    ),
+                    encrypted_client_secret=encrypted_client_secret,
                     authorize_url=authorize_url,
                     scope=" ".join(variant.confirmed_scopes) if variant.confirmed_scopes else None,
                     created_by=credential_owner_id,
@@ -5082,7 +5395,7 @@ class ConnectSessionService:
 
         secret = variant.client_secret
 
-        def _client_secret() -> str:
+        async def _client_secret() -> str:
             return secret.get_secret_value()
 
         app = SessionApp(
@@ -5136,14 +5449,23 @@ class ConnectSessionService:
             # Same intent-then-apply order as the OAuth confirm: the broker
             # ignores the binding until the credential is ``connected``, and
             # ``_mark_terminal`` removes it if the flow dies.
-            async with self._ctx.admin_db.transaction() as admin_session:
-                await EffectsRepository.bind_agent_to_credential(
-                    admin_session,
-                    agent_id=agent_id,
-                    credential_id=row.credential_id,
-                    rule_set_id=None,
-                    created_by=identity.sub,
-                )
+            try:
+                async with self._ctx.admin_db.transaction() as admin_session:
+                    await self._checked_bind(
+                        admin_session,
+                        agent_id=agent_id,
+                        credential_id=row.credential_id,
+                        created_by=identity.sub,
+                        expires_at=variant.checks.expires_at,
+                        renewal_period=variant.checks.renewal_period,
+                        max_idle_period=variant.checks.max_idle_period,
+                        idle_warning=variant.checks.idle_warning,
+                        after_expiry=variant.checks.after_expiry,
+                        max_quota=variant.checks.max_quota,
+                    )
+            except (BindingSuspendedError, BindingExpiredError) as exc:
+                await self._fail_cut_off_bind(row, exc)
+                raise
         return AuthCodeConfirmResult(authorize_url=challenge.authorize_url)
 
     async def _require_session_agent_allowed(
@@ -5471,13 +5793,35 @@ class ConnectSessionService:
             return
 
         handler = DeviceAuthorizationHandler(self._ctx)
-        report = await handler.advance(row.credential_id)
-        if report.kind == "pending":
-            return
-        if report.kind == "success":
-            assert report.tokens is not None
-            await self._finalise_connected(row, handler, report.tokens)
-            return
+        async with self._token_write_before_poll(row.credential_id) as token_write:
+            try:
+                report = await handler.advance(row.credential_id, before_poll=token_write.prepare)
+            except EncryptionAccessDeniedError as exc:
+                # Only an operator can restore access: end the session so the user
+                # sees the failure instead of polling until the TTL.
+                await self._mark_terminal(
+                    row.id,
+                    "failed",
+                    "Encryption backend denied access while connecting",
+                    error_code=exc.code,
+                )
+                return
+            except EncryptionBackendError as exc:
+                # Transient: nothing was polled; the next tick tries again.
+                _logger.warning(
+                    "connect_session.device_poll_backend_unavailable",
+                    session_id=row.id,
+                    backend=exc.backend,
+                )
+                return
+            if report.kind == "pending":
+                return
+            if report.kind == "success":
+                assert report.tokens is not None
+                await self._finalise_connected(
+                    row, handler, report.tokens, prepared=token_write.prepared
+                )
+                return
         # Terminal (failed / expired) — persist and stop.
         await self._mark_terminal(
             row.id,
@@ -5485,6 +5829,14 @@ class ConnectSessionService:
             report.terminal_detail or report.error_code or report.kind,
             error_code=report.error_code,
         )
+
+    @asynccontextmanager
+    async def _token_write_before_poll(
+        self, credential_id: str
+    ) -> AsyncIterator[_TokenWriteBeforePoll]:
+        """Hold a token write prepared only if the vendor is actually polled."""
+        async with AsyncExitStack() as stack:
+            yield _TokenWriteBeforePoll(stack, self._ctx.encryption, credential_id)
 
     def _ttl_seconds(self, row: ConnectSession) -> float:
         # An edit waits for a human before its consent starts, so it keeps
@@ -5521,29 +5873,64 @@ class ConnectSessionService:
             credential = await CredentialRepository.get_by_id(read_session, credential_id)
         if credential is None:
             return
+        if credential.managed_by_kind is not None:
+            # Connect refuses a credential an extension manages, but a flow
+            # begun before that refusal existed must not store a grant on
+            # one either: end it without polling the vendor.
+            await self._end_managed_device_flow(credential.id)
+            return
 
         handler = DeviceAuthorizationHandler(self._ctx)
-        report = await handler.advance(credential.id)
-        if report.kind == "pending":
-            return
-        try:
-            if report.kind == "success":
-                assert report.tokens is not None
-                await self._finalise_credential_connected(
-                    credential, handler, report.tokens, flow_nonce=report.flow_nonce
+        async with self._token_write_before_poll(credential.id) as token_write:
+            try:
+                report = await handler.advance(credential.id, before_poll=token_write.prepare)
+            except EncryptionBackendError as exc:
+                # Nothing was polled. The device code's own expiry still ends the
+                # flow if the backend stays unavailable or denied.
+                _logger.warning(
+                    "connect_credential.device_poll_backend_error",
+                    credential_id=credential.id,
+                    backend=exc.backend,
+                    error_code=exc.code,
                 )
                 return
-            # Terminal (failed / expired) — flip the credential row and clear
-            # the aux row so the scanner stops picking it up.
-            await self._mark_credential_terminal(
-                credential.id,
-                report.terminal_detail or report.error_code or report.kind,
-                flow_nonce=report.flow_nonce,
-            )
-        except _DeviceFlowSupersededError:
-            # A reconnect committed a newer challenge after this poll. Its
-            # transient state and eventual outcome belong to that flow.
-            return
+            if report.kind == "pending":
+                return
+            try:
+                if report.kind == "success":
+                    assert report.tokens is not None
+                    await self._finalise_credential_connected(
+                        credential,
+                        handler,
+                        report.tokens,
+                        flow_nonce=report.flow_nonce,
+                        prepared=token_write.prepared,
+                    )
+                    return
+                # Terminal (failed / expired) — flip the credential row and clear
+                # the aux row so the scanner stops picking it up.
+                await self._mark_credential_terminal(
+                    credential.id,
+                    report.terminal_detail or report.error_code or report.kind,
+                    flow_nonce=report.flow_nonce,
+                )
+            except _DeviceFlowSupersededError:
+                # A reconnect committed a newer challenge after this poll. Its
+                # transient state and eventual outcome belong to that flow.
+                return
+            except CredentialManagedError:
+                await self._end_managed_device_flow(credential.id)
+
+    async def _end_managed_device_flow(self, credential_id: str) -> None:
+        """Clear a device flow in flight on a managed credential; store nothing.
+
+        The credential keeps its state and its stored grant; only the
+        flow's transient challenge is cleared, so the scanner stops.
+        """
+        _logger.warning(
+            "credential.device_authorization.managed_refused", credential_id=credential_id
+        )
+        await self._mark_credential_terminal(credential_id, "credential_managed")
 
     async def _mark_credential_terminal(
         self,
@@ -5612,6 +5999,8 @@ class ConnectSessionService:
         row: ConnectSession,
         handler: AuthFlowHandler,
         tokens: SuccessTokens,
+        *,
+        prepared: PreparedWrite | None = None,
     ) -> StatusResult:
         """Session-mode finalise: identity echo → shared write → session close.
 
@@ -5623,7 +6012,7 @@ class ConnectSessionService:
         strand a credential we can't tie back to a human.
         """
         if row.intent == INTENT_EDIT:
-            return await self._finalise_edit(row, handler, tokens)
+            return await self._finalise_edit(row, handler, tokens, prepared=prepared)
         key = _source_key(row)
         if key is None:
             # An API target on the approver's own OAuth client: no registry
@@ -5637,6 +6026,7 @@ class ConnectSessionService:
                     connected_as=None,
                     created_by=row.initiator_actor_id,
                     close_session_id=row.id,
+                    prepared=prepared,
                 )
             except TokenEndpointMovedError as exc:
                 return await self._fail_token_endpoint_moved(row, exc)
@@ -5709,6 +6099,7 @@ class ConnectSessionService:
                 connected_as=connected_as,
                 created_by=token_creator,
                 close_session_id=row.id,
+                prepared=prepared,
             )
         except TokenEndpointMovedError as exc:
             return await self._fail_token_endpoint_moved(row, exc)
@@ -5726,11 +6117,20 @@ class ConnectSessionService:
             bound_scopes=tokens.granted_scopes,
         )
 
+    async def _fail_cut_off_bind(
+        self, row: ConnectSession, exc: BindingSuspendedError | BindingExpiredError
+    ) -> StatusResult:
+        code = "binding_suspended" if isinstance(exc, BindingSuspendedError) else "binding_expired"
+        await self._mark_terminal(row.id, "failed", str(exc), error_code=code)
+        return StatusResult(status="failed", error_code=code)
+
     async def _finalise_edit(
         self,
         row: ConnectSession,
         handler: AuthFlowHandler,
         tokens: SuccessTokens,
+        *,
+        prepared: PreparedWrite | None = None,
     ) -> StatusResult:
         """The vendor grant for an edit's added scopes landed: apply the held change.
 
@@ -5847,7 +6247,16 @@ class ConnectSessionService:
         # approver made.
         reopen = False
         try:
-            async with self._ctx.control_db.transaction() as session:
+            # The grant lock comes before the transaction: SQLite's write lock is
+            # taken when the transaction opens, and a refresh holding the grant
+            # lock needs it to finish (see ``DatabaseSession.process_lock``).
+            async with (
+                self._ctx.control_db.process_lock(hashtext_name=row.credential_id),
+                self._ctx.admin_db.transaction()
+                if change["bind"]
+                else nullcontext(None) as admin_session,
+                self._ctx.control_db.transaction() as session,
+            ):
                 won = await ConnectSessionRepository.transition_state(
                     session,
                     row.id,
@@ -5864,10 +6273,32 @@ class ConnectSessionService:
                             created_by=change["approved_by"],
                             close_session_id=None,
                             in_session=session,
+                            prepared=prepared,
                         )
                     change, reopen = await self._write_change(
                         session, row, change, on_rules_moved="reopen"
                     )
+                    if admin_session is not None:
+                        assert row.agent_id is not None
+                        await self._checked_bind(
+                            admin_session,
+                            agent_id=row.agent_id,
+                            credential_id=row.credential_id,
+                            created_by=change["approved_by"],
+                            control_session=session,
+                            expires_at=(
+                                datetime.fromisoformat(change["expires_at"])
+                                if change.get("expires_at")
+                                else None
+                            ),
+                            renewal_period=change.get("renewal_period"),
+                            max_idle_period=change.get("max_idle_period"),
+                            idle_warning=bool(change.get("idle_warning", False)),
+                            after_expiry=str(change.get("after_expiry") or "hold"),
+                            max_quota=change.get("max_quota"),
+                        )
+        except (BindingSuspendedError, BindingExpiredError) as exc:
+            return await self._fail_cut_off_bind(row, exc)
         except TokenEndpointMovedError as exc:
             return await self._fail_token_endpoint_moved(row, exc)
         if not won:
@@ -5930,12 +6361,22 @@ class ConnectSessionService:
         _time_to_connected.record((datetime.now(UTC) - row.created_at).total_seconds(), attrs)
 
     @asynccontextmanager
-    async def _write_transaction(self, in_session: Any | None) -> AsyncIterator[Any]:
-        """The caller's transaction when it supplied one, else a new one."""
+    async def _write_transaction(
+        self, in_session: Any | None, credential_id: str
+    ) -> AsyncIterator[Any]:
+        """The caller's transaction when it supplied one, else a new one.
+
+        A caller that supplies its transaction must already hold
+        ``process_lock`` for the credential, taken before that transaction
+        opened; this opens a transaction of its own only after taking it.
+        """
         if in_session is not None:
             yield in_session
             return
-        async with self._ctx.control_db.transaction() as owned:
+        async with (
+            self._ctx.control_db.process_lock(hashtext_name=credential_id),
+            self._ctx.control_db.transaction() as owned,
+        ):
             yield owned
 
     async def _fail_token_endpoint_moved(
@@ -5951,6 +6392,7 @@ class ConnectSessionService:
         handler: AuthFlowHandler,
         tokens: SuccessTokens,
         flow_nonce: str | None = None,
+        prepared: PreparedWrite | None = None,
     ) -> StatusResult:
         """Credential-mode finalise: shared write, no session row to close.
 
@@ -5979,6 +6421,7 @@ class ConnectSessionService:
             created_by=credential.created_by,
             close_session_id=None,
             flow_nonce=flow_nonce,
+            prepared=prepared,
         )
 
         _logger.info(
@@ -6007,6 +6450,7 @@ class ConnectSessionService:
         close_session_id: str | None,
         in_session: Any | None = None,
         flow_nonce: str | None = None,
+        prepared: PreparedWrite | None = None,
     ) -> None:
         """Shared finalise write — vault token, cleanup aux, flip credential.
 
@@ -6025,16 +6469,28 @@ class ConnectSessionService:
         ``in_session`` runs the writes in the caller's transaction instead of
         a new one, so a caller that compare-and-swaps the session itself keeps
         the grant and that swap in one commit.
+
+        ``prepared`` is a token write the caller prepared before the vendor
+        exchange; without one the write is prepared here.
         """
         expires_at = (
             datetime.now(UTC) + timedelta(seconds=tokens.expires_in)
             if tokens.expires_in is not None
             else None
         )
-        encrypted_access = self._ctx.encryption.encrypt(tokens.access_token)
-        encrypted_refresh = (
-            self._ctx.encryption.encrypt(tokens.refresh_token) if tokens.refresh_token else None
-        )
+        async with AsyncExitStack() as stack:
+            if prepared is None:
+                prepared = await stack.enter_async_context(
+                    prepare_oauth_token_write(self._ctx.encryption, credential_id)
+                )
+            if prepared.scope != oauth_token_scope(credential_id):
+                raise ValueError("prepared token write belongs to another credential")
+            encrypted_access = prepared.seal(tokens.access_token, field=FIELD_ACCESS_TOKEN)
+            encrypted_refresh = (
+                prepared.seal(tokens.refresh_token, field=FIELD_REFRESH_TOKEN)
+                if tokens.refresh_token
+                else None
+            )
 
         # ``granted_scopes`` is the flow-agnostic "what did the human end
         # up with" list — device flow supplies the confirmed set (vendor's
@@ -6045,7 +6501,7 @@ class ConnectSessionService:
             " ".join(tokens.granted_scopes) if tokens.granted_scopes else tokens.scope
         )
 
-        async with self._write_transaction(in_session) as session:
+        async with self._write_transaction(in_session, credential_id) as session:
             if flow_nonce is not None:
                 claimed = await DeviceAuthorizationCredentialRepository.claim_finalisation(
                     session, credential_id, flow_nonce=flow_nonce
@@ -6077,6 +6533,13 @@ class ConnectSessionService:
             # row with the shared-registration provenance. Nullable — legacy
             # embedded credentials just leave it NULL.
             credential_for_stamp = await CredentialRepository.get_by_id(session, credential_id)
+            # A credential an extension manages is changed only through it:
+            # never store a grant on one (the write rolls back).
+            if (
+                credential_for_stamp is not None
+                and credential_for_stamp.managed_by_kind is not None
+            ):
+                raise CredentialManagedError(credential_id)
             registration_id_stamp: str | None = None
             if credential_for_stamp is not None:
                 current_token_url = await OAuthClientCredentialRepository.current_token_url(
@@ -6621,28 +7084,80 @@ class ConnectSessionService:
             raise NoOpForFlowError(row.resolved_flow)
         handler = AuthCodeFlowHandler(self._ctx)
 
-        try:
-            tokens = await handler.complete_from_callback(row, code=code)
-        except RegistrationInactiveError as exc:
-            # The admin deactivated the app between confirm and the callback.
-            await self._mark_terminal(
-                row.id, "failed", str(exc), error_code="registration_inactive"
-            )
-            return StatusResult(status="failed", error_code="registration_inactive")
-        except Exception as exc:
-            # Any exchange failure ⇒ terminal-failed; the human's popup will
-            # observe the transition on the next status poll.
-            await self._mark_terminal(
-                row.id, "failed", str(exc), error_code="token_exchange_failed"
-            )
-            return StatusResult(status="failed", error_code="token_exchange_failed")
-        finally:
-            # The verifier is single-use (RFC 7636 §4.5): once the code has
-            # been exchanged — or the exchange failed — it has no further
-            # purpose, so don't leave it at rest on the session row.
+        # Prepare the token write before the code is exchanged: a backend
+        # failure then surfaces before the vendor spends the code. Backend
+        # errors propagate as themselves; the nonce stays consumed.
+        verifier_cleared = False
+
+        async def _clear_verifier() -> None:
+            # The verifier is single-use (RFC 7636 §4.5): once the code has been
+            # exchanged — or the exchange failed or never started — it has no
+            # further purpose, so don't leave it at rest on the session row.
+            nonlocal verifier_cleared
+            if verifier_cleared:
+                return
+            verifier_cleared = True
             async with self._ctx.control_db.transaction() as session:
                 await ConnectSessionRepository.update_fields(
                     session, row.id, pkce_code_verifier=None
                 )
 
-        return await self._finalise_connected(row, handler, tokens)
+        try:
+            async with prepare_oauth_token_write(
+                self._ctx.encryption, row.credential_id
+            ) as prepared:
+                try:
+                    tokens = await handler.complete_from_callback(row, code=code)
+                except EncryptionBackendError:
+                    raise
+                except RegistrationInactiveError as exc:
+                    # The admin deactivated the app between confirm and the callback.
+                    await self._mark_terminal(
+                        row.id, "failed", str(exc), error_code="registration_inactive"
+                    )
+                    return StatusResult(status="failed", error_code="registration_inactive")
+                except Exception as exc:
+                    # Any exchange failure ⇒ terminal-failed; the human's popup will
+                    # observe the transition on the next status poll.
+                    await self._mark_terminal(
+                        row.id, "failed", str(exc), error_code="token_exchange_failed"
+                    )
+                    return StatusResult(status="failed", error_code="token_exchange_failed")
+                finally:
+                    await _clear_verifier()
+
+                try:
+                    return await self._finalise_connected(row, handler, tokens, prepared=prepared)
+                except EncryptionBackendError as exc:
+                    if await self._mark_terminal(
+                        row.id,
+                        "failed",
+                        "Encryption backend could not complete the connection",
+                        error_code=exc.code,
+                    ):
+                        raise
+                    # No live session was left to fail. If finalise had already
+                    # committed the tokens and closed it, the connection stands.
+                    async with self._ctx.control_db.session() as read_session:
+                        outcome = await ConnectSessionOutcomeRepository.get_by_session_id(
+                            read_session, row.id
+                        )
+                    if outcome is None or outcome.outcome != OUTCOME_CONNECTED:
+                        raise
+                    _logger.warning(
+                        "connect_session.finalise_backend_error_after_commit",
+                        session_id=row.id,
+                        backend=exc.backend,
+                    )
+                    return StatusResult(status="connected", credential_id=row.credential_id)
+        except EncryptionBackendError as exc:
+            # Preparing the write or the exchange itself failed on the backend.
+            await self._mark_terminal(
+                row.id,
+                "failed",
+                "Encryption backend could not complete the connection",
+                error_code=exc.code,
+            )
+            raise
+        finally:
+            await _clear_verifier()
