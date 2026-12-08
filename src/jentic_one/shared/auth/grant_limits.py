@@ -31,7 +31,13 @@ from datetime import datetime, timedelta
 from jentic.problem_details import ProblemDetailException
 
 from jentic_one.shared.auth.expiry import as_utc
-from jentic_one.shared.auth.grant_policy import UNSET, Unset, derived_renewal_period
+from jentic_one.shared.auth.grant_policy import (
+    UNSET,
+    GrantPolicy,
+    Unset,
+    counts_uses,
+    derived_renewal_period,
+)
 from jentic_one.shared.config.grant_expiry import GrantExpiryConfig
 
 #: How far past a maximum an end date may land, for clock skew.
@@ -45,13 +51,10 @@ class GrantPolicyLimitError(ProblemDetailException):
     ``grant_policy_limit_exceeded``) through the app factory's central handler.
     """
 
-    def __init__(self, detail: str, *, field: str) -> None:
-        super().__init__(
-            422,
-            detail,
-            type="grant_policy_limit_exceeded",
-            title="Outside the org's access limits",
-        )
+    def __init__(
+        self, detail: str, *, field: str, title: str = "Outside the org's access limits"
+    ) -> None:
+        super().__init__(422, detail, type="grant_policy_limit_exceeded", title=title)
         #: The problem's ``detail`` text (``detail`` itself is the whole problem body).
         self.message = detail
         self.field = field
@@ -262,3 +265,107 @@ def renewed_expiry(
     if config.max_expires_in is not None:
         candidate = min(candidate, now + timedelta(seconds=config.max_expires_in))
     return max(current, candidate)
+
+
+_SELF_BIND_TITLE = "Outside the limits on the agent's existing access"
+
+
+def _self_bind_refusal(detail: str, *, field: str) -> GrantPolicyLimitError:
+    return GrantPolicyLimitError(detail, field=field, title=_SELF_BIND_TITLE)
+
+
+def cap_self_bind(
+    policy: NewGrantPolicy,
+    existing: list[GrantPolicy],
+    *,
+    now: datetime,
+    end_requested: bool,
+    idle_requested: bool,
+    quota_requested: bool,
+) -> NewGrantPolicy:
+    """Hold an agent's binding of itself within its existing access to the same API.
+
+    ``existing`` is the policies of the agent's live, limited bindings whose
+    API overlaps the new credential's (from ``guard_binding_write``). An agent
+    binding itself a second credential must not outlast what its owner (or an
+    earlier approval) gave it, so each limit is held to the tightest one
+    among them, field by field: the end date to the earliest end date, the
+    idle limit to the shortest idle limit, the use count to the fewest uses
+    left. With no such binding there is nothing to hold it to, and ``policy``
+    is returned as it is.
+
+    A limit the request left out (``*_requested`` false, including the org's
+    defaults when it set none) takes the tighter of its value and the
+    existing one. A limit the request set is refused (422
+    ``grant_policy_limit_exceeded``) when it is looser, or when it is "none"
+    beside an existing limit, rather than quietly shortened. An end date
+    within :data:`CLOCK_GRACE` of the existing one is accepted and held to it.
+    The renewal period is held to the time left until the existing end date.
+    """
+    if not existing:
+        return policy
+    end = min((as_utc(p.expires_at) for p in existing if p.expires_at is not None), default=None)
+    idle = min((p.max_idle_period for p in existing if p.max_idle_period is not None), default=None)
+    uses = min(
+        (
+            p.quota_remaining if p.quota_remaining is not None else p.max_quota
+            for p in existing
+            if counts_uses(p) and p.max_quota is not None
+        ),
+        default=None,
+    )
+
+    expires_at = policy.expires_at
+    if end is not None:
+        if expires_at is None:
+            if end_requested:
+                raise _self_bind_refusal(
+                    "This agent's existing access to this API ends at "
+                    f"{end.isoformat()}: set an end date no later",
+                    field="expires_at",
+                )
+            expires_at = end
+        elif as_utc(expires_at) > end + CLOCK_GRACE:
+            if end_requested:
+                raise _self_bind_refusal(
+                    "This agent's existing access to this API ends at "
+                    f"{end.isoformat()}: choose an earlier end date",
+                    field="expires_at",
+                )
+            expires_at = end
+        else:
+            expires_at = min(as_utc(expires_at), end)
+
+    max_idle_period = policy.max_idle_period
+    if idle is not None:
+        label = duration_label(idle)
+        if max_idle_period is None or max_idle_period > idle:
+            if idle_requested:
+                raise _self_bind_refusal(
+                    f"This agent's existing access to this API has an idle limit of {label}: "
+                    "set one no longer",
+                    field="max_idle_period",
+                )
+            max_idle_period = idle
+
+    max_quota = policy.max_quota
+    if uses is not None and (max_quota is None or max_quota > uses):
+        if quota_requested:
+            raise _self_bind_refusal(
+                f"This agent's existing access to this API has {uses} "
+                f"use{'' if uses == 1 else 's'} left: set a use count no larger",
+                field="max_quota",
+            )
+        max_quota = uses
+
+    renewal_period = policy.renewal_period
+    if end is not None:
+        left = max(int((end - now).total_seconds()), 1)
+        renewal_period = left if renewal_period is None else min(renewal_period, left)
+
+    return NewGrantPolicy(
+        expires_at=expires_at,
+        max_idle_period=max_idle_period,
+        max_quota=max_quota,
+        renewal_period=renewal_period,
+    )

@@ -444,6 +444,67 @@ async def test_an_agent_self_bind_beside_a_live_binding_gets_the_org_limits(
     assert as_utc(binding.expires_at) <= datetime.now(UTC) + timedelta(days=7, minutes=1)
 
 
+async def _expires_at(env: Context, credential_id: str) -> datetime | None:
+    async with env.admin_db.session() as session:
+        binding = (
+            await session.execute(
+                select(AgentCredentialBinding).where(
+                    AgentCredentialBinding.agent_id == AGENT_ID,
+                    AgentCredentialBinding.credential_id == credential_id,
+                )
+            )
+        ).scalar_one()
+    return as_utc(binding.expires_at) if binding.expires_at is not None else None
+
+
+async def test_an_agent_self_bind_cannot_outlast_its_owners_binding(env: Context) -> None:
+    """With no org maximum, a second credential for the same API still ends with the first."""
+    owner_end = datetime.now(UTC) + timedelta(days=1)
+    await _bound(env, expires_at=owner_end)
+    second = await existing_credential(env, name="Second")
+    service = AgentService(env)
+
+    for limits in ({"expires_in": 30 * 86_400}, {"expires_at": None}):
+        with pytest.raises(GrantPolicyLimitError) as exc:
+            await service.bind_credential(
+                AGENT_ID, credential_id=second, identity=_SELF_BINDING_AGENT, **limits
+            )
+        assert exc.value.field == "expires_at"
+        assert not await is_bound(env, AGENT_ID, second)
+
+    # A use count alone does not excuse the end date: it inherits the owner's.
+    await service.bind_credential(
+        AGENT_ID, credential_id=second, identity=_SELF_BINDING_AGENT, max_quota=1_000_000
+    )
+    assert await _expires_at(env, second) == as_utc(owner_end)
+
+
+async def test_an_agent_self_bind_with_no_limits_inherits_its_owners_end_date(
+    env: Context,
+) -> None:
+    owner_end = datetime.now(UTC) + timedelta(hours=3)
+    await _bound(env, expires_at=owner_end)
+    second = await existing_credential(env, name="Second")
+
+    await _self_bind(env, second, _SELF_BINDING_AGENT)
+
+    assert await _expires_at(env, second) == as_utc(owner_end)
+
+
+async def test_the_owner_may_bind_the_agent_past_its_existing_binding(env: Context) -> None:
+    """The cap is on the agent's own bind: its operator chooses freely."""
+    await _bound(env, expires_at=datetime.now(UTC) + timedelta(days=1))
+    second = await existing_credential(env, name="Second")
+
+    await AgentService(env).bind_credential(
+        AGENT_ID, credential_id=second, identity=OWNER, expires_in=30 * 86_400
+    )
+
+    end = await _expires_at(env, second)
+    assert end is not None
+    assert end > datetime.now(UTC) + timedelta(days=29)
+
+
 async def test_the_owner_may_still_bind_the_agent_beside_an_expired_binding(
     env: Context,
 ) -> None:

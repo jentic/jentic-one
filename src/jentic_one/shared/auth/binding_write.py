@@ -42,12 +42,16 @@ async def guard_binding_write(
     suspended_error: Callable[[str], Exception],
     expired_error: Callable[[str], Exception],
     control_session: AsyncSession | None = None,
-) -> AsyncIterator[None]:
+) -> AsyncIterator[list[GrantPolicy]]:
     """Hold sibling bindings stable and check their deadlines on both sides of the write.
 
     All bind paths take the agent lock before locking a credential. Row locks
     serialize edits to existing bindings, including rows that currently have no
     policy. SQLite write transactions already hold the database write lock.
+
+    Yields the policies of the agent's live, limited bindings whose API
+    overlaps the target credential's, so an agent's self-bind can be held
+    within them (:func:`~jentic_one.shared.auth.grant_limits.cap_self_bind`).
     """
     await lock_agent_bindings(admin, agent_id)
     await lock_credential_bindings(admin, credential_id)
@@ -67,6 +71,7 @@ async def guard_binding_write(
         or row.max_quota is not None
     ]
     deadline = None
+    overlapping: list[GrantPolicy] = []
     if policies:
         async with (
             nullcontext(control_session)
@@ -105,6 +110,7 @@ async def guard_binding_write(
             uses_exhausted(GrantPolicy.from_row(row)) for row in overlaps
         ):
             raise expired_error(agent_id)
-    yield
+        overlapping = [GrantPolicy.from_row(row) for row in overlaps]
+    yield overlapping
     if binding_expired(deadline):
         raise expired_error(agent_id)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from contextlib import nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -74,12 +74,13 @@ from jentic_one.shared.auth.agent_permission_ceiling import (
     cap_agent_permissions,
 )
 from jentic_one.shared.auth.binding_write import guard_binding_write
-from jentic_one.shared.auth.grant_limits import new_grant_policy
+from jentic_one.shared.auth.grant_limits import cap_self_bind, new_grant_policy
 from jentic_one.shared.auth.grant_policy import (
     GRANT_POLICY_FIELDS,
     UNSET,
     AfterExpiry,
     GrantEndReason,
+    GrantPolicy,
     Unset,
     expiry_warning_due,
     idle_warning_due,
@@ -989,6 +990,30 @@ class AgentService:
             agent = await self._load_owned_agent(session, agent_id, identity=identity)
             return await self._view(session, agent)
 
+    def _self_bind_guard(
+        self,
+        session: AsyncSession,
+        *,
+        agent_id: str,
+        credential_id: str,
+        identity: Identity,
+    ) -> AbstractAsyncContextManager[list[GrantPolicy]]:
+        """An agent's own bind checks its sibling bindings; a user's checks none.
+
+        Yields the policies an agent's self-bind is held within (empty for a
+        user's bind), see :func:`guard_binding_write`.
+        """
+        if identity.actor_type != ActorType.AGENT:
+            return nullcontext([])
+        return guard_binding_write(
+            session,
+            self._ctx.control_db,
+            agent_id=agent_id,
+            credential_id=credential_id,
+            suspended_error=SelfBindOverSuspendedBindingError,
+            expired_error=SelfBindOverExpiredBindingError,
+        )
+
     async def bind_credential(
         self,
         agent_id: str,
@@ -1015,10 +1040,18 @@ class AgentService:
         kept. A request that sets none of the limits (all ``UNSET``) gets the
         org's default policy; whatever it sets must be within the org's
         maximums (``GrantPolicyLimitError`` otherwise).
+
+        An agent binding itself is also held within its live, limited
+        bindings for an overlapping API (:func:`cap_self_bind`): a limit it
+        leaves out takes the tighter of the existing one and the default, and
+        a looser one it sets is refused with ``GrantPolicyLimitError``. So a
+        second credential for the same API cannot outlast the access its
+        owner gave it. A user's bind is not held this way.
         """
+        now = datetime.now(UTC)
         policy = new_grant_policy(
             self._ctx.config.grant_expiry,
-            now=datetime.now(UTC),
+            now=now,
             expires_at=expires_at,
             expires_in=expires_in,
             renewal_period=renewal_period,
@@ -1034,17 +1067,20 @@ class AgentService:
             raise CredentialNotVisibleError(credential_id)
         async with (
             self._ctx.admin_db.transaction() as session,
-            guard_binding_write(
-                session,
-                self._ctx.control_db,
-                agent_id=agent_id,
-                credential_id=credential_id,
-                suspended_error=SelfBindOverSuspendedBindingError,
-                expired_error=SelfBindOverExpiredBindingError,
-            )
-            if identity.actor_type == ActorType.AGENT
-            else nullcontext(),
+            self._self_bind_guard(
+                session, agent_id=agent_id, credential_id=credential_id, identity=identity
+            ) as existing,
         ):
+            # Empty for a user's bind (no guard) and for an agent with no live,
+            # limited binding for an overlapping API: nothing to hold it to.
+            policy = cap_self_bind(
+                policy,
+                existing,
+                now=now,
+                end_requested=not (isinstance(expires_at, Unset) and isinstance(expires_in, Unset)),
+                idle_requested=not isinstance(max_idle_period, Unset),
+                quota_requested=not isinstance(max_quota, Unset),
+            )
             try:
                 binding = await AgentCredentialBindingRepository.bind(
                     session,
