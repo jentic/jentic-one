@@ -70,13 +70,32 @@ class InvalidBindingChangeError(ProblemDetailException):
         self.field = field
 
 
+_UNITS = (("day", 86_400), ("hour", 3_600), ("minute", 60), ("second", 1))
+
+
+def _plural(n: int, unit: str) -> str:
+    return f"{n} {unit}{'' if n == 1 else 's'}"
+
+
 def duration_label(seconds: int) -> str:
-    """ "30 days", "12 hours", "45 minutes", "90 seconds"."""
-    for unit, size in (("day", 86_400), ("hour", 3_600), ("minute", 60)):
+    """ "30 days", "12 hours", "45 minutes", "90 seconds", "30 days 5 seconds".
+
+    A whole number of one unit reads as that unit. A longer, uneven duration
+    (an hour or more) is spelled out unit by unit rather than as a raw count of
+    seconds, so a period a few seconds past "30 days" still reads as one.
+    """
+    for unit, size in _UNITS[:-1]:
         if seconds % size == 0:
-            n = seconds // size
-            return f"{n} {unit}{'' if n == 1 else 's'}"
-    return f"{seconds} second{'' if seconds == 1 else 's'}"
+            return _plural(seconds // size, unit)
+    if seconds < 3_600:
+        return _plural(seconds, "second")
+    parts: list[str] = []
+    rest = seconds
+    for unit, size in _UNITS:
+        n, rest = divmod(rest, size)
+        if n:
+            parts.append(_plural(n, unit))
+    return " ".join(parts)
 
 
 @dataclass(frozen=True, slots=True)

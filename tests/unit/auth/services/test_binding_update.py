@@ -232,6 +232,20 @@ def test_renew_is_refused_when_the_period_exceeds_a_lowered_maximum() -> None:
     assert values["expires_at"] == _NOW + timedelta(days=30)
 
 
+def test_renew_allows_a_period_within_the_clock_grace_of_the_maximum() -> None:
+    # A binding made with an expires_at at the maximum, from a client clock a few
+    # seconds ahead, stores a period just past it; creation accepted it, so renewing
+    # must too, and the new end date is still capped at the maximum.
+    config = GrantExpiryConfig.model_validate({"max_expires_in": "P30D"})
+    row = _Row(expires_at=_NOW - timedelta(hours=1), renewal_period=30 * _DAY + 5)
+    values = _plan(row, renew=True, config=config).values
+    assert values["expires_at"] == _NOW + timedelta(days=30)
+    # Past the grace it is still refused.
+    beyond = _Row(expires_at=_NOW - timedelta(hours=1), renewal_period=30 * _DAY + 601)
+    with pytest.raises(GrantPolicyLimitError):
+        _plan(beyond, renew=True, config=config)
+
+
 def test_renew_is_refused_even_when_the_end_date_would_not_move() -> None:
     config = GrantExpiryConfig.model_validate({"max_expires_in": "P30D"})
     row = _Row(expires_at=_NOW + timedelta(days=90), renewal_period=60 * _DAY)

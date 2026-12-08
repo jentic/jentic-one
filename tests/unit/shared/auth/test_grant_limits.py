@@ -92,6 +92,8 @@ def test_a_default_above_its_maximum_is_a_config_error() -> None:
         (7_200, "2 hours"),
         (60, "1 minute"),
         (90, "90 seconds"),
+        (30 * DAY + 5, "30 days 5 seconds"),
+        (DAY + 3_601, "1 day 1 hour 1 second"),
     ],
 )
 def test_duration_label(seconds: int, label: str) -> None:

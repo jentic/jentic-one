@@ -23,6 +23,7 @@ from jentic_one.auth.services.errors import (
 )
 from jentic_one.shared.auth.expiry import as_utc
 from jentic_one.shared.auth.grant_limits import (
+    CLOCK_GRACE,
     GrantPolicyLimitError,
     InvalidBindingChangeError,
     check_grant_limits,
@@ -129,9 +130,17 @@ def _require_period_within_maximum(
     Renewing would then quietly grant less than the binding's ``renewal_period``
     says, so it is refused (nothing is written) until an operator sets a shorter
     period with PATCH.
+
+    The same :data:`CLOCK_GRACE` as at creation applies: a period derived from an
+    ``expires_at`` the client worked out from a clock running slightly ahead may
+    sit a few seconds past the maximum, and was accepted when the binding was
+    made, so it must stay renewable. :func:`renewed_expiry` still caps the new
+    end date at the maximum from now.
     """
     maximum = config.max_expires_in
-    if period is None or maximum is None or period <= maximum:
+    if period is None or maximum is None:
+        return
+    if period <= maximum + int(CLOCK_GRACE.total_seconds()):
         return
     raise GrantPolicyLimitError(
         f"This binding's renewal_period ({duration_label(period)}) is longer than the "
