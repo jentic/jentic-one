@@ -488,6 +488,14 @@ An execute call matching a permission rule with `effect="require-approval"` is e
 | `held_executions.max_pending_per_agent` | integer (>= 1) | `10` | `JENTIC__HELD_EXECUTIONS__MAX_PENDING_PER_AGENT` | Maximum pending approvals per agent. An execute call that would file another hold beyond this is denied with the `approval_pending_limit_reached` problem type. |
 | `held_executions.result_retention_seconds` | integer (> 0) | `86400` | `JENTIC__HELD_EXECUTIONS__RESULT_RETENTION_SECONDS` | Seconds the result of an approved execution stays readable via `GET /jobs/{id}/result` before the result sweep removes it. Defaults to 24 hours. |
 
+## `request_log`
+
+Structured log line for each authenticated `GET` request.
+
+| Key | Type | Default | Env var | Description |
+| --- | ---- | ------- | ------- | ----------- |
+| `request_log.enabled` | boolean | `true` | `JENTIC__REQUEST_LOG__ENABLED` | Emit one `authenticated_request` log event for every authenticated `GET` request: its path and query string (secret-looking values redacted), the response status, the request ID and the calling user or agent (`actor_type`, `actor_id`). Unauthenticated requests and requests whose credential fails to verify are never logged. How long these lines are kept is up to the log sink. |
+
 ## `apps`
 
 Surfaces this process serves: any of `registry`, `admin`, `control`, `auth`, or `broker` alone (the broker cannot be combined with other surfaces). Also decides which secrets production requires.

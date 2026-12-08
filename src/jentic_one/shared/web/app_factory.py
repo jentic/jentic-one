@@ -37,6 +37,7 @@ from jentic_one.shared.logging import RequestIDMiddleware
 from jentic_one.shared.metrics import make_metrics_asgi_app
 from jentic_one.shared.models.events import EventSeverity, EventType, HostOs
 from jentic_one.shared.models.jobs import JobKind
+from jentic_one.shared.redaction import redact_query_string, redact_sensitive_query
 from jentic_one.shared.state.backend import StateBackendCapacityError
 from jentic_one.shared.telemetry.client import TelemetryClient
 from jentic_one.shared.telemetry.instance_id import resolve_instance_id
@@ -62,6 +63,7 @@ from jentic_one.shared.web.openapi_meta import (
 )
 from jentic_one.shared.web.openapi_responses import COMMON_ERROR_RESPONSES
 from jentic_one.shared.web.reference_router import get_reference_router
+from jentic_one.shared.web.request_log import RequestLoggingApp
 from jentic_one.shared.web.static import SPA_MOUNT_PATH
 from jentic_one.shared.web.system import get_system_router
 
@@ -709,7 +711,12 @@ def create_surface_app(
     public_base_url = "" if "broker" in enabled_apps else ctx.config.server.public_base_url
     meta = fastapi_metadata_kwargs(public_base_url)
     meta["title"] = title
-    app = FastAPI(lifespan=lifespan, **meta)
+    # Upstream APIs can put credentials in query fields with arbitrary names.
+    app = RequestLoggingApp(
+        lifespan=lifespan,
+        query_redactor=redact_query_string if "broker" in enabled_apps else redact_sensitive_query,
+        **meta,
+    )
     app.state.ctx = ctx
     background_tasks = install_background_tasks(app)
     if container.broker is not None:
@@ -988,7 +995,9 @@ def create_combined_app(
                 await _run_shutdown_handlers(app)
                 await ctx.shutdown()
 
-    root = FastAPI(lifespan=lifespan, **fastapi_metadata_kwargs(ctx.config.server.public_base_url))
+    root = RequestLoggingApp(
+        lifespan=lifespan, **fastapi_metadata_kwargs(ctx.config.server.public_base_url)
+    )
     root.state.ctx = ctx
     background_tasks = install_background_tasks(root)
     # Injected Broker (None by default → broker surface builds its default

@@ -116,6 +116,7 @@ from jentic_one.shared.config.platform import (
     EntitlementConfig,
     HeldExecutionsConfig,
     ReleaseCheckConfig,
+    RequestLogConfig,
     ServerConfig,
     TelemetryConfig,
 )
@@ -182,6 +183,7 @@ __all__ = [
     "PublicUrlMismatch",
     "RateLimitConfig",
     "ReleaseCheckConfig",
+    "RequestLogConfig",
     "RetryConfig",
     "RuntimeConfig",
     "SearchConfig",
