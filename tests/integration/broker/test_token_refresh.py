@@ -403,12 +403,16 @@ async def test_inflight_refresh_never_sends_old_token_to_new_origin(
 
     async with asyncio.TaskGroup() as tg:
         refresh = tg.create_task(TokenRefresher(ctx).ensure_fresh(resolved=stale, caller="t"))
-        await asyncio.wait_for(vendor.paused.wait(), timeout=5)
-        move = tg.create_task(_move_token_url(ctx))
-        # The PATCH is held behind the refresh until the refresh commits.
-        await asyncio.sleep(0.3)
-        assert not move.done()
-        release.set()
+        try:
+            await asyncio.wait_for(vendor.paused.wait(), timeout=5)
+            move = tg.create_task(_move_token_url(ctx))
+            # The PATCH is held behind the refresh until the refresh commits.
+            await asyncio.sleep(0.3)
+            assert not move.done()
+        finally:
+            # Always let the paused refresh finish, so a failed assertion above
+            # ends the test instead of leaving the task group waiting on it.
+            release.set()
 
     assert refresh.result() == "at-1"
     assert vendor.sent_to == [(_OLD_TOKEN_URL, "rt-0")]

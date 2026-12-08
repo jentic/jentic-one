@@ -5956,7 +5956,13 @@ class ConnectSessionService:
         # approver made.
         reopen = False
         try:
-            async with self._ctx.control_db.transaction() as session:
+            # The grant lock comes before the transaction: SQLite's write lock is
+            # taken when the transaction opens, and a refresh holding the grant
+            # lock needs it to finish (see ``DatabaseSession.process_lock``).
+            async with (
+                self._ctx.control_db.process_lock(hashtext_name=row.credential_id),
+                self._ctx.control_db.transaction() as session,
+            ):
                 won = await ConnectSessionRepository.transition_state(
                     session,
                     row.id,
@@ -6040,12 +6046,22 @@ class ConnectSessionService:
         _time_to_connected.record((datetime.now(UTC) - row.created_at).total_seconds(), attrs)
 
     @asynccontextmanager
-    async def _write_transaction(self, in_session: Any | None) -> AsyncIterator[Any]:
-        """The caller's transaction when it supplied one, else a new one."""
+    async def _write_transaction(
+        self, in_session: Any | None, credential_id: str
+    ) -> AsyncIterator[Any]:
+        """The caller's transaction when it supplied one, else a new one.
+
+        A caller that supplies its transaction must already hold
+        ``process_lock`` for the credential, taken before that transaction
+        opened; this opens a transaction of its own only after taking it.
+        """
         if in_session is not None:
             yield in_session
             return
-        async with self._ctx.control_db.transaction() as owned:
+        async with (
+            self._ctx.control_db.process_lock(hashtext_name=credential_id),
+            self._ctx.control_db.transaction() as owned,
+        ):
             yield owned
 
     async def _fail_token_endpoint_moved(
@@ -6170,7 +6186,7 @@ class ConnectSessionService:
             " ".join(tokens.granted_scopes) if tokens.granted_scopes else tokens.scope
         )
 
-        async with self._write_transaction(in_session) as session:
+        async with self._write_transaction(in_session, credential_id) as session:
             if flow_nonce is not None:
                 claimed = await DeviceAuthorizationCredentialRepository.claim_finalisation(
                     session, credential_id, flow_nonce=flow_nonce

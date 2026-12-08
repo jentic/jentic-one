@@ -89,12 +89,12 @@ async def test_loser_does_not_release_the_winners_lock(registry_db: DatabaseSess
         assert len(await _holder_states(registry_db)) == 1
 
 
-async def test_sqlite_try_lock_always_acquires(registry_db: DatabaseSession) -> None:
+async def test_sqlite_try_lock_is_held_in_process(registry_db: DatabaseSession) -> None:
     if registry_db.engine.dialect.name != "sqlite":
         pytest.skip("SQLite-only")
     async with registry_db.try_advisory_lock(_KEY) as a, registry_db.try_advisory_lock(_KEY) as b:
         assert a is True
-        assert b is True
+        assert b is False
 
 
 async def test_cancelled_holder_releases_the_lock(registry_db: DatabaseSession) -> None:

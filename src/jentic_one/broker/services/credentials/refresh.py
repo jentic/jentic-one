@@ -163,11 +163,13 @@ class TokenRefresher:
         """Take the grant lock, double-check freshness, and shield rotation.
 
         The lock is a session-level advisory lock on the credential
-        (PostgreSQL; on SQLite the in-process single-flight in front of this call
-        serialises, as there is one process per database). It is the same
-        ``hashtext(credential_id)`` key the control surface's transaction lock
-        uses, so a disconnect, reconnect or ``token_url`` move still waits for a
-        refresh in flight, and the other way round.
+        (PostgreSQL), or, on SQLite, a named in-process lock shared by every
+        session on the database file (there is one process per database). On
+        PostgreSQL it is the same ``hashtext(credential_id)`` key the control
+        surface's transaction lock uses; on SQLite the control writers take
+        ``DatabaseSession.process_lock`` for the credential before opening their
+        transaction. Either way a disconnect, reconnect or ``token_url`` move
+        waits for a refresh in flight, and the other way round.
 
         No database transaction spans the refresh. The lock sits on its own
         autocommit connection while three things run in turn: a short

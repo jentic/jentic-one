@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import os
+from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar
@@ -186,6 +188,69 @@ async def _release_advisory_lock(
             raise
 
 
+class _NamedLocks:
+    """Named in-process locks, fair (FIFO), with an acquire that never waits.
+
+    A name has an entry only while it is held. Release hands the lock straight
+    to the longest waiter, so a name stays held until nobody is queued.
+    """
+
+    def __init__(self) -> None:
+        self._held: set[str] = set()
+        self._waiters: dict[str, deque[asyncio.Future[None]]] = {}
+
+    def try_acquire(self, name: str) -> bool:
+        """Take the lock if it is free right now."""
+        if name in self._held:
+            return False
+        self._held.add(name)
+        return True
+
+    async def acquire(self, name: str) -> None:
+        if self.try_acquire(name):
+            return
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        queue = self._waiters.setdefault(name, deque())
+        queue.append(future)
+        try:
+            await future
+        except BaseException:
+            if future.done() and not future.cancelled():
+                # The lock was handed to this waiter as it was cancelled: pass it on.
+                self.release(name)
+            else:
+                with contextlib.suppress(ValueError):  # a release may already have skipped it
+                    queue.remove(future)
+                if not queue and self._waiters.get(name) is queue:
+                    del self._waiters[name]
+            raise
+
+    def release(self, name: str) -> None:
+        queue = self._waiters.get(name)
+        while queue:
+            future = queue.popleft()
+            if not queue:
+                self._waiters.pop(name, None)
+            if not future.done():
+                future.set_result(None)  # ownership passes to this waiter
+                return
+        self._held.discard(name)
+
+
+_SQLITE_FILE_LOCKS: dict[str, _NamedLocks] = {}
+
+
+def _sqlite_process_locks(config: DatabaseConfig) -> _NamedLocks:
+    """The lock table for *config*'s SQLite file, shared by all sessions on that file.
+
+    An in-memory database is private to its session, so it gets a table of its own.
+    """
+    path = getattr(config, "path", None)
+    if config.backend != "sqlite" or not path or str(path).startswith(":memory:"):
+        return _NamedLocks()
+    return _SQLITE_FILE_LOCKS.setdefault(os.path.realpath(str(path)), _NamedLocks())
+
+
 class DatabaseSession:
     """Manages a SQLAlchemy async engine and session factory for a single database."""
 
@@ -195,6 +260,10 @@ class DatabaseSession:
         self._engine: AsyncEngine | None = None
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
         self._is_sqlite = self._backend.dialect_name == "sqlite"
+        # SQLite has no advisory locks, so single-flight and writer exclusion
+        # (see ``try_advisory_lock`` and ``process_lock``) use named in-process
+        # locks, shared by every ``DatabaseSession`` open on the same file.
+        self._process_locks = _sqlite_process_locks(config)
 
     @property
     def engine(self) -> AsyncEngine:
@@ -474,14 +543,24 @@ class DatabaseSession:
         already have granted it, so the connection is discarded (closing it
         releases the lock) instead of going back to the pool holding it.
 
-        On SQLite there is one process per database, so this is a no-op that
-        always yields ``True``; callers that also need in-process exclusion
-        must hold their own ``asyncio.Lock``.
+        On SQLite there is one process per database, so the lock is a named
+        in-process one (see :meth:`process_lock`, which shares its name space):
+        a second holder of the same key or name gets ``False``. It is held for
+        the whole block, however many transactions the block opens, which is
+        what a refresh needs across its vendor call, where no SQLite
+        transaction is open. A writer that must wait for the holder takes
+        :meth:`process_lock` *before* opening its own transaction.
         """
         if (key is None) == (hashtext_name is None):
             raise ValueError("try_advisory_lock requires exactly one of key or hashtext_name")
         if self._is_sqlite:
-            yield True
+            name = f"name:{hashtext_name}" if hashtext_name is not None else f"key:{key}"
+            acquired = self._process_locks.try_acquire(name)
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    self._process_locks.release(name)
             return
         async with _connect_engine(self.engine) as raw:
             conn = await raw.execution_options(isolation_level="AUTOCOMMIT")
@@ -504,6 +583,30 @@ class DatabaseSession:
             finally:
                 if acquired:
                     await _release_advisory_lock(conn, key, hashtext_name=hashtext_name)
+
+    @asynccontextmanager
+    async def process_lock(self, *, hashtext_name: str) -> AsyncGenerator[None, None]:
+        """Wait for the in-process lock that stands in for the advisory lock on SQLite.
+
+        For a writer of something a :meth:`try_advisory_lock` holder protects
+        across work that holds no SQLite transaction (a token refresh's vendor
+        call). Take it **before** opening the write transaction: SQLite's write
+        lock is taken at ``BEGIN IMMEDIATE``, and a writer that held it while
+        waiting here would deadlock a holder that needs it to finish.
+
+        A no-op on PostgreSQL, where the writer's transaction-scoped
+        ``pg_advisory_xact_lock`` on the same ``hashtext(name)`` already
+        excludes the session-level holder.
+        """
+        if not self._is_sqlite:
+            yield
+            return
+        name = f"name:{hashtext_name}"
+        await self._process_locks.acquire(name)
+        try:
+            yield
+        finally:
+            self._process_locks.release(name)
 
     async def run_in_transaction(
         self,
