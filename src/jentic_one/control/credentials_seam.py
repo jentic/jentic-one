@@ -1,15 +1,27 @@
 """Public credentials seam for in-process extensions.
 
 An extension that runs in the same process as the control surface or the
-broker uses this module to read stored credentials and to keep credentials of
-its own ("managed" credentials). It is the only supported way for extension
-code to touch credentials: everything an extension needs is exported here, so
-it imports nothing internal from ``jentic_one.control``.
+broker uses this module to read stored credentials' headers and to keep
+credentials of its own ("managed" credentials). It is the only supported way
+for extension code to touch credentials: everything an extension needs is
+exported here, so it imports nothing internal from ``jentic_one.control``.
 
-**Material is scoped to the extension's own marker.** ``resolve_credential_material``
-decrypts only a credential whose ``ManagedBy`` marker equals the one passed in;
-any other id reads as "not found". The extension still decides that its caller
-may use the credential. It is a Python API only: no route exposes it.
+Using a managed credential
+--------------------------
+``apply_credential`` attaches a credential the extension manages to an
+outgoing ``httpx.Request`` and returns a new request; the input is never
+changed. An API key goes in the header, query parameter or cookie stored with
+it (the broker's own placement); a SigV4 credential signs the final method, URL
+and body. No public function returns decrypted material: the secret exists only
+inside the call.
+
+Every use is scoped to the caller's ``ManagedBy`` marker: only a credential
+whose stored marker equals it (``kind`` and ``ref``) is applied. A missing,
+unmanaged or foreign-managed credential raises the same
+``CredentialUnavailableError`` with reason ``"not found"``, so a forwarded id
+reveals nothing about credentials the extension does not manage. The extension
+still decides that its own caller may use the credential. It is a Python API
+only: no route exposes it.
 
 Managed credentials
 -------------------
@@ -37,8 +49,12 @@ See ``docs/development/extending-jentic-one.md`` (Managed credentials).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import unquote, unquote_plus
+
+import httpx
 
 from jentic_one.control.core.schema.credentials import Credential
 from jentic_one.control.repos import CredentialRepository
@@ -57,14 +73,16 @@ from jentic_one.control.services.credentials.schemas.credentials import (
 from jentic_one.control.services.credentials.schemas.provision import APIReference
 from jentic_one.control.services.credentials.service import CredentialService
 from jentic_one.shared.auth.identity import Identity
-from jentic_one.shared.aws.sigv4 import SigV4Material, sign_request
+from jentic_one.shared.aws.sigv4 import SigV4Material, merge_signed_headers, sign_request
 from jentic_one.shared.context import Context
+from jentic_one.shared.credentials.placement import api_key_placement
 from jentic_one.shared.crypto.encryption import DecryptionError
+from jentic_one.shared.http.injection import strip_colliding_query_params
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
+from jentic_one.shared.url_validation import reject_url_userinfo
 
 __all__ = [
     "APIReference",
-    "ApiKeyMaterial",
     "Credential",
     "CredentialCreate",
     "CredentialHeader",
@@ -75,16 +93,14 @@ __all__ = [
     "CredentialUpdate",
     "InvalidCredentialInputError",
     "ManagedBy",
-    "SigV4Material",
+    "apply_credential",
     "create_managed_credential",
     "delete_managed_credential",
     "get_credential_header",
-    "resolve_credential_material",
-    "sign_request",
     "update_managed_credential",
 ]
 
-# The credential types ``resolve_credential_material`` can return material for.
+# The credential types ``apply_credential`` can apply.
 _MATERIAL_TYPES = frozenset({CredentialType.API_KEY, CredentialType.SIGV4})
 
 
@@ -109,10 +125,10 @@ class CredentialHeader:
 
 
 @dataclass(frozen=True, slots=True)
-class ApiKeyMaterial:
-    """A decrypted API key and where the broker would inject it.
+class _ApiKeyMaterial:
+    """A decrypted API key and where the broker would inject it. Private.
 
-    Carries **decrypted** secret material: never log or persist it.
+    Carries **decrypted** secret material: it never leaves the seam.
     ``__repr__`` elides the key, like ``SigV4Material``.
     """
 
@@ -122,13 +138,16 @@ class ApiKeyMaterial:
 
     def __repr__(self) -> str:
         return (
-            f"ApiKeyMaterial(key='***', field_name={self.field_name!r}, location={self.location!r})"
+            f"_ApiKeyMaterial(key='***', field_name={self.field_name!r}, "
+            f"location={self.location!r})"
         )
 
 
 class CredentialUnavailableError(Exception):
-    """The credential cannot supply material: it is missing, inactive, not
-    connected, of another type than expected, or its secret failed to decrypt.
+    """The credential cannot be applied: it is missing or not managed by the
+    caller's marker (reason ``"not found"``), or it is the caller's own but
+    inactive, not connected, of another type than expected, or its secret
+    failed to decrypt.
 
     The message names the credential id and the reason, never secret material.
     """
@@ -163,31 +182,24 @@ async def get_credential_header(ctx: Context, credential_id: str) -> CredentialH
         return _header(credential) if credential is not None else None
 
 
-async def resolve_credential_material(
+async def _resolve_material(
     ctx: Context,
     credential_id: str,
     *,
     managed_by: ManagedBy,
     expected_type: CredentialType,
-) -> ApiKeyMaterial | SigV4Material:
-    """Decrypt the secret of a credential this extension manages.
+) -> _ApiKeyMaterial | SigV4Material:
+    """Decrypt the secret of a credential ``managed_by`` manages. Private.
 
-    Only a credential whose stored marker equals ``managed_by`` (both ``kind``
-    and ``ref``) is read. A missing, unmanaged or foreign-managed credential
-    raises the same ``CredentialUnavailableError`` with reason ``"not found"``,
-    before any other check, so a forwarded id reveals nothing about credentials
-    the extension does not manage.
-
-    For the extension's own credential, applies the broker's own filter (the
-    credential must be ``active`` and ``connected``) and checks its type against
-    ``expected_type`` (``CredentialType.API_KEY`` or ``CredentialType.SIGV4``).
-    The plaintext is returned to the caller only: it is not cached or logged
-    here.
+    The marker check runs first: a missing, unmanaged or foreign-managed
+    credential raises ``CredentialUnavailableError(id, "not found")`` before
+    any other check. For the caller's own credential, applies the broker's own
+    filter (``active`` and ``connected``) and checks the type against
+    ``expected_type``. Nothing is cached or logged here.
 
     Raises ``TypeError`` when ``managed_by`` is not a ``ManagedBy`` (``None``
-    never matches an unmanaged credential), ``ValueError`` for an
-    ``expected_type`` this function does not supply material for, and
-    ``CredentialUnavailableError`` otherwise.
+    must never match an unmanaged credential) and ``ValueError`` for an
+    ``expected_type`` other than ``API_KEY`` and ``SIGV4``.
     """
     if not isinstance(managed_by, ManagedBy):
         raise TypeError("managed_by must be a ManagedBy")
@@ -213,7 +225,7 @@ async def resolve_credential_material(
                 cak = credential.customer_api_key
                 if cak is None:
                     raise CredentialUnavailableError(credential_id, "no stored key")
-                return ApiKeyMaterial(
+                return _ApiKeyMaterial(
                     key=ctx.encryption.decrypt(cak.encrypted_key),
                     field_name=cak.field_name,
                     location=cak.location,
@@ -236,6 +248,110 @@ async def resolve_credential_material(
             # ``from None``: the decryption error carries nothing the caller
             # needs, and the chain must not drag ciphertext context along.
             raise CredentialUnavailableError(credential_id, "decryption failed") from None
+
+
+def _merge_cookie_header(inbound: str | None, cookies: Mapping[str, str]) -> str:
+    """``inbound`` without the cookies named in ``cookies``, then ``name=value`` for each."""
+    kept: list[str] = []
+    for pair in (inbound or "").split(";"):
+        pair = pair.strip()
+        if not pair:
+            continue
+        name = pair.partition("=")[0].strip()
+        if name in cookies or unquote(name) in cookies or unquote_plus(name) in cookies:
+            continue
+        kept.append(pair)
+    kept.extend(f"{name}={value}" for name, value in cookies.items())
+    return "; ".join(kept)
+
+
+def _apply_material(
+    request: httpx.Request, material: _ApiKeyMaterial | SigV4Material, body: bytes | None
+) -> httpx.Request:
+    """A new request carrying ``material``; ``request`` is left unchanged.
+
+    ``body`` is the request's read content for SigV4 (its payload hash is
+    signed) and ``None`` for an API key, whose request keeps the input's body
+    stream. Raises ``UpstreamUrlInvalidError`` (a ``ValueError``) for a URL that
+    carries userinfo, before anything is placed or signed.
+    """
+    reject_url_userinfo(str(request.url))
+    headers = request.headers.copy()
+    extensions = dict(request.extensions)
+    if isinstance(material, _ApiKeyMaterial):
+        header_values, query_params, cookies = api_key_placement(
+            material.key, material.field_name, material.location
+        )
+        url = request.url
+        if query_params:
+            query = strip_colliding_query_params(url.query.decode("ascii"), query_params)
+            url = url.copy_with(query=query.encode("ascii"))
+        for name, value in header_values.items():
+            headers[name] = value
+        if cookies:
+            inbound = "; ".join(headers.get_list("cookie")) or None
+            headers["Cookie"] = _merge_cookie_header(inbound, cookies)
+        return httpx.Request(
+            request.method, url, headers=headers, stream=request.stream, extensions=extensions
+        )
+    payload = body or b""
+    # The body is now a fixed byte string: send it with a length, not chunked.
+    if "transfer-encoding" in headers:
+        del headers["transfer-encoding"]
+    if payload or "content-length" in headers:
+        headers["Content-Length"] = str(len(payload))
+    sig_headers = sign_request(
+        method=request.method, url=str(request.url), body=payload, material=material
+    )
+    return httpx.Request(
+        request.method,
+        request.url,
+        headers=merge_signed_headers(headers, sig_headers),
+        stream=httpx.ByteStream(payload),
+        extensions=extensions,
+    )
+
+
+async def apply_credential(
+    ctx: Context,
+    credential_id: str,
+    request: httpx.Request,
+    *,
+    managed_by: ManagedBy,
+    expected_type: CredentialType,
+) -> httpx.Request:
+    """Return a copy of ``request`` with a credential ``managed_by`` manages applied.
+
+    Only a credential whose stored marker equals ``managed_by`` (both ``kind``
+    and ``ref``) is used; a missing, unmanaged or foreign-managed credential
+    raises ``CredentialUnavailableError`` with reason ``"not found"``, before
+    any other check. The caller's own credential must be ``active`` and
+    ``connected`` and of ``expected_type`` (``CredentialType.API_KEY`` or
+    ``CredentialType.SIGV4``), else ``CredentialUnavailableError`` names the
+    reason.
+
+    - **API key**: placed in the header, query parameter or cookie stored with
+      it, as the broker places it. A caller query parameter or cookie of the
+      same name is replaced; other query segments stay byte-exact.
+    - **SigV4**: the body is read once (``await request.aread()``) and the final
+      method, URL and body are signed; ``x-amz-security-token`` is added for a
+      session token. Build the request completely first: any change after this
+      call breaks the signature. Call again on every retry (fresh
+      ``x-amz-date``).
+
+    The input request is never changed; its ``extensions`` carry over. Send the
+    result with ``follow_redirects=False`` (or re-apply per hop): httpx keeps a
+    custom header on a cross-origin redirect. Raises ``TypeError`` when
+    ``managed_by`` is not a ``ManagedBy``, ``ValueError`` for another
+    ``expected_type`` or a URL that carries userinfo.
+    """
+    if not isinstance(request, httpx.Request):
+        raise TypeError("request must be an httpx.Request")
+    material = await _resolve_material(
+        ctx, credential_id, managed_by=managed_by, expected_type=expected_type
+    )
+    body = await request.aread() if isinstance(material, SigV4Material) else None
+    return _apply_material(request, material, body)
 
 
 async def _require_header(ctx: Context, credential_id: str) -> CredentialHeader:

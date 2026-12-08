@@ -1,7 +1,7 @@
 """Integration tests for extension-managed credentials and the public credentials seam.
 
 Real control and admin databases. Covers ``jentic_one.control.credentials_seam``
-(header, material, managed create/update/delete), the HTTP 409
+(header, ``apply_credential`` and its marker scope, managed create/update/delete), the HTTP 409
 ``credential_managed`` refusals on ``PATCH``/``DELETE /credentials/{id}``, the
 refusal to bind a managed credential to an agent, and the broker resolver
 never selecting a managed credential.
@@ -9,7 +9,9 @@ never selecting a managed credential.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Iterator
+import hashlib
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -35,6 +37,7 @@ from jentic_one.control.web.app import get_exception_handlers
 from jentic_one.control.web.deps import get_credential_service
 from jentic_one.control.web.routers import credentials as credentials_router
 from jentic_one.shared.auth.identity import Identity
+from jentic_one.shared.aws.sigv4 import SigV4Material, sign_request
 from jentic_one.shared.context import Context
 from jentic_one.shared.models.audit import AuditAction, AuditTargetType
 from jentic_one.shared.schemas import APIReference as BrokerAPIReference
@@ -61,18 +64,22 @@ _SECRET_ACCESS_KEY = "wJalrXUtnFEMI/K7MDENG/managedSEAMEXAMPLE"  # pragma: allow
 _ROTATED_SECRET = "rotated/secret/value/EXAMPLE0000000000000"  # pragma: allowlist secret
 
 
-def _api_key_payload(name: str = "Managed key") -> seam.CredentialCreate:
+def _api_key_payload(
+    name: str = "Managed key", *, location: str = "header", field_name: str = "X-Api-Key"
+) -> seam.CredentialCreate:
     return seam.CredentialCreate(
         type=seam.CredentialType.API_KEY,
         name=name,
         api=seam.APIReference(vendor=_VENDOR, name="", version=""),
         key=_API_KEY,
-        location="header",
-        field_name="X-Api-Key",
+        location=location,
+        field_name=field_name,
     )
 
 
-def _sigv4_payload(name: str = "Managed sigv4") -> seam.CredentialCreate:
+def _sigv4_payload(
+    name: str = "Managed sigv4", *, session_token: str | None = None
+) -> seam.CredentialCreate:
     return seam.CredentialCreate(
         type=seam.CredentialType.SIGV4,
         name=name,
@@ -81,6 +88,7 @@ def _sigv4_payload(name: str = "Managed sigv4") -> seam.CredentialCreate:
         secret_access_key=_SECRET_ACCESS_KEY,
         aws_region="eu-west-1",
         aws_service="execute-api",
+        session_token=session_token,
     )
 
 
@@ -298,12 +306,20 @@ async def test_seam_update_needs_the_matching_marker_and_audits_rotation(
     assert updated.managed_by == _MARKER
     assert updated.revision > header.revision
 
-    material = await seam.resolve_credential_material(
-        ctx, header.id, managed_by=_MARKER, expected_type=seam.CredentialType.SIGV4
+    signed = await seam.apply_credential(
+        ctx,
+        header.id,
+        httpx.Request("GET", _UPSTREAM),
+        managed_by=_MARKER,
+        expected_type=seam.CredentialType.SIGV4,
     )
-    assert isinstance(material, seam.SigV4Material)
-    assert material.access_key_id == "AKIAROTATEDSEAMEXAMPL"  # pragma: allowlist secret
-    assert material.secret_access_key == _ROTATED_SECRET
+    rotated = SigV4Material(
+        access_key_id="AKIAROTATEDSEAMEXAMPL",  # pragma: allowlist secret
+        secret_access_key=_ROTATED_SECRET,
+        region="eu-west-1",
+        service="execute-api",
+    )
+    assert signed.headers["authorization"] == _expected_signature(signed, rotated, b"")
 
     updates = [e for e in await _audit(ctx, header.id) if e.action == AuditAction.UPDATE.value]
     assert len(updates) == 1
@@ -368,32 +384,127 @@ async def test_seam_mutations_keep_owner_scoping(integration_context: Context, c
     )
 
 
-# --- material --------------------------------------------------------------------------
+# --- apply_credential ----------------------------------------------------------------
+
+_UPSTREAM = "https://upstream.managed-seam.example.com/v1/items?x=%2F1&api_key=caller"
 
 
-async def test_resolve_credential_material_api_key(
-    integration_context: Context, clean: None
+def _expected_signature(request: httpx.Request, material: SigV4Material, body: bytes) -> str:
+    """Recompute the SigV4 ``authorization`` for ``request`` at its own ``x-amz-date``."""
+    now = datetime.strptime(request.headers["x-amz-date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    return sign_request(
+        method=request.method, url=str(request.url), body=body, material=material, now=now
+    )["authorization"]
+
+
+async def _send(request: httpx.Request) -> httpx.Request:
+    """Send ``request`` through a mock upstream and return what it received."""
+    received: list[httpx.Request] = []
+
+    def handler(upstream: httpx.Request) -> httpx.Response:
+        received.append(upstream)
+        return httpx.Response(204)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await client.send(request, follow_redirects=False)
+    return received[0]
+
+
+@pytest.mark.parametrize(
+    ("location", "field_name"),
+    [("header", "X-Api-Key"), ("query", "api_key"), ("cookie", "session")],
+)
+async def test_apply_credential_places_an_api_key_like_the_broker(
+    integration_context: Context, clean: None, location: str, field_name: str
 ) -> None:
+    ctx = integration_context
     header = await seam.create_managed_credential(
-        integration_context, _api_key_payload(), identity=_OWNER, managed_by=_MARKER
-    )
-    material = await seam.resolve_credential_material(
-        integration_context,
-        header.id,
+        ctx,
+        _api_key_payload(location=location, field_name=field_name),
+        identity=_OWNER,
         managed_by=_MARKER,
-        expected_type=seam.CredentialType.API_KEY,
     )
-    assert isinstance(material, seam.ApiKeyMaterial)
-    assert material.key == _API_KEY
-    assert material.field_name == "X-Api-Key"
-    assert material.location == "header"
-    assert _API_KEY not in repr(material)
+    original = httpx.Request("GET", _UPSTREAM, headers={"Cookie": "a=1; session=caller"})
+    applied = await seam.apply_credential(
+        ctx, header.id, original, managed_by=_MARKER, expected_type=seam.CredentialType.API_KEY
+    )
+    upstream = await _send(applied)
+
+    if location == "header":
+        assert upstream.headers["x-api-key"] == _API_KEY
+    elif location == "query":
+        assert upstream.url.query == f"x=%2F1&api_key={_API_KEY}".encode()
+    else:
+        assert upstream.headers["cookie"] == f"a=1; session={_API_KEY}"
+    # The input request is untouched: no key anywhere on it.
+    assert _API_KEY not in str(original.url)
+    assert _API_KEY not in str(original.headers)
 
 
-async def test_resolve_credential_material_refuses_what_the_marker_does_not_own(
+async def test_apply_credential_signs_sigv4_with_a_session_token(
     integration_context: Context, clean: None
 ) -> None:
-    """Unmanaged, foreign-managed and missing ids all read as "not found"."""
+    ctx = integration_context
+    header = await seam.create_managed_credential(
+        ctx,
+        _sigv4_payload(session_token="managed-seam-session"),  # pragma: allowlist secret
+        identity=_OWNER,
+        managed_by=_MARKER,
+    )
+    body = b'{"name": "item"}'
+    original = httpx.Request("POST", _UPSTREAM, content=body)
+    upstream = await _send(
+        await seam.apply_credential(
+            ctx, header.id, original, managed_by=_MARKER, expected_type=seam.CredentialType.SIGV4
+        )
+    )
+    material = SigV4Material(
+        access_key_id="AKIAMANAGEDSEAMEXAMPLE",  # pragma: allowlist secret
+        secret_access_key=_SECRET_ACCESS_KEY,
+        region="eu-west-1",
+        service="execute-api",
+        session_token="managed-seam-session",  # pragma: allowlist secret
+    )
+    assert upstream.headers["authorization"] == _expected_signature(upstream, material, body)
+    assert upstream.headers["x-amz-security-token"] == "managed-seam-session"
+    assert upstream.content == body
+    assert "authorization" not in original.headers
+
+
+async def test_apply_credential_reads_a_streamed_body_once_and_signs_its_hash(
+    integration_context: Context, clean: None
+) -> None:
+    ctx = integration_context
+    header = await seam.create_managed_credential(
+        ctx, _sigv4_payload(), identity=_OWNER, managed_by=_MARKER
+    )
+    reads = 0
+
+    async def chunks() -> AsyncIterator[bytes]:
+        nonlocal reads
+        reads += 1
+        yield b"chunk-one/"
+        yield b"chunk-two"
+
+    applied = await seam.apply_credential(
+        ctx,
+        header.id,
+        httpx.Request("PUT", _UPSTREAM, content=chunks()),
+        managed_by=_MARKER,
+        expected_type=seam.CredentialType.SIGV4,
+    )
+    upstream = await _send(applied)
+    assert reads == 1
+    assert upstream.content == b"chunk-one/chunk-two"
+    assert upstream.headers["x-amz-content-sha256"] == (
+        hashlib.sha256(b"chunk-one/chunk-two").hexdigest()
+    )
+
+
+async def test_apply_credential_refuses_what_the_marker_does_not_own(
+    integration_context: Context, clean: None
+) -> None:
+    """Unmanaged (even inactive), foreign-managed and missing ids all read as "not found"."""
     ctx = integration_context
     svc = CredentialService(ctx)
     plain = await svc.create(_api_key_payload("Plain key"), identity=_OWNER)
@@ -420,15 +531,32 @@ async def test_resolve_credential_material_refuses_what_the_marker_does_not_own(
         "cred_missing",
     ):
         with pytest.raises(seam.CredentialUnavailableError) as exc_info:
-            await seam.resolve_credential_material(
-                ctx, credential_id, managed_by=_MARKER, expected_type=seam.CredentialType.API_KEY
+            await seam.apply_credential(
+                ctx,
+                credential_id,
+                httpx.Request("GET", _UPSTREAM),
+                managed_by=_MARKER,
+                expected_type=seam.CredentialType.API_KEY,
             )
         assert exc_info.value.reason == "not found", credential_id
+        assert str(exc_info.value) == f"Credential '{credential_id}' is unavailable: not found"
 
+
+async def test_apply_credential_refuses_a_none_marker_without_decrypting(
+    integration_context: Context, clean: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = integration_context
+    plain = await CredentialService(ctx).create(_api_key_payload("Plain key"), identity=_OWNER)
+
+    def _no_decrypt(_ciphertext: str) -> str:
+        raise AssertionError("decrypt must not run")
+
+    monkeypatch.setattr(ctx.encryption, "decrypt", _no_decrypt)
     with pytest.raises(TypeError, match="ManagedBy"):
-        await seam.resolve_credential_material(
+        await seam.apply_credential(
             ctx,
             plain.credential_id,
+            httpx.Request("GET", _UPSTREAM),
             managed_by=None,  # type: ignore[arg-type]
             expected_type=seam.CredentialType.API_KEY,
         )
@@ -461,22 +589,27 @@ async def _managed_unusable(ctx: Context) -> dict[str, str]:
     }
 
 
-async def test_resolve_credential_material_refuses_unusable_own_credentials(
+async def test_apply_credential_refuses_unusable_own_credentials(
     integration_context: Context, clean: None
 ) -> None:
     ctx = integration_context
     cases = await _managed_unusable(ctx)
     for credential_id, reason in cases.items():
         with pytest.raises(seam.CredentialUnavailableError) as exc_info:
-            await seam.resolve_credential_material(
-                ctx, credential_id, managed_by=_MARKER, expected_type=seam.CredentialType.API_KEY
+            await seam.apply_credential(
+                ctx,
+                credential_id,
+                httpx.Request("GET", _UPSTREAM),
+                managed_by=_MARKER,
+                expected_type=seam.CredentialType.API_KEY,
             )
         assert exc_info.value.reason == reason
 
     with pytest.raises(ValueError, match="No material"):
-        await seam.resolve_credential_material(
+        await seam.apply_credential(
             ctx,
             next(iter(cases)),
+            httpx.Request("GET", _UPSTREAM),
             managed_by=_MARKER,
             expected_type=seam.CredentialType.BASIC,
         )
