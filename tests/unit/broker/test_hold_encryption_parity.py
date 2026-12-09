@@ -1,7 +1,7 @@
 """Held executions and the credentials keyset: broker and worker share one predicate.
 
 A held call's payload is encrypted with the credentials keyset, so the broker
-files a hold only when ``Context.has_encryption_keyset`` is true — the same
+files a hold only when ``Context.encryption_enabled`` is true — the same
 condition the worker's execution handler is given its ``EncryptionService``
 under. Without a keyset the broker refuses the call with a typed 503 before
 anything is stored, and a worker that meets an encrypted payload it cannot
@@ -51,8 +51,8 @@ def _ctx(tmp_path: Path, base: dict[str, Any], *, keyset: bool) -> Context:
 def test_the_keyset_predicate_follows_the_config(
     tmp_path: Path, sample_config_dict: dict[str, Any]
 ) -> None:
-    assert _ctx(tmp_path, sample_config_dict, keyset=True).has_encryption_keyset is True
-    assert _ctx(tmp_path, sample_config_dict, keyset=False).has_encryption_keyset is False
+    assert _ctx(tmp_path, sample_config_dict, keyset=True).encryption_enabled is True
+    assert _ctx(tmp_path, sample_config_dict, keyset=False).encryption_enabled is False
 
 
 def _request() -> Request:

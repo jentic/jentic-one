@@ -62,6 +62,10 @@ from jentic_one.shared.auth.permission_catalog import (
 )
 from jentic_one.shared.config import WorkerConfig
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto.contexts import (
+    FIELD_API_KEY,
+    credential_secret_context,
+)
 from jentic_one.shared.db.ids import generate_ksuid
 from jentic_one.shared.jobs.enqueue import enqueue_job
 from jentic_one.shared.jobs.execution_handler import ExecutionHandler
@@ -149,7 +153,7 @@ class _UnwrittenSession:
         return getattr(self._session, name)
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[AsyncSession]:
+    async def transaction(self, *, max_wait_s: float | None = None) -> AsyncIterator[AsyncSession]:
         yield self._session
 
 
@@ -228,7 +232,9 @@ async def _bind_credential(ctx: Context, actor_id: str) -> str:
             CustomerAPIKey(
                 id=generate_ksuid("key"),
                 credential_id=credential.id,
-                encrypted_key=ctx.encryption.encrypt(_SECRET),
+                encrypted_key=await ctx.encryption.encrypt(
+                    _SECRET, context=credential_secret_context(credential.id, FIELD_API_KEY)
+                ),
                 location="header",
                 field_name="X-Api-Key",
             )

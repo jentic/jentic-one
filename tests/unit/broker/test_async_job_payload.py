@@ -8,13 +8,15 @@ worker reads.
 import hashlib
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import jwt
 import pytest
 from starlette.requests import Request
 
-from jentic_one.broker.core.errors import AsyncCookieEncryptionUnavailableError
+from jentic_one.broker.core.errors import (
+    AsyncCookieEncryptionUnavailableError,
+)
 from jentic_one.broker.core.problem import status_for_broker_error
 from jentic_one.broker.core.proxy_headers import is_replay_header, replay_headers
 from jentic_one.broker.core.schemas import ExecuteRequestContext
@@ -285,7 +287,7 @@ async def test_payload_preserves_real_broker_jwt_lineage_and_expiry() -> None:
     assert payload["auth_expires_at"] == expires_at.isoformat()
 
 
-def test_captured_cookie_fails_closed_without_keyset() -> None:
+async def test_captured_cookie_fails_closed_without_keyset() -> None:
     req = Request(
         {
             "type": "http",
@@ -295,8 +297,28 @@ def test_captured_cookie_fails_closed_without_keyset() -> None:
         }
     )
     ctx = MagicMock()
-    ctx.has_encryption_keyset = False
+    ctx.encryption_enabled = False
 
     with pytest.raises(AsyncCookieEncryptionUnavailableError) as exc:
-        _captured_cookie(req, ctx)
+        await _captured_cookie(req, ctx, execution_id="exec_1")
     assert status_for_broker_error(exc.value) == 503
+
+
+def _cookie_request() -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api.example.com/v1/things",
+            "headers": [(b"cookie", b"sid=secret")],
+        }
+    )
+
+
+async def test_captured_cookie_still_refuses_unexpected_encryption_failures() -> None:
+    ctx = MagicMock()
+    ctx.encryption_enabled = True
+    ctx.encryption.encrypt = AsyncMock(side_effect=RuntimeError("boom"))
+
+    with pytest.raises(AsyncCookieEncryptionUnavailableError):
+        await _captured_cookie(_cookie_request(), ctx, execution_id="exec_1")

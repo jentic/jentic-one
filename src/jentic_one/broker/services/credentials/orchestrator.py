@@ -168,7 +168,7 @@ class CredentialService:
                         resolved=resolved, caller=identity.sub
                     )
 
-                result = inject_auth(resolved, ctx=self._ctx, access_token=access_token)
+                result = await inject_auth(resolved, ctx=self._ctx, access_token=access_token)
             except (DecryptionError, RefreshUndecryptableError) as exc:
                 # A blob resolved by id/name but its ciphertext will not
                 # decrypt: the encryption key that produced it is gone (a

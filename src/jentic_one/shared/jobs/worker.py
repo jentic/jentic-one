@@ -668,12 +668,17 @@ class WorkerLoop:
 
     async def _execute_handler(self, handler: Any, job: Any) -> JobResultPayload:
         """Run the handler; it opens its own transactions on the worker's database."""
+        extra: dict[str, Any] = {}
+        if getattr(handler, "takes_job_execution_id", False):
+            # The claimed row already carries it; the handler need not re-read it.
+            extra["job_execution_id"] = getattr(job, "execution_id", None) or None
         result: JobResultPayload = await handler.execute(
             job.id,
             self._db,
             payload=job.payload,
             created_by=job.created_by,
             actor_type=job.actor_type,
+            **extra,
         )
         return result
 

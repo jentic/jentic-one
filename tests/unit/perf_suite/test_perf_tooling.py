@@ -10,14 +10,23 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.util
 import subprocess
 import time
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
 import yaml
 
+from jentic_one.shared.crypto import registered_encryption_backends
+from jentic_one.shared.crypto.backends import unregister_encryption_backend
+from jentic_one.shared.crypto.errors import (
+    EncryptionAccessDeniedError,
+    EncryptionUnavailableError,
+)
+from jentic_one.testing.encryption import FAKE_BACKEND
 from tests.perf import bench_overhead, common, dbcost, provision, pyspy_profile, report
 from tests.perf.bench_overhead import Case
 from tests.perf.common import Caller, PerfEnv, Vendor
@@ -515,3 +524,59 @@ def test_report_pins_plotly_with_subresource_integrity() -> None:
     page = report.render([], "")
     assert f'integrity="{report.PLOTLY_SRI}"' in page
     assert 'crossorigin="anonymous"' in page
+
+
+def _load_hook(monkeypatch: pytest.MonkeyPatch, **env: str) -> ModuleType:
+    """Load the perf sitecustomize hook fresh, with only the given PERF_* knobs set."""
+    for name in ("PERF_TRACE", "PERF_ENCRYPTION_LATENCY_MS", "PERF_ENCRYPTION_FAIL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    path = Path(__file__).parents[2] / "perf" / "agent" / "hooks" / "sitecustomize.py"
+    spec = importlib.util.spec_from_file_location("perf_hook_under_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_perf_hook_registers_the_fake_backend_only_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    try:
+        idle = _load_hook(monkeypatch)
+        assert idle.FAKE_ENCRYPTION is None
+        assert FAKE_BACKEND not in registered_encryption_backends()
+
+        slow = _load_hook(monkeypatch, PERF_ENCRYPTION_LATENCY_MS="5")
+        assert FAKE_BACKEND in registered_encryption_backends()
+        assert slow.FAKE_ENCRYPTION.latency_s == pytest.approx(0.005)
+        assert slow.FAKE_ENCRYPTION.fail_with is None
+    finally:
+        unregister_encryption_backend(FAKE_BACKEND)
+
+
+@pytest.mark.parametrize(
+    ("fail", "error"),
+    [("unavailable", EncryptionUnavailableError), ("denied", EncryptionAccessDeniedError)],
+)
+def test_the_perf_hook_fails_decrypt_only(
+    monkeypatch: pytest.MonkeyPatch, fail: str, error: type[Exception]
+) -> None:
+    try:
+        hook = _load_hook(monkeypatch, PERF_ENCRYPTION_LATENCY_MS="0", PERF_ENCRYPTION_FAIL=fail)
+        behaviour = hook.FAKE_ENCRYPTION
+        assert behaviour.fail_on == frozenset({"decrypt"})  # the startup check still passes
+        assert isinstance(behaviour.fail_with(), error)
+    finally:
+        unregister_encryption_backend(FAKE_BACKEND)
+
+
+def test_every_encryption_variant_selects_the_fake_backend_through_the_hook() -> None:
+    for name, overrides in bench_overhead.VARIANTS.items():
+        if name.startswith("enc-"):
+            assert overrides["PERF_HOOKS_PATH"] == "/perf-hooks"
+            assert overrides["PERF_ENCRYPTION_BACKEND"] == FAKE_BACKEND
+    compose = (Path(__file__).parents[2] / "perf" / "docker-compose.perf.yaml").read_text()
+    for knob in ("PERF_ENCRYPTION_BACKEND", "PERF_ENCRYPTION_LATENCY_MS", "PERF_ENCRYPTION_FAIL"):
+        assert f"${{{knob}:-" in compose

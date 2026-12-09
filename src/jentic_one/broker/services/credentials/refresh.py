@@ -14,6 +14,7 @@ expiry.
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -40,6 +41,13 @@ from jentic_one.control.services.credentials.providers.oauth2 import (
 from jentic_one.control.services.credentials.schemas.provision import OAuthTokenView
 from jentic_one.shared.context import Context
 from jentic_one.shared.crypto import DecryptionError
+from jentic_one.shared.crypto.contexts import (
+    FIELD_ACCESS_TOKEN,
+    FIELD_REFRESH_TOKEN,
+    oauth_access_token_context,
+    oauth_refresh_token_context,
+)
+from jentic_one.shared.crypto.oauth_tokens import prepare_oauth_token_write
 from jentic_one.shared.http.idp_client import IDP_DEADLINE_SECONDS
 from jentic_one.shared.redaction import redact_value
 
@@ -83,7 +91,10 @@ class TokenRefresher:
         skew = self._get_expiry_skew(resolved.provider)
 
         if self._is_valid(resolved, skew):
-            return self._ctx.encryption.decrypt(resolved.encrypted_access_token)  # type: ignore[arg-type]
+            return await self._decrypt_access(
+                resolved.credential_id,
+                resolved.encrypted_access_token,  # type: ignore[arg-type]
+            )
 
         flight_key = f"{id(self._ctx)}:{resolved.credential_id}"
         return await _REFRESH_FLIGHTS.do(
@@ -197,7 +208,9 @@ class TokenRefresher:
                     else:
                         now = datetime.now(UTC)
                         if row.encrypted_access_token and _is_fresh(row.expires_at, skew, now):
-                            return self._ctx.encryption.decrypt(row.encrypted_access_token)
+                            return await self._decrypt_access(
+                                resolved.credential_id, row.encrypted_access_token
+                            )
                         # Every encryption draws a fresh nonce, so a ciphertext that
                         # differs from the snapshot's means the row was rewritten after
                         # the snapshot (another holder refreshed, or a reconnect
@@ -210,7 +223,9 @@ class TokenRefresher:
                             and row.encrypted_access_token != resolved.encrypted_access_token
                             and (row.expires_at is None or row.expires_at > now)
                         ):
-                            return self._ctx.encryption.decrypt(row.encrypted_access_token)
+                            return await self._decrypt_access(
+                                resolved.credential_id, row.encrypted_access_token
+                            )
                         if not has_account_ref and (
                             row.encrypted_refresh_token is None
                             or not row.encrypted_refresh_token.strip()
@@ -269,17 +284,23 @@ class TokenRefresher:
         *,
         mints_without_row: bool = False,
     ) -> str:
-        fresh_token = await self._do_refresh(resolved, caller)
-
         if mints_without_row:
+            fresh_token = await self._do_refresh(resolved, caller)
             return fresh_token.access_token
 
-        encrypted_access = self._ctx.encryption.encrypt(fresh_token.access_token)
-        encrypted_refresh = (
-            self._ctx.encryption.encrypt(fresh_token.refresh_token)
-            if fresh_token.refresh_token
-            else None
-        )
+        # Acquire the write key before the vendor call: a backend failure here
+        # must not follow an irreversible refresh-token rotation.
+        async with AsyncExitStack() as stack:
+            prepared = await stack.enter_async_context(
+                prepare_oauth_token_write(self._ctx.encryption, resolved.credential_id)
+            )
+            fresh_token = await self._do_refresh(resolved, caller)
+            encrypted_access = prepared.seal(fresh_token.access_token, field=FIELD_ACCESS_TOKEN)
+            encrypted_refresh = (
+                prepared.seal(fresh_token.refresh_token, field=FIELD_REFRESH_TOKEN)
+                if fresh_token.refresh_token
+                else None
+            )
         updated = await OAuthTokenRepository.update_tokens(
             session,
             resolved.credential_id,
@@ -297,6 +318,11 @@ class TokenRefresher:
 
         return fresh_token.access_token
 
+    async def _decrypt_access(self, credential_id: str, blob: str) -> str:
+        return await self._ctx.encryption.decrypt(
+            blob, context=oauth_access_token_context(credential_id)
+        )
+
     async def _do_refresh(self, resolved: ResolvedCredential, caller: str) -> _RefreshOutcome:
         try:
             provider = self._ctx.providers.get(resolved.provider)
@@ -312,7 +338,10 @@ class TokenRefresher:
             ):
                 raise InvalidGrantError("No refresh token available")
             try:
-                plaintext = self._ctx.encryption.decrypt(resolved.encrypted_refresh_token)
+                plaintext = await self._ctx.encryption.decrypt(
+                    resolved.encrypted_refresh_token,
+                    context=oauth_refresh_token_context(resolved.credential_id),
+                )
             except DecryptionError as exc:
                 raise RefreshUndecryptableError(resolved.credential_id) from exc
             if not plaintext or not plaintext.strip():

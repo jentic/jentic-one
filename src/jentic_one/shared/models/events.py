@@ -78,6 +78,13 @@ class EventType:
     CREDENTIAL_REFRESH_FAILED = "credential.refresh_failed"
     CREDENTIAL_NOT_PROVISIONED = "credential.not_provisioned"
     CREDENTIAL_UNDECRYPTABLE = "credential.undecryptable"
+    # The encryption backend refused an operation, so an operator must restore
+    # access to a key (an IAM grant, or a disabled or deleted key). One event
+    # per (backend, key label, purpose, surface, operation) per process per
+    # window, not one per request; requires_action, owned by no user, so it
+    # reaches org admins' Action Inbox. Distinct from CREDENTIAL_UNDECRYPTABLE,
+    # whose fix is to re-add the credential.
+    ENCRYPTION_ACCESS_DENIED = "encryption.access_denied"
     # Direct agent↔credential bindings (theme 5). The toolkit-binding twins
     # (``toolkit.*``, ``credential.*_toolkit``) were deleted with the toolkit
     # surface in Phase 6b — historical event rows keep their stored string
@@ -197,6 +204,7 @@ class EventType:
             CREDENTIAL_REFRESH_FAILED,
             CREDENTIAL_NOT_PROVISIONED,
             CREDENTIAL_UNDECRYPTABLE,
+            ENCRYPTION_ACCESS_DENIED,
             CREDENTIAL_BOUND_TO_AGENT,
             CREDENTIAL_UNBOUND_FROM_AGENT,
             CREDENTIAL_PERMISSION_RULE_SET,
@@ -498,6 +506,7 @@ EVENT_TYPE_SEVERITIES: dict[str, frozenset[EventSeverity]] = {
     EventType.IMPORT_FAILED: frozenset({EventSeverity.ERROR}),
     EventType.JOB_FAILED_PERMANENTLY: frozenset({EventSeverity.ERROR}),
     EventType.CREDENTIAL_EXPIRED: frozenset({EventSeverity.ERROR}),
+    EventType.ENCRYPTION_ACCESS_DENIED: frozenset({EventSeverity.ERROR}),
     # --- ERROR escalating to CRITICAL: a failure PATTERN, not one instance -
     EventType.EXECUTION_REPEATED_FAILURE: frozenset({EventSeverity.ERROR, EventSeverity.CRITICAL}),
 }

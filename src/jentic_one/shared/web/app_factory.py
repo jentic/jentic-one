@@ -328,7 +328,7 @@ def _start_worker(
                 security_config=ctx.config.security,
                 # Same predicate the broker's hold path files under, so a held
                 # payload the broker encrypted is one this worker can decrypt.
-                encryption=ctx.encryption if ctx.has_encryption_keyset else None,
+                encryption=ctx.encryption if ctx.encryption_enabled else None,
                 repeated_failure_counter=repeated_failure_counter,
             ),
         )
@@ -643,14 +643,17 @@ def create_surface_app(
         # The process's shared-state backend closes last, after the surface's
         # own extra_lifespan (the broker's runners) has exited.
         try:
-            async with _surface_lifespan(app):
-                yield
+            await ctx.startup()
+            try:
+                async with _surface_lifespan(app):
+                    yield
+            finally:
+                await ctx.shutdown()
         finally:
             await ctx.close_state_backend()
 
     @asynccontextmanager
     async def _surface_lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        await ctx.startup()
         instrument_databases(ctx)
         telemetry_handle = await _start_telemetry(ctx)
         # Container-injected lifespans enter after the surface's own
@@ -702,7 +705,6 @@ def create_surface_app(
                 await background_tasks.drain(ctx.config.services.background_task_drain_timeout_s)
                 await _stop_telemetry(telemetry_handle)
                 await _run_shutdown_handlers(app)
-                await ctx.shutdown()
 
     # ``server.public_base_url`` names the control/auth surfaces' origin; a
     # standalone broker runs on its own, so it keeps the same-origin server.
@@ -963,15 +965,18 @@ def create_combined_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         try:
-            async with _combined_lifespan(app):
-                yield
+            await ctx.startup()
+            try:
+                async with _combined_lifespan(app):
+                    yield
+            finally:
+                await ctx.shutdown()
         finally:
             # The process's shared-state backend closes once, last.
             await ctx.close_state_backend()
 
     @asynccontextmanager
     async def _combined_lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        await ctx.startup()
         instrument_databases(ctx)
         telemetry_handle = await _start_telemetry(ctx)
         # Container-injected lifespans (default empty) — entered after
@@ -986,7 +991,6 @@ def create_combined_app(
                 await background_tasks.drain(ctx.config.services.background_task_drain_timeout_s)
                 await _stop_telemetry(telemetry_handle)
                 await _run_shutdown_handlers(app)
-                await ctx.shutdown()
 
     root = FastAPI(lifespan=lifespan, **fastapi_metadata_kwargs(ctx.config.server.public_base_url))
     root.state.ctx = ctx

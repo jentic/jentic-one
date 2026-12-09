@@ -16,7 +16,7 @@ from tests.harness.postgres import superuser_config
 
 from jentic_one.admin.core.schema.jobs import Job
 from jentic_one.shared.config import AppConfig, DatabaseConfig, EncryptionConfig, EncryptionKey
-from jentic_one.shared.crypto import EncryptionService
+from jentic_one.shared.crypto import EncryptionService, LocalEncryptionService, cookie_context
 from jentic_one.shared.crypto.rotation import (
     FamilyRotationStats,
     KeyRotationReport,
@@ -26,6 +26,7 @@ from jentic_one.shared.crypto.rotation import (
     _RowCandidate,
 )
 from jentic_one.shared.db import DatabaseSession
+from jentic_one.testing import ContextBindingEncryptionBackend
 
 pytestmark = pytest.mark.integration
 
@@ -135,20 +136,23 @@ async def test_job_payload_compare_and_set_handles_json_and_concurrent_updates(
             await session.execute(delete(Job).where(Job.id == job_id))
 
 
-def _encryption(active_id: str) -> EncryptionService:
+def _encryption(active_id: str, *, binding: bool = False) -> EncryptionService:
     entries = [
         EncryptionKey(id="v1", material=SecretStr(base64.b64encode(b"1" * 32).decode())),
         EncryptionKey(id="v2", material=SecretStr(base64.b64encode(b"2" * 32).decode())),
     ]
-    return EncryptionService(
+    local = LocalEncryptionService(
         EncryptionConfig(active_id=active_id, entries=entries if active_id == "v2" else entries[:1])
     )
+    return ContextBindingEncryptionBackend(local) if binding else local
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("binding", [False, True], ids=["local", "context-binding"])
 async def test_jobs_rotation_recovers_when_held_table_is_absent(
     integration_config: AppConfig,
     tmp_path: Path,
+    binding: bool,
 ) -> None:
     base = integration_config.databases.admin
     postgres = base.backend == "postgres"
@@ -175,8 +179,8 @@ async def test_jobs_rotation_recovers_when_held_table_is_absent(
                 await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
             await conn.run_sync(lambda sync_conn: sync_conn.execute(CreateTable(table)))
 
-        old = _encryption("v1")
-        new = _encryption("v2")
+        old = _encryption("v1", binding=binding)
+        new = _encryption("v2", binding=binding)
         job_id = f"job_fallback_{uuid.uuid4().hex[:16]}"
         async with db.transaction() as session:
             await session.execute(
@@ -188,7 +192,13 @@ async def test_jobs_rotation_recovers_when_held_table_is_absent(
                 ),
                 {
                     "id": job_id,
-                    "payload": json.dumps({"inbound_cookie_enc": old.encrypt("cookie")}),
+                    "payload": json.dumps(
+                        {
+                            "inbound_cookie_enc": await old.encrypt(
+                                "cookie", context=cookie_context(execution_id=None, job_id=job_id)
+                            )
+                        }
+                    ),
                 },
             )
 
@@ -212,7 +222,13 @@ async def test_jobs_rotation_recovers_when_held_table_is_absent(
         assert report.by_family["jobs"].rotated_values == 1
         assert report.failures == []
         payload = _json_dict(await _raw_job_payload(db, job_id))
-        assert new.decrypt(payload["inbound_cookie_enc"]) == "cookie"
+        assert (
+            await new.decrypt(
+                payload["inbound_cookie_enc"],
+                context=cookie_context(execution_id=None, job_id=job_id),
+            )
+            == "cookie"
+        )
     finally:
         try:
             if postgres:

@@ -38,7 +38,9 @@ from jentic_one.broker.services.credentials.resolver import ResolvedCredential
 from jentic_one.control.core.schema import ControlBase, Credential, OAuthToken
 from jentic_one.control.repos.oauth_token_repo import OAuthTokenRepository
 from jentic_one.control.services.credentials.providers.base import ProviderError
-from jentic_one.control.services.credentials.providers.direct_oauth2 import InvalidGrantError
+from jentic_one.control.services.credentials.providers.direct_oauth2 import (
+    InvalidGrantError,
+)
 from jentic_one.control.services.credentials.providers.oauth2 import (
     MAX_OAUTH_EXPIRES_IN_SECONDS,
     OAuth2Provider,
@@ -61,14 +63,26 @@ from jentic_one.control.services.credentials.schemas.provision import (
 )
 from jentic_one.control.services.integrations import device_authorization as df
 from jentic_one.shared.auth.identity import Identity
-from jentic_one.shared.config import AppConfig, DatabaseConfig, EncryptionConfig
+from jentic_one.shared.config import (
+    AppConfig,
+    DatabaseConfig,
+    EncryptionConfig,
+)
 from jentic_one.shared.context import Context
-from jentic_one.shared.crypto import EncryptionService
+from jentic_one.shared.crypto import (
+    EncryptionUnavailableError,
+    LocalEncryptionService,
+)
+from jentic_one.shared.crypto.contexts import (
+    oauth_access_token_context,
+    oauth_refresh_token_context,
+)
 from jentic_one.shared.db.session import DatabaseSession
 from jentic_one.shared.http.idp_client import idp_request
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
 from jentic_one.shared.redaction import REDACTED, redact_event, redact_value
+from jentic_one.testing.encryption import FakeEncryptionBackend
 
 
 @contextmanager
@@ -143,23 +157,14 @@ class _DummyOAuth2Provider(OAuth2Provider):
         )
 
 
-def _encryption_service(key_b64: str = _KEY_B64, key_id: str = "k1") -> EncryptionService:
+def _encryption_service(key_b64: str = _KEY_B64, key_id: str = "k1") -> LocalEncryptionService:
     cfg = EncryptionConfig.model_validate(
         {"active_id": key_id, "entries": [{"id": key_id, "material": key_b64}]}
     )
-    return EncryptionService(cfg)
+    return LocalEncryptionService(cfg)
 
 
-@pytest.fixture()
-async def sqlite_ctx(tmp_path: Path) -> AsyncGenerator[MagicMock, None]:
-    """Provide a Context stand-in backed by a real in-memory SQLite control database."""
-    control_db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    admin_db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    await control_db.connect()
-    await admin_db.connect()
-    async with control_db.engine.begin() as conn:
-        await conn.run_sync(ControlBase.metadata.create_all)
-
+def _build_ctx(control_db: DatabaseSession, admin_db: DatabaseSession) -> MagicMock:
     ctx = MagicMock(spec=Context)
     ctx.control_db = control_db
     ctx.admin_db = admin_db
@@ -179,9 +184,21 @@ async def sqlite_ctx(tmp_path: Path) -> AsyncGenerator[MagicMock, None]:
     ctx.providers = MagicMock()
     ctx.providers.get.return_value = provider_mock
     ctx.providers.mints_from_account_ref.return_value = False
+    return ctx
+
+
+@pytest.fixture()
+async def sqlite_ctx(tmp_path: Path) -> AsyncGenerator[MagicMock, None]:
+    """Provide a Context stand-in backed by a real in-memory SQLite control database."""
+    control_db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
+    admin_db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
+    await control_db.connect()
+    await admin_db.connect()
+    async with control_db.engine.begin() as conn:
+        await conn.run_sync(ControlBase.metadata.create_all)
 
     try:
-        yield ctx
+        yield _build_ctx(control_db, admin_db)
     finally:
         await admin_db.close()
         await control_db.close()
@@ -200,11 +217,19 @@ async def _seed_credential_and_token(
     provider_account_ref: str | None = None,
     create_token_row: bool = True,
 ) -> ResolvedCredential:
-    encrypted_access = ctx.encryption.encrypt(access_token) if access_token is not None else None
+    encrypted_access = (
+        await ctx.encryption.encrypt(
+            access_token, context=oauth_access_token_context(credential_id)
+        )
+        if access_token is not None
+        else None
+    )
     if raw_encrypted_refresh_token is not None:
         encrypted_refresh: str | None = raw_encrypted_refresh_token
     elif refresh_token is not None:
-        encrypted_refresh = ctx.encryption.encrypt(refresh_token)
+        encrypted_refresh = await ctx.encryption.encrypt(
+            refresh_token, context=oauth_refresh_token_context(credential_id)
+        )
     else:
         encrypted_refresh = None
 
@@ -223,7 +248,9 @@ async def _seed_credential_and_token(
         )
         await session.flush()
         if create_token_row:
-            stored_access = encrypted_access or ctx.encryption.encrypt("placeholder")
+            stored_access = encrypted_access or await ctx.encryption.encrypt(
+                "placeholder", context=oauth_access_token_context(credential_id)
+            )
             session.add(
                 OAuthToken(
                     credential_id=credential_id,
@@ -305,9 +332,19 @@ async def test_expired_token_triggers_refresh_and_persists(sqlite_ctx: MagicMock
     assert token == "fresh-access-token"
     row = await _get_token_row(sqlite_ctx)
     assert row is not None
-    assert sqlite_ctx.encryption.decrypt(row.encrypted_access_token) == "fresh-access-token"
+    assert (
+        await sqlite_ctx.encryption.decrypt(
+            row.encrypted_access_token, context=oauth_access_token_context(_CRED_ID)
+        )
+        == "fresh-access-token"
+    )
     assert row.encrypted_refresh_token is not None
-    assert sqlite_ctx.encryption.decrypt(row.encrypted_refresh_token) == "new-refresh-token"
+    assert (
+        await sqlite_ctx.encryption.decrypt(
+            row.encrypted_refresh_token, context=oauth_refresh_token_context(_CRED_ID)
+        )
+        == "new-refresh-token"
+    )
     assert row.scope == "read:all"
 
 
@@ -482,7 +519,7 @@ async def test_missing_or_undecryptable_refresh_token_maps_to_reconnect(
     "raw_encrypted_refresh_token",
     [
         "not-valid-ciphertext",
-        _encryption_service(_OTHER_KEY_B64, key_id="unknown_key").encrypt("rt"),
+        None,
     ],
     ids=[
         "corrupted-ciphertext",
@@ -491,10 +528,14 @@ async def test_missing_or_undecryptable_refresh_token_maps_to_reconnect(
 )
 async def test_undecryptable_refresh_token_is_undecryptable_not_invalid_grant(
     sqlite_ctx: MagicMock,
-    raw_encrypted_refresh_token: str,
+    raw_encrypted_refresh_token: str | None,
 ) -> None:
     """An undecryptable stored refresh token raises RefreshUndecryptableError
     and maps to 424 credential_undecryptable with prompt_human in the orchestrator."""
+    if raw_encrypted_refresh_token is None:
+        raw_encrypted_refresh_token = await _encryption_service(
+            _OTHER_KEY_B64, key_id="unknown_key"
+        ).encrypt("rt", context=oauth_refresh_token_context(_CRED_ID))
     resolved = await _seed_credential_and_token(
         sqlite_ctx,
         access_token="expired-access",
@@ -647,8 +688,12 @@ async def test_double_check_skips_refresh_when_another_worker_refreshed(
         await OAuthTokenRepository.update_tokens(
             session,
             _CRED_ID,
-            encrypted_access_token=sqlite_ctx.encryption.encrypt("fresh-token"),
-            encrypted_refresh_token=sqlite_ctx.encryption.encrypt("rt-fresh"),
+            encrypted_access_token=await sqlite_ctx.encryption.encrypt(
+                "fresh-token", context=oauth_access_token_context(_CRED_ID)
+            ),
+            encrypted_refresh_token=await sqlite_ctx.encryption.encrypt(
+                "rt-fresh", context=oauth_refresh_token_context(_CRED_ID)
+            ),
             expires_at=datetime.now(UTC) + timedelta(hours=1),
         )
 
@@ -793,7 +838,12 @@ async def test_cancel_during_rotation_still_persists_rotated_refresh_token(
     row = await _get_token_row(sqlite_ctx)
     assert row is not None
     assert row.encrypted_refresh_token is not None
-    assert sqlite_ctx.encryption.decrypt(row.encrypted_refresh_token) == "rt-2"
+    assert (
+        await sqlite_ctx.encryption.decrypt(
+            row.encrypted_refresh_token, context=oauth_refresh_token_context(_CRED_ID)
+        )
+        == "rt-2"
+    )
 
     expired_again = datetime.now(UTC) - timedelta(minutes=1)
     async with sqlite_ctx.control_db.transaction() as session:
@@ -839,9 +889,19 @@ async def test_rotated_refresh_token_persisted_only_when_returned(
 
     row = await _get_token_row(sqlite_ctx)
     assert row is not None
-    assert sqlite_ctx.encryption.decrypt(row.encrypted_access_token) == "new-access"
+    assert (
+        await sqlite_ctx.encryption.decrypt(
+            row.encrypted_access_token, context=oauth_access_token_context(_CRED_ID)
+        )
+        == "new-access"
+    )
     assert row.encrypted_refresh_token is not None
-    assert sqlite_ctx.encryption.decrypt(row.encrypted_refresh_token) == "preserved-refresh-token"
+    assert (
+        await sqlite_ctx.encryption.decrypt(
+            row.encrypted_refresh_token, context=oauth_refresh_token_context(_CRED_ID)
+        )
+        == "preserved-refresh-token"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1168,3 +1228,65 @@ async def test_post_token_drip_feed_is_transient_not_hang() -> None:
     assert time.monotonic() - start < 3.0
     assert exc_info.value.status == 0
     assert exc_info.value.body == "timeout"
+
+
+def _fake_backend(ctx: MagicMock) -> FakeEncryptionBackend:
+    """Swap the context's encryption for a fake backend over the same key."""
+    fake = FakeEncryptionBackend(_encryption_service())
+    ctx.encryption = fake
+    return fake
+
+
+@pytest.mark.asyncio
+async def test_refresh_prepares_the_write_before_the_vendor_call(sqlite_ctx: MagicMock) -> None:
+    """The write key is acquired before the refresh token is sent to the vendor."""
+    fake = _fake_backend(sqlite_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx,
+        refresh_token="rt-1",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    fake.behaviour.calls.clear()
+
+    async def _refresh(ctx: Context, *, token: OAuthTokenView) -> RefreshResult:
+        assert await token.decrypt() == "rt-1"
+        return RefreshResult(
+            access_token="new-access",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            refresh_token="rt-2",
+        )
+
+    sqlite_ctx.providers.get.return_value.refresh = AsyncMock(side_effect=_refresh)
+
+    token = await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
+
+    assert token == "new-access"
+    # Access-token and refresh-token writes (separate purposes), both before the vendor call.
+    assert fake.behaviour.calls == ["prepare_write", "prepare_write", "decrypt"]
+    row = await _get_token_row(sqlite_ctx)
+    assert row is not None and row.encrypted_refresh_token is not None
+    assert (
+        await fake.decrypt(
+            row.encrypted_refresh_token, context=oauth_refresh_token_context(_CRED_ID)
+        )
+        == "rt-2"
+    )
+
+
+@pytest.mark.asyncio
+async def test_refresh_never_calls_the_vendor_when_prepare_fails(sqlite_ctx: MagicMock) -> None:
+    """A backend outage while preparing the write leaves the grant untouched."""
+    fake = _fake_backend(sqlite_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx,
+        refresh_token="rt-1",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    fake.behaviour.fail_with = lambda: EncryptionUnavailableError("throttled", backend="fake")
+    provider_mock = sqlite_ctx.providers.get.return_value
+    provider_mock.refresh = AsyncMock()
+
+    with pytest.raises(EncryptionUnavailableError):
+        await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
+
+    provider_mock.refresh.assert_not_awaited()
