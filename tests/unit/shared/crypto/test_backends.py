@@ -28,6 +28,7 @@ from jentic_one.shared.crypto import (
 from jentic_one.shared.crypto.backends import unregister_encryption_backend
 from jentic_one.testing import (
     BaseEncryptionServiceContract,
+    ContextBindingEncryptionBackend,
     FakeBackendBehaviour,
     FakeEncryptionBackend,
     register_fake_encryption_backend,
@@ -52,7 +53,16 @@ class _FakeContract(BaseEncryptionServiceContract):
         return self._legacy
 
 
-@pytest.mark.parametrize("contract", [_LocalContract, _FakeContract], ids=["local", "fake"])
+class _BindingContract(BaseEncryptionServiceContract):
+    binds_context = True
+
+    async def service_factory(self) -> EncryptionService:
+        return ContextBindingEncryptionBackend(LocalEncryptionService(keyset_config("v1")))
+
+
+@pytest.mark.parametrize(
+    "contract", [_LocalContract, _FakeContract, _BindingContract], ids=["local", "fake", "binding"]
+)
 @pytest.mark.parametrize(
     "case",
     [

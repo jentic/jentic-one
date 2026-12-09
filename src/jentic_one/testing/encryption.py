@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -432,6 +433,104 @@ class FakeEncryptionBackend:
 
     async def check(self) -> None:
         await self._before("check")
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+_BINDING_SEPARATOR: Final = "|"
+
+
+class _BoundPreparedWrite:
+    """A prepared write that binds every sealed value to its own ``scope.field(field)``."""
+
+    def __init__(self, inner: PreparedWrite) -> None:
+        self._inner = inner
+
+    @property
+    def scope(self) -> EncryptionScope:
+        return self._inner.scope
+
+    def seal(self, plaintext: str, *, field: str) -> str:
+        context = self._inner.scope.field(field)
+        return self._inner.seal(_bind(context, plaintext), field=field)
+
+
+def _bind(context: EncryptionContext, plaintext: str) -> str:
+    return f"{context.aad().hex()}{_BINDING_SEPARATOR}{plaintext}"
+
+
+class ContextBindingEncryptionBackend:
+    """A ``local`` service that, like a remote backend, binds each blob to its context.
+
+    The canonical :meth:`EncryptionContext.aad` travels inside the ciphertext and
+    :meth:`decrypt` compares it with the context the caller presents, raising
+    :exc:`DecryptionError` on any difference (purpose, owner type, owner id or
+    field). A call site that builds the wrong context therefore fails here, as it
+    would against a binding backend, though the ``local`` backend ignores it.
+
+    Use it in tests that run write, read and rotation paths: a context passed
+    consistently to ``encrypt`` and ``decrypt`` passes, so a mismatch between
+    write and read, or a rotation that reads under one context and rewrites under
+    another, fails the test.
+    """
+
+    def __init__(self, inner: LocalEncryptionService, *, name: str = "test-binding") -> None:
+        self._inner = inner
+        self._name = name
+        self.closed = False
+
+    @property
+    def backend(self) -> str:
+        return self._name
+
+    @property
+    def active_key_id(self) -> str:
+        return self._inner.active_key_id
+
+    @property
+    def key_ids(self) -> tuple[str, ...]:
+        return self._inner.key_ids
+
+    @property
+    def write_key_ids(self) -> tuple[str, ...]:
+        return self._inner.write_key_ids
+
+    def key_id_of(self, blob: str) -> str:
+        return self._inner.key_id_of(blob)
+
+    def write_key_id(self, context: EncryptionContext) -> str:
+        return self._inner.write_key_id(context)
+
+    def needs_reencryption(self, blob: str, *, context: EncryptionContext) -> bool:
+        return self._inner.needs_reencryption(blob, context=context)
+
+    def prepare_write(self, scope: EncryptionScope) -> AbstractAsyncContextManager[PreparedWrite]:
+        return self._prepare_write(scope)
+
+    @asynccontextmanager
+    async def _prepare_write(self, scope: EncryptionScope) -> AsyncIterator[PreparedWrite]:
+        async with self._inner.prepare_write(scope) as prepared:
+            yield _BoundPreparedWrite(prepared)
+
+    async def encrypt(self, plaintext: str, *, context: EncryptionContext) -> str:
+        return await self._inner.encrypt(_bind(context, plaintext), context=context)
+
+    async def decrypt(self, blob: str, *, context: EncryptionContext) -> str:
+        bound = await self._inner.decrypt(blob, context=context)
+        presented, _, plaintext = bound.partition(_BINDING_SEPARATOR)
+        if not hmac.compare_digest(presented, context.aad().hex()):
+            raise DecryptionError("Blob is bound to a different encryption context")
+        return plaintext
+
+    async def reencrypt(self, blob: str, *, context: EncryptionContext) -> tuple[str, bool]:
+        plaintext = await self.decrypt(blob, context=context)
+        if not self.needs_reencryption(blob, context=context):
+            return blob, False
+        return await self.encrypt(plaintext, context=context), True
+
+    async def check(self) -> None:
+        """Nothing to probe."""
 
     async def aclose(self) -> None:
         self.closed = True

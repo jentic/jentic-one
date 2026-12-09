@@ -16,10 +16,11 @@ from jentic_one.shared.crypto import (
     oauth_token_scope,
 )
 from jentic_one.shared.crypto.contexts import FIELD_ACCESS_TOKEN, FIELD_REFRESH_TOKEN
-from jentic_one.shared.crypto.errors import EncryptionUnavailableError
+from jentic_one.shared.crypto.errors import DecryptionError, EncryptionUnavailableError
 from jentic_one.shared.crypto.oauth_tokens import prepare_oauth_token_write
 from jentic_one.shared.crypto.service import EncryptionScope, PreparedWrite
 from jentic_one.testing.encryption import (
+    ContextBindingEncryptionBackend,
     FakeBackendBehaviour,
     FakeEncryptionBackend,
     keyset_config,
@@ -108,3 +109,34 @@ async def test_a_failed_refresh_token_prepare_fails_the_write_and_releases_the_o
     assert backend.access_write is not None
     with pytest.raises(RuntimeError):
         backend.access_write.seal("late", field=FIELD_ACCESS_TOKEN)  # released
+
+
+async def test_a_binding_backend_catches_a_swapped_token_context() -> None:
+    """Write via one prepared write, read back: each token opens only under its own context."""
+    backend = ContextBindingEncryptionBackend(_local())
+    async with prepare_oauth_token_write(backend, _CRED) as write:
+        access = write.seal("at", field=FIELD_ACCESS_TOKEN)
+        refresh = write.seal("rt", field=FIELD_REFRESH_TOKEN)
+    assert await backend.decrypt(access, context=oauth_access_token_context(_CRED)) == "at"
+    assert await backend.decrypt(refresh, context=oauth_refresh_token_context(_CRED)) == "rt"
+    with pytest.raises(DecryptionError):
+        await backend.decrypt(refresh, context=oauth_access_token_context(_CRED))
+    with pytest.raises(DecryptionError):
+        await backend.decrypt(access, context=oauth_access_token_context("cred_other"))
+
+
+async def test_a_binding_backend_keeps_the_context_through_rotation() -> None:
+    cfg = keyset_config("v1", "v2")
+    old = ContextBindingEncryptionBackend(LocalEncryptionService(cfg, active_key_id="v1"))
+    new = ContextBindingEncryptionBackend(LocalEncryptionService(cfg, active_key_id="v2"))
+    context = oauth_refresh_token_context(_CRED)
+    blob = await old.encrypt("rt", context=context)
+
+    rotated, changed = await new.reencrypt(blob, context=context)
+
+    assert changed
+    assert new.key_id_of(rotated) == "v2"
+    assert await new.decrypt(rotated, context=context) == "rt"
+    # Rotating under the wrong context fails instead of silently rebinding the value.
+    with pytest.raises(DecryptionError):
+        await new.reencrypt(blob, context=oauth_access_token_context(_CRED))

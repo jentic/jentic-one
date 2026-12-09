@@ -21,6 +21,7 @@ from jentic_one.testing.compliance import (
 )
 from jentic_one.testing.encryption import (
     BaseEncryptionServiceContract,
+    ContextBindingEncryptionBackend,
     FakeBackendBehaviour,
     FakeEncryptionBackend,
     register_fake_encryption_backend,
@@ -33,6 +34,7 @@ __all__ = [
     "BaseSearchStrategyComplianceTest",
     "BaseStateBackendContract",
     "BaseUnregisteredUrlHandlerComplianceTest",
+    "ContextBindingEncryptionBackend",
     "FakeBackendBehaviour",
     "FakeEncryptionBackend",
     "assert_signature_matches",
