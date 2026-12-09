@@ -334,7 +334,7 @@ async def test_sweep_reraises_connection_loss_but_logs_other_errors() -> None:
         def __init__(self, exc: BaseException) -> None:
             self._exc = exc
 
-        def transaction(self, *, max_wait_s: float | None = None) -> Any:
+        def transaction(self) -> Any:
             raise self._exc
 
     lost = WorkerLoop(db=_FailingDb(_connection_dropped()), handler_registry=JobHandlerRegistry())  # type: ignore[arg-type]
@@ -378,9 +378,7 @@ class _MidJobWorker(WorkerLoop):
     async def _execute_handler(self, handler: Any, job: Any) -> JobResultPayload:
         raise self._exc
 
-    async def _handle_failure(
-        self, job: Any, error: str, *, abandoned_before_send: bool = False
-    ) -> None:
+    async def _handle_failure(self, job: Any, error: str) -> None:
         if self._requeue_exc is not None:
             raise self._requeue_exc
         self.persisted.append(error)

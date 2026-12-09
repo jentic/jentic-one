@@ -63,7 +63,7 @@ class _FakeDb:
     def __init__(self, job: _FakeJob) -> None:
         self._session = _FakeSession(job)
 
-    def transaction(self, *, max_wait_s: float | None = None) -> _FakeTransaction:
+    def transaction(self) -> _FakeTransaction:
         return _FakeTransaction(self._session)
 
 

@@ -23,10 +23,9 @@ consumer in the control and admin databases:
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import CursorResult
@@ -45,19 +44,9 @@ from jentic_one.shared.crypto.contexts import (
     oauth_token_scope,
     provider_config_secret_context,
 )
-from jentic_one.shared.crypto.errors import (
-    DecryptionError,
-    EncryptionAccessDeniedError,
-    EncryptionBackendError,
-)
-from jentic_one.shared.crypto.service import (
-    EncryptionContext,
-    EncryptionScope,
-    EncryptionService,
-    PreparedWrite,
-)
+from jentic_one.shared.crypto.errors import DecryptionError, EncryptionBackendError
+from jentic_one.shared.crypto.service import EncryptionContext, EncryptionService
 from jentic_one.shared.db import DatabaseSession
-from jentic_one.shared.resilience.pacer import Pacer
 
 _ENCRYPTED_PAYLOAD_KEY = "_enc"
 _INBOUND_COOKIE_PAYLOAD_KEY = "inbound_cookie_enc"
@@ -164,19 +153,9 @@ _CONTROL_COLUMN_SPECS: tuple[_ColumnSpec, ...] = (
 )
 
 
-#: Why one stored value failed. A backend outage or denial is not a value
-#: failure: it stops the run (:class:`RotationAbortedError`).
-FailureKind = Literal["undecryptable", "malformed", "conflict"]
-
-
 @dataclass(frozen=True, slots=True)
 class RotationFailure:
-    """One persisted ciphertext or payload that failed inspection or re-encryption.
-
-    ``kind`` is ``undecryptable`` (the value will never decrypt under the
-    configured keys), ``malformed`` (the stored payload is not what the reader
-    expects), or ``conflict`` (the row changed during the run; a re-run retries it).
-    """
+    """One persisted ciphertext or payload that failed inspection or re-encryption."""
 
     database: str
     family: str
@@ -185,40 +164,6 @@ class RotationFailure:
     column: str
     key_id: str | None
     error: str
-    kind: FailureKind = "undecryptable"
-
-
-class RotationAbortedError(Exception):
-    """The encryption backend failed, so the run stopped instead of failing every value.
-
-    An outage or a denied grant would otherwise fail each remaining value in
-    turn, with a backend call for each. Batches committed before the stop are
-    kept: the run is resumable.
-
-    Attributes:
-        cause: The backend error (unavailable, access denied or deadline).
-        report: What the run had counted when it stopped, once known.
-    """
-
-    def __init__(self, cause: EncryptionBackendError) -> None:
-        super().__init__(f"encryption backend {cause.backend!r} failed: {cause}")
-        self.cause = cause
-        self.report: RotationReport | None = None
-
-    def describe(self) -> dict[str, str | None]:
-        """Which backend, key, purpose and operation failed. Never key material."""
-        cause = self.cause
-        purpose = operation = None
-        if isinstance(cause, EncryptionAccessDeniedError):
-            purpose, operation = cause.purpose, cause.operation
-        return {
-            "backend": cause.backend,
-            "code": cause.code,
-            "key_label": cause.key_id,
-            "purpose": purpose,
-            "operation": operation,
-            "message": str(cause),
-        }
 
 
 @dataclass(slots=True)
@@ -434,81 +379,6 @@ def _decode_json_dict(raw: Any) -> dict[str, Any] | None:
     raise ValueError(f"unsupported JSON column value type: {type(raw).__name__}")
 
 
-class _GuardedEncryption:
-    """The rotator's view of the backend: paced, and stopping on a backend failure.
-
-    Every ``decrypt`` and ``prepare_write`` waits for the pacer (``--max-rps``)
-    and turns an :class:`EncryptionBackendError` into :class:`RotationAbortedError`,
-    which no per-value handler catches. A :class:`DecryptionError` stays a
-    per-value failure: it is about the stored value, not the backend.
-    """
-
-    def __init__(self, inner: EncryptionService, pacer: Pacer | None) -> None:
-        self._inner = inner
-        self._pacer = pacer
-        self.backend = getattr(inner, "backend", "unknown")
-
-    async def _pace(self) -> None:
-        if self._pacer is not None:
-            await self._pacer.acquire()
-
-    @property
-    def active_key_id(self) -> str:
-        return self._inner.active_key_id
-
-    @property
-    def key_ids(self) -> tuple[str, ...]:
-        return self._inner.key_ids
-
-    @property
-    def write_key_ids(self) -> tuple[str, ...]:
-        return self._inner.write_key_ids
-
-    def key_id_of(self, blob: str) -> str:
-        return self._inner.key_id_of(blob)
-
-    def write_key_id(self, context: EncryptionContext) -> str:
-        return self._inner.write_key_id(context)
-
-    def needs_reencryption(self, blob: str, *, context: EncryptionContext) -> bool:
-        return self._inner.needs_reencryption(blob, context=context)
-
-    def prepare_write(self, scope: EncryptionScope) -> AbstractAsyncContextManager[PreparedWrite]:
-        return self._prepare_write(scope)
-
-    @asynccontextmanager
-    async def _prepare_write(self, scope: EncryptionScope) -> AsyncIterator[PreparedWrite]:
-        await self._pace()
-        try:
-            async with self._inner.prepare_write(scope) as prepared:
-                yield prepared
-        except EncryptionBackendError as exc:
-            raise RotationAbortedError(exc) from exc
-
-    async def encrypt(self, plaintext: str, *, context: EncryptionContext) -> str:
-        async with self.prepare_write(context.scope) as prepared:
-            return prepared.seal(plaintext, field=context.field)
-
-    async def decrypt(self, blob: str, *, context: EncryptionContext) -> str:
-        await self._pace()
-        try:
-            return await self._inner.decrypt(blob, context=context)
-        except EncryptionBackendError as exc:
-            raise RotationAbortedError(exc) from exc
-
-    async def reencrypt(self, blob: str, *, context: EncryptionContext) -> tuple[str, bool]:
-        plaintext = await self.decrypt(blob, context=context)
-        if not self.needs_reencryption(blob, context=context):
-            return blob, False
-        return await self.encrypt(plaintext, context=context), True
-
-    async def check(self) -> None:
-        await self._inner.check()
-
-    async def aclose(self) -> None:
-        """The rotator never owns the backend; closing it is the caller's job."""
-
-
 @dataclass(slots=True)
 class _Probe:
     """One encrypted value inspected during a scan, and what a rotation would write for it."""
@@ -536,9 +406,8 @@ async def _probe_values(
         try:
             probe.plaintext = await encryption.decrypt(probe.blob, context=probe.context)
         except (DecryptionError, EncryptionBackendError) as exc:
-            # This value will not decrypt: the row is left as it is and the run
-            # goes on. (Under the rotator's guard a backend failure is never
-            # caught here: it raises RotationAbortedError and stops the run.)
+            # A backend that is throttled, or denies one purpose, fails this value
+            # only: the row is left as it is and the run goes on to the next.
             probe.error = exc
             continue
         probe.needs = encryption.needs_reencryption(probe.blob, context=probe.context)
@@ -649,7 +518,6 @@ async def _flush_write_batch(
                             column=", ".join(item.original_values),
                             key_id=None,
                             error="row changed during rotation; rerun to retry",
-                            kind="conflict",
                         )
                     )
                 _apply_candidate_stats(report, stats, item, written=written)
@@ -871,7 +739,6 @@ async def _rotate_provider_configs(
                         column="config_json",
                         key_id=None,
                         error=str(exc),
-                        kind="malformed",
                     )
                 )
                 candidate = _RowCandidate(
@@ -1042,7 +909,6 @@ async def _inspect_held_job_payload(
             column=column,
             key_id=key_id,
             error=str(error),
-            kind="undecryptable" if isinstance(error, DecryptionError) else "malformed",
         )
 
     enc_blob = payload_dict.get(_ENCRYPTED_PAYLOAD_KEY)
@@ -1343,7 +1209,6 @@ async def _rotate_jobs_and_held_executions(
                     column="payload",
                     key_id=None,
                     error=str(exc),
-                    kind="malformed",
                 )
                 candidate = _RowCandidate(
                     row_id=row_id,
@@ -1468,7 +1333,6 @@ async def rotate_encrypted_storage(
     dry_run: bool = False,
     batch_size: int = 100,
     max_batches: int | None = None,
-    pacer: Pacer | None = None,
 ) -> RotationReport:
     """Inventory and optionally re-encrypt all persisted ciphertext across databases.
 
@@ -1476,13 +1340,6 @@ async def rotate_encrypted_storage(
     batch in its own transaction, so an interrupted run can be resumed safely:
     already rotated rows carry :attr:`EncryptionService.active_key_id` and are
     skipped without rewriting.
-
-    Every backend call waits for *pacer* when one is given. A backend failure
-    (unavailable, access denied, deadline) stops the run with
-    :class:`RotationAbortedError`, carrying the report so far; committed batches stay.
-
-    Raises:
-        RotationAbortedError: The backend failed; ``report`` holds what was counted.
     """
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
@@ -1491,7 +1348,6 @@ async def rotate_encrypted_storage(
     if control_db is None and admin_db is None:
         raise ValueError("At least one of control_db or admin_db must be provided")
 
-    encryption = _GuardedEncryption(encryption, pacer)
     report = _init_report(
         encryption,
         include_control=control_db is not None,
@@ -1499,32 +1355,7 @@ async def rotate_encrypted_storage(
         dry_run=dry_run,
         batch_size=batch_size,
     )
-    try:
-        await _scan_all(
-            encryption,
-            report,
-            control_db=control_db,
-            admin_db=admin_db,
-            dry_run=dry_run,
-            batch_size=batch_size,
-            max_batches=max_batches,
-        )
-    except RotationAbortedError as exc:
-        exc.report = report
-        raise
-    return report
 
-
-async def _scan_all(
-    encryption: EncryptionService,
-    report: RotationReport,
-    *,
-    control_db: DatabaseSession | None,
-    admin_db: DatabaseSession | None,
-    dry_run: bool,
-    batch_size: int,
-    max_batches: int | None,
-) -> None:
     if control_db is not None:
         for spec in _CONTROL_COLUMN_SPECS:
             await _rotate_column_spec(
@@ -1564,6 +1395,8 @@ async def _scan_all(
             batch_size=batch_size,
             max_batches=max_batches,
         )
+
+    return report
 
 
 async def verify_key_retired(

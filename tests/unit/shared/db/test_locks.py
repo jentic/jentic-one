@@ -1,6 +1,4 @@
-"""Unit tests for the advisory-lock seam: key derivation and the SQLite lock paths.
-
-On SQLite the transaction-scoped lock is a no-op and the session-level one is in-process.
+"""Unit tests for the advisory-lock seam: key derivation and the SQLite no-op path.
 
 The Postgres behaviour (exactly one winner across sessions) is covered by
 ``tests/integration/shared/db/test_try_advisory_lock.py`` and
@@ -8,9 +6,6 @@ The Postgres behaviour (exactly one winner across sessions) is covered by
 """
 
 from __future__ import annotations
-
-import asyncio
-from pathlib import Path
 
 import pytest
 from sqlalchemy import event
@@ -95,139 +90,14 @@ async def test_advisory_xact_lock_is_a_no_op_on_sqlite() -> None:
 
 
 @pytest.mark.asyncio
-async def test_try_advisory_lock_is_an_in_process_lock_on_sqlite() -> None:
-    """SQLite has no advisory locks: the same key is held in-process, others are independent."""
+async def test_try_advisory_lock_is_an_always_acquiring_no_op_on_sqlite() -> None:
+    """SQLite is single-process: every attempt acquires, even nested ones."""
     db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
     await db.connect()
     try:
-        key = advisory_lock_key("tests.sqlite_in_process")
-        async with db.try_advisory_lock(key) as first:
+        key = advisory_lock_key("tests.sqlite_no_op")
+        async with db.try_advisory_lock(key) as first, db.try_advisory_lock(key) as second:
             assert first is True
-            async with db.try_advisory_lock(key) as second:
-                assert second is False
-            async with db.try_advisory_lock(advisory_lock_key("tests.other")) as other:
-                assert other is True
-        # The holder leaving frees it; a loser leaving did not free it early.
-        async with db.try_advisory_lock(key) as again:
-            assert again is True
+            assert second is True
     finally:
         await db.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kwargs", [{}, {"key": 1, "hashtext_name": "x"}], ids=["neither", "both"])
-async def test_try_advisory_lock_requires_exactly_one_of_key_or_hashtext_name(
-    kwargs: dict[str, object],
-) -> None:
-    db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    await db.connect()
-    try:
-        with pytest.raises(ValueError, match="exactly one of key or hashtext_name"):
-            async with db.try_advisory_lock(**kwargs):  # type: ignore[arg-type]
-                pass
-    finally:
-        await db.close()
-
-
-@pytest.mark.asyncio
-async def test_try_advisory_lock_by_name_is_an_in_process_lock_on_sqlite() -> None:
-    db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    await db.connect()
-    try:
-        async with (
-            db.try_advisory_lock(hashtext_name="tests.sqlite_by_name") as first,
-            db.try_advisory_lock(hashtext_name="tests.sqlite_by_name") as second,
-        ):
-            assert first is True
-            assert second is False
-    finally:
-        await db.close()
-
-
-@pytest.mark.asyncio
-async def test_process_lock_waits_for_a_try_lock_holder_and_runs_waiters_in_order() -> None:
-    """A writer waits for the holder (the refresh), and several writers go first come first."""
-    db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    await db.connect()
-    order: list[str] = []
-
-    async def writer(label: str) -> None:
-        async with db.process_lock(hashtext_name="tests.cred"):
-            order.append(label)
-
-    try:
-        async with db.try_advisory_lock(hashtext_name="tests.cred") as held:
-            assert held is True
-            first = asyncio.create_task(writer("first"))
-            second = asyncio.create_task(writer("second"))
-            await asyncio.sleep(0.05)
-            assert order == []  # both wait while the refresh holds the lock
-            # While writers queue, a poller is still turned away rather than queued.
-            async with db.try_advisory_lock(hashtext_name="tests.cred") as polled:
-                assert polled is False
-        await asyncio.wait_for(asyncio.gather(first, second), timeout=2)
-        assert order == ["first", "second"]
-        # A different credential never waits.
-        async with db.process_lock(hashtext_name="tests.other"):
-            pass
-    finally:
-        await db.close()
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_process_lock_waiter_leaves_the_lock_usable() -> None:
-    db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    await db.connect()
-
-    async def writer() -> None:
-        async with db.process_lock(hashtext_name="tests.cancel"):
-            pass
-
-    try:
-        async with db.try_advisory_lock(hashtext_name="tests.cancel") as held:
-            assert held is True
-            waiting = asyncio.create_task(writer())
-            await asyncio.sleep(0.02)
-            waiting.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await waiting
-        async with db.try_advisory_lock(hashtext_name="tests.cancel") as again:
-            assert again is True  # nothing was left held by the cancelled waiter
-    finally:
-        await db.close()
-
-
-@pytest.mark.asyncio
-async def test_process_lock_and_try_lock_share_one_name_space_on_sqlite() -> None:
-    db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    await db.connect()
-    try:
-        async with (
-            db.process_lock(hashtext_name="tests.once"),
-            db.try_advisory_lock(hashtext_name="tests.once") as held,
-        ):
-            assert held is False
-    finally:
-        await db.close()
-
-
-@pytest.mark.asyncio
-async def test_sqlite_sessions_on_one_file_share_their_locks(tmp_path: Path) -> None:
-    """Two sessions over one file (the broker's and the control plane's) exclude each other;
-    in-memory databases are private, so they never do."""
-    config = DatabaseConfig(backend="sqlite", path=str(tmp_path / "shared.db"))
-    first, second = DatabaseSession(config), DatabaseSession(config)
-    other_file = DatabaseSession(DatabaseConfig(backend="sqlite", path=str(tmp_path / "o.db")))
-    mem_a = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    mem_b = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
-    async with first.try_advisory_lock(hashtext_name="tests.shared") as held:
-        assert held is True
-        async with second.try_advisory_lock(hashtext_name="tests.shared") as blocked:
-            assert blocked is False
-        async with other_file.try_advisory_lock(hashtext_name="tests.shared") as elsewhere:
-            assert elsewhere is True
-    async with (
-        mem_a.try_advisory_lock(hashtext_name="tests.shared") as a,
-        mem_b.try_advisory_lock(hashtext_name="tests.shared") as b,
-    ):
-        assert a is True and b is True

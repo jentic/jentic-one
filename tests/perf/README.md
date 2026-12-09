@@ -52,7 +52,6 @@ make perf-help         # every target, incl. the agent probes below
 | --- | --- | --- |
 | `bearer-post-small-enc-fake` | `enc-fake` | The contract layer alone: the fake backend over the local keyset, no added latency. Compare with `bearer-post-small`. |
 | `bearer-post-small-enc-5ms` / `-enc-50ms` | `enc-5ms` / `enc-50ms` | A slow backend: injected latency on every encryption operation, passed through to the caller. |
-| `bearer-post-small-enc-unavailable` | `enc-unavailable` | The `503 encryption_unavailable` path: `decrypt` fails, nothing is dispatched. No direct baseline. |
 
 The variants set `PERF_HOOKS_PATH=/perf-hooks`, `PERF_ENCRYPTION_BACKEND=test-fake` and
 `PERF_ENCRYPTION_LATENCY_MS` / `PERF_ENCRYPTION_FAIL`. The perf hook

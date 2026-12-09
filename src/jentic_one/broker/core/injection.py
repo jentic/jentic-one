@@ -34,23 +34,6 @@ class InjectionResult:
     signing: SigV4Material | None = None
 
 
-#: Wire types whose injection decrypts a stored secret (OAuth2 receives a token
-#: already read by the refresher; no-auth injects nothing).
-_DECRYPTING_WIRE_TYPES = frozenset(
-    {
-        CredentialType.BEARER_TOKEN,
-        CredentialType.API_KEY,
-        CredentialType.BASIC,
-        CredentialType.SIGV4,
-    }
-)
-
-
-def injection_decrypts(resolved: ResolvedCredential) -> bool:
-    """Whether :func:`inject_auth` reads the encryption backend for *resolved*."""
-    return resolved.wire_type in _DECRYPTING_WIRE_TYPES
-
-
 async def inject_auth(
     resolved: ResolvedCredential, *, ctx: Context, access_token: str | None = None
 ) -> InjectionResult:

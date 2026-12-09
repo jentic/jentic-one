@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -807,13 +807,6 @@ class CredentialService(_CredentialAccessMixin):
             _prepared_secret_write(
                 encryption, credential_id, needed=_update_seals_static_secret(payload)
             ) as sealer,
-            # On SQLite the refresh lock is an in-process one, taken before the
-            # transaction opens (see ``DatabaseSession.process_lock``).
-            (
-                self._ctx.control_db.process_lock(hashtext_name=credential_id)
-                if oauth2_token_affecting
-                else nullcontext()
-            ),
             self._ctx.control_db.transaction() as session,
         ):
             if oauth2_token_affecting:

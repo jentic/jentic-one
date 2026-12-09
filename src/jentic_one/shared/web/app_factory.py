@@ -25,7 +25,6 @@ from jentic_one import __version__
 from jentic_one.registry.services.import_service import ImportHandler
 from jentic_one.shared.catalog import CatalogAutoImportProtocol
 from jentic_one.shared.context import Context
-from jentic_one.shared.crypto.errors import EncryptionBackendError
 from jentic_one.shared.events import emit_event_best_effort
 from jentic_one.shared.events.repeated_failure import RepeatedFailureCounter
 from jentic_one.shared.jobs.catalog_update_scanner import CatalogUpdateScanner
@@ -51,7 +50,6 @@ from jentic_one.shared.web.cache_control import AuthenticatedResponseCacheMiddle
 from jentic_one.shared.web.container import AppContainer, RouterSpec
 from jentic_one.shared.web.deps import TokenVerifier
 from jentic_one.shared.web.errors import (
-    encryption_backend_error_handler,
     request_validation_error_handler,
     state_backend_capacity_error_handler,
     unhandled_exception_handler,
@@ -323,7 +321,6 @@ def _start_worker(
             ExecutionHandler(
                 executor=upstream_executor,
                 upstream_timeout_s=ctx.config.broker.upstream_timeout_s,
-                pre_dispatch_deadline_s=ctx.config.broker.resilience.request_deadline_s,
                 credential_injector=credential_injector,
                 execution_authorizer=execution_authorizer,
                 actor_status=actor_status,
@@ -796,7 +793,6 @@ def create_surface_app(
     app.add_exception_handler(ProblemDetailException, spa_aware_problem_detail_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StateBackendCapacityError, state_backend_capacity_error_handler)  # type: ignore[arg-type]
-    app.add_exception_handler(EncryptionBackendError, encryption_backend_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, unhandled_exception_handler)
     attach_http_observability(app, mount_metrics=False)
     install_openapi_metadata(app)
@@ -1022,7 +1018,6 @@ def create_combined_app(
     root.add_exception_handler(ProblemDetailException, spa_aware_problem_detail_handler)  # type: ignore[arg-type]
     root.add_exception_handler(RequestValidationError, request_validation_error_handler)  # type: ignore[arg-type]
     root.add_exception_handler(StateBackendCapacityError, state_backend_capacity_error_handler)  # type: ignore[arg-type]
-    root.add_exception_handler(EncryptionBackendError, encryption_backend_error_handler)  # type: ignore[arg-type]
     root.add_exception_handler(Exception, unhandled_exception_handler)
 
     # The combined control-plane route table — the same assembly the

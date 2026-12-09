@@ -2391,7 +2391,6 @@ components:
       - oauth_grant
       - held_execution
       - oauth_app_registration
-      - encryption_key
       type: string
     AuthCodeConfirmSessionResponse:
       description: |-
@@ -3776,7 +3775,6 @@ components:
           - awaiting_app
           - polling
           - connected
-          - failed
           examples:
           - connected
           type: string
@@ -18714,7 +18712,6 @@ paths:
           - awaiting_app
           - polling
           - connected
-          - failed
           examples:
           - polling
           title: State

@@ -14,7 +14,7 @@ import pytest
 import structlog
 from sqlalchemy import event, text
 
-from jentic_one.shared.db.locks import advisory_lock_key, advisory_xact_lock
+from jentic_one.shared.db.locks import advisory_lock_key
 from jentic_one.shared.db.session import DatabaseSession
 
 pytestmark = pytest.mark.integration
@@ -89,12 +89,12 @@ async def test_loser_does_not_release_the_winners_lock(registry_db: DatabaseSess
         assert len(await _holder_states(registry_db)) == 1
 
 
-async def test_sqlite_try_lock_is_held_in_process(registry_db: DatabaseSession) -> None:
+async def test_sqlite_try_lock_always_acquires(registry_db: DatabaseSession) -> None:
     if registry_db.engine.dialect.name != "sqlite":
         pytest.skip("SQLite-only")
     async with registry_db.try_advisory_lock(_KEY) as a, registry_db.try_advisory_lock(_KEY) as b:
         assert a is True
-        assert b is False
+        assert b is True
 
 
 async def test_cancelled_holder_releases_the_lock(registry_db: DatabaseSession) -> None:
@@ -161,71 +161,3 @@ async def test_cancellation_during_the_unlock_discards_the_lock_connection(
             await asyncio.sleep(0.05)
     async with registry_db.try_advisory_lock(_KEY) as again:
         assert again is True
-
-
-_NAME = "tests.integration.try_advisory_lock.by_name"
-_TRY_XACT_BY_NAME = text("SELECT pg_try_advisory_xact_lock(hashtext(:name))")
-
-
-async def _transaction_lock_free(db: DatabaseSession) -> bool:
-    """Whether a transaction-scoped lock on ``_NAME`` can be taken right now."""
-    async with db.transaction() as session:
-        return bool((await session.execute(_TRY_XACT_BY_NAME, {"name": _NAME})).scalar_one())
-
-
-async def test_lock_by_name_excludes_the_transaction_lock_on_the_same_name(
-    registry_db: DatabaseSession,
-) -> None:
-    """The session-level lock shares a key space with ``advisory_xact_lock(hashtext_name=...)``,
-    so a refresh holding one still keeps out writers that take the other."""
-    _require_postgres(registry_db)
-
-    assert await _transaction_lock_free(registry_db) is True
-    async with registry_db.try_advisory_lock(hashtext_name=_NAME) as held:
-        assert held is True
-        assert await _transaction_lock_free(registry_db) is False
-    assert await _transaction_lock_free(registry_db) is True
-
-
-async def test_lock_by_name_yields_false_while_a_transaction_holds_the_name(
-    registry_db: DatabaseSession,
-) -> None:
-    _require_postgres(registry_db)
-
-    async with registry_db.transaction() as session:
-        await advisory_xact_lock(session, hashtext_name=_NAME)
-        async with registry_db.try_advisory_lock(hashtext_name=_NAME) as held:
-            assert held is False
-    async with registry_db.try_advisory_lock(hashtext_name=_NAME) as held:
-        assert held is True
-
-
-async def test_cancel_while_taking_the_lock_never_pools_a_held_lock(
-    registry_db: DatabaseSession,
-) -> None:
-    """A cancel landing on the lock statement itself (a request deadline) must not return
-    the connection to the pool with the lock the server may already have granted."""
-    _require_postgres(registry_db)
-    holder: asyncio.Task[None] | None = None
-
-    def _cancel_on_lock(_conn: object, _cursor: object, statement: str, *_args: object) -> None:
-        task = asyncio.current_task()
-        if "pg_try_advisory_lock" in statement and task is not None and task is holder:
-            task.cancel()
-
-    async def take() -> None:
-        async with registry_db.try_advisory_lock(hashtext_name=_NAME):
-            raise AssertionError("cancelled before the lock was reported")
-
-    sync_engine = registry_db.engine.sync_engine
-    event.listen(sync_engine, "before_cursor_execute", _cancel_on_lock)
-    try:
-        holder = asyncio.create_task(take())
-        with pytest.raises(asyncio.CancelledError):
-            await holder
-    finally:
-        event.remove(sync_engine, "before_cursor_execute", _cancel_on_lock)
-
-    async with asyncio.timeout(5):
-        while not await _transaction_lock_free(registry_db):
-            await asyncio.sleep(0.05)

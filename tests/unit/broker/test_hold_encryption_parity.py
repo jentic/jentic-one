@@ -15,7 +15,6 @@ from typing import Any
 
 import pytest
 import yaml
-from pydantic import SecretStr
 from starlette.requests import Request
 
 from jentic_one.broker.core.errors import ApprovalHoldUnavailableError
@@ -26,17 +25,12 @@ from jentic_one.broker.services.execution.authorization import ExecutionAuthoriz
 from jentic_one.broker.web.routers.execute import _handle_hold
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import RuleVerdict
-from jentic_one.shared.config import EncryptionConfig, EncryptionKey, load_config
+from jentic_one.shared.config import load_config
 from jentic_one.shared.context import Context
-from jentic_one.shared.crypto import LocalEncryptionService
-from jentic_one.shared.crypto.contexts import held_payload_context
-from jentic_one.shared.crypto.service import EncryptionService
-from jentic_one.shared.deadline import RequestDeadlineExpiredError
 from jentic_one.shared.jobs.execution_handler import ExecutionHandler
 from jentic_one.shared.jobs.hold import ENCRYPTED_PAYLOAD_KEY
 from jentic_one.shared.jobs.protocols import UpstreamExecRequest, UpstreamExecResult
 from jentic_one.shared.models import ActorType, CredentialType, StoredCredentialType
-from jentic_one.testing.encryption import FakeBackendBehaviour, FakeEncryptionBackend
 from tests.unit.fake_tx import SessionScope
 
 _KEY = "vF7VWq2NJLr+uGDBFy9boIXfSJJIzqnTSF7iDDMKR5U="  # pragma: allowlist secret
@@ -127,31 +121,3 @@ async def test_a_worker_without_a_keyset_fails_a_held_job_instead_of_running_it(
     assert scope.opened == 0
     assert result.body["status"] == "failed"
     assert result.body["problem"]["type"] == "approval_hold_unavailable"
-
-
-async def test_a_slow_backend_cannot_hold_a_queued_job_past_its_pre_dispatch_budget() -> None:
-    """The worker starts a fresh budget at pickup: a slow keyset fails the job pre-send."""
-    entry = EncryptionConfig(
-        active_id="v1", entries=[EncryptionKey(id="v1", material=SecretStr(_KEY))]
-    )
-    inner = LocalEncryptionService(entry)
-    blob = await inner.encrypt(
-        '{"method": "GET"}', context=held_payload_context(execution_id=None, job_id="job_slow")
-    )
-    behaviour = FakeBackendBehaviour(latency_s=2.0)
-    slow: EncryptionService = FakeEncryptionBackend(inner, behaviour)
-
-    executor = _NeverCalledExecutor()
-    handler = ExecutionHandler(executor=executor, encryption=slow, pre_dispatch_deadline_s=0.05)
-
-    with pytest.raises(RequestDeadlineExpiredError):
-        await handler.execute(
-            "job_slow",
-            SessionScope(object()),
-            payload={ENCRYPTED_PAYLOAD_KEY: blob},
-            created_by="agnt_1",
-            actor_type="agent",
-            job_execution_id=None,
-        )
-
-    assert executor.called is False  # zero upstream calls; the job is retried, not failed

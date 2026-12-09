@@ -47,7 +47,7 @@ export class IntegrationsService {
         /**
          * Filter by session state
          */
-        state?: ('created' | 'awaiting_app' | 'polling' | 'connected' | 'failed' | null),
+        state?: ('created' | 'awaiting_app' | 'polling' | 'connected' | null),
         /**
          * Filter by vendor registry key
          */

@@ -3,10 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import math
-import os
-from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar
@@ -164,9 +160,7 @@ async def _connect_engine(engine: AsyncEngine) -> AsyncGenerator[AsyncConnection
         await raw.close()
 
 
-async def _release_advisory_lock(
-    conn: AsyncConnection, key: int | None, *, hashtext_name: str | None = None
-) -> None:
+async def _release_advisory_lock(conn: AsyncConnection, key: int) -> None:
     """Best-effort ``pg_advisory_unlock`` on the lock's dedicated connection.
 
     A failing unlock (the connection was lost, or the releasing task was
@@ -175,80 +169,12 @@ async def _release_advisory_lock(
     lock server-side. A cancellation is re-raised after the discard.
     """
     try:
-        if hashtext_name is not None:
-            await conn.execute(
-                text("SELECT pg_advisory_unlock(hashtext(:name))"), {"name": hashtext_name}
-            )
-        else:
-            await conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+        await conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
     except BaseException as exc:
         logger.warning("advisory_lock_release_failed", key=key, error=repr(exc))
         await conn.invalidate()
         if not isinstance(exc, Exception):
             raise
-
-
-class _NamedLocks:
-    """Named in-process locks, fair (FIFO), with an acquire that never waits.
-
-    A name has an entry only while it is held. Release hands the lock straight
-    to the longest waiter, so a name stays held until nobody is queued.
-    """
-
-    def __init__(self) -> None:
-        self._held: set[str] = set()
-        self._waiters: dict[str, deque[asyncio.Future[None]]] = {}
-
-    def try_acquire(self, name: str) -> bool:
-        """Take the lock if it is free right now."""
-        if name in self._held:
-            return False
-        self._held.add(name)
-        return True
-
-    async def acquire(self, name: str) -> None:
-        if self.try_acquire(name):
-            return
-        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        queue = self._waiters.setdefault(name, deque())
-        queue.append(future)
-        try:
-            await future
-        except BaseException:
-            if future.done() and not future.cancelled():
-                # The lock was handed to this waiter as it was cancelled: pass it on.
-                self.release(name)
-            else:
-                with contextlib.suppress(ValueError):  # a release may already have skipped it
-                    queue.remove(future)
-                if not queue and self._waiters.get(name) is queue:
-                    del self._waiters[name]
-            raise
-
-    def release(self, name: str) -> None:
-        queue = self._waiters.get(name)
-        while queue:
-            future = queue.popleft()
-            if not queue:
-                self._waiters.pop(name, None)
-            if not future.done():
-                future.set_result(None)  # ownership passes to this waiter
-                return
-        self._held.discard(name)
-
-
-_SQLITE_FILE_LOCKS: dict[str, _NamedLocks] = {}
-
-
-def _sqlite_process_locks(config: DatabaseConfig) -> _NamedLocks:
-    """The lock table for *config*'s SQLite file, shared by all sessions on that file.
-
-    An in-memory database is private to its session, so it gets a table of its own.
-    """
-    path = getattr(config, "path", None)
-    if config.backend != "sqlite" or not path or str(path).startswith(":memory:"):
-        return _NamedLocks()
-    return _SQLITE_FILE_LOCKS.setdefault(os.path.realpath(str(path)), _NamedLocks())
 
 
 class DatabaseSession:
@@ -260,10 +186,6 @@ class DatabaseSession:
         self._engine: AsyncEngine | None = None
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
         self._is_sqlite = self._backend.dialect_name == "sqlite"
-        # SQLite has no advisory locks, so single-flight and writer exclusion
-        # (see ``try_advisory_lock`` and ``process_lock``) use named in-process
-        # locks, shared by every ``DatabaseSession`` open on the same file.
-        self._process_locks = _sqlite_process_locks(config)
 
     @property
     def engine(self) -> AsyncEngine:
@@ -334,21 +256,8 @@ class DatabaseSession:
                 await sess.close()
 
     @asynccontextmanager
-    async def transaction(
-        self, *, max_wait_s: float | None = None
-    ) -> AsyncGenerator[AsyncSession, None]:
+    async def transaction(self) -> AsyncGenerator[AsyncSession, None]:
         """Yield a session inside a transaction that commits on clean exit.
-
-        ``max_wait_s`` caps how long opening the transaction may wait for the
-        SQLite write lock, for a caller with its own deadline. It lowers
-        ``busy_timeout`` for the ``BEGIN IMMEDIATE`` only, because cancelling the
-        await does not interrupt the driver thread blocked in SQLite's busy
-        handler: the rollback and cleanup queue behind it, so only the pragma
-        makes the wait end on time. A busy database then raises
-        :class:`DatabaseUnavailableError` like any other lock timeout. The
-        configured ``busy_timeout`` is restored once the lock is held. Ignored on
-        PostgreSQL, where waiting for a connection is cancellable (bound it with
-        the caller's own timeout).
 
         On IntegrityError (in the body or at commit): rolls back and raises
         DatabaseIntegrityError.
@@ -382,10 +291,7 @@ class DatabaseSession:
                     # timeout surfaces here as OperationalError and is mapped to
                     # DatabaseUnavailableError (and retried via run_in_transaction).
                     conn = await sess.connection()
-                    if max_wait_s is None:
-                        await conn.exec_driver_sql("BEGIN IMMEDIATE")
-                    else:
-                        await self._begin_immediate_within(conn, max_wait_s)
+                    await conn.exec_driver_sql("BEGIN IMMEDIATE")
                 yield sess
             except IntegrityError as exc:
                 await sess.rollback()
@@ -461,26 +367,6 @@ class DatabaseSession:
                         raise DatabaseDataError(str(exc)) from exc
                     raise
 
-    async def _begin_immediate_within(self, conn: AsyncConnection, max_wait_s: float) -> None:
-        """``BEGIN IMMEDIATE`` that waits at most *max_wait_s* for the write lock.
-
-        The lowered ``busy_timeout`` is put back as soon as the lock is held, or
-        when the attempt fails. A cancelled attempt (the caller's own timeout)
-        leaves the connection invalid and SQLAlchemy discards it, so there is
-        nothing to restore and the failed restore is ignored; the original
-        exception is what propagates.
-        """
-        configured = self._config.busy_timeout_ms
-        wait_ms = min(configured, max(1, math.ceil(max_wait_s * 1000)))
-        await conn.exec_driver_sql(f"PRAGMA busy_timeout={wait_ms}")
-        try:
-            await conn.exec_driver_sql("BEGIN IMMEDIATE")
-        except BaseException:
-            with contextlib.suppress(Exception):
-                await conn.exec_driver_sql(f"PRAGMA busy_timeout={configured}")
-            raise
-        await conn.exec_driver_sql(f"PRAGMA busy_timeout={configured}")
-
     @asynccontextmanager
     async def advisory_lock(self, key: int) -> AsyncGenerator[None, None]:
         """Hold a cross-process, **session-level** advisory lock for the block.
@@ -515,9 +401,7 @@ class DatabaseSession:
                 await _release_advisory_lock(conn, key)
 
     @asynccontextmanager
-    async def try_advisory_lock(
-        self, key: int | None = None, *, hashtext_name: str | None = None
-    ) -> AsyncGenerator[bool, None]:
+    async def try_advisory_lock(self, key: int) -> AsyncGenerator[bool, None]:
         """Try to take a cross-process, session-level advisory lock without waiting.
 
         Yields ``True`` when this caller holds the lock for the block and
@@ -532,81 +416,25 @@ class DatabaseSession:
         release). Two acquisitions from the same process use different
         connections, so they exclude each other just like two processes do.
 
-        Give exactly one of ``key`` (a 64-bit key, see ``advisory_lock_key``) or
-        ``hashtext_name``. The latter locks ``hashtext(name)``, the key space
-        of ``advisory_xact_lock(hashtext_name=...)``: a session-level and a
-        transaction-level lock on the same key exclude each other, so a block
-        holding this lock also keeps out writers that take the transaction
-        lock for the same name.
-
-        If the task is cancelled while the lock is being taken, the server may
-        already have granted it, so the connection is discarded (closing it
-        releases the lock) instead of going back to the pool holding it.
-
-        On SQLite there is one process per database, so the lock is a named
-        in-process one (see :meth:`process_lock`, which shares its name space):
-        a second holder of the same key or name gets ``False``. It is held for
-        the whole block, however many transactions the block opens, which is
-        what a refresh needs across its vendor call, where no SQLite
-        transaction is open. A writer that must wait for the holder takes
-        :meth:`process_lock` *before* opening its own transaction.
+        On SQLite there is one process per database, so this is a no-op that
+        always yields ``True``; callers that also need in-process exclusion
+        must hold their own ``asyncio.Lock``.
         """
-        if (key is None) == (hashtext_name is None):
-            raise ValueError("try_advisory_lock requires exactly one of key or hashtext_name")
         if self._is_sqlite:
-            name = f"name:{hashtext_name}" if hashtext_name is not None else f"key:{key}"
-            acquired = self._process_locks.try_acquire(name)
-            try:
-                yield acquired
-            finally:
-                if acquired:
-                    self._process_locks.release(name)
+            yield True
             return
         async with _connect_engine(self.engine) as raw:
             conn = await raw.execution_options(isolation_level="AUTOCOMMIT")
-            try:
-                if hashtext_name is not None:
-                    result = await conn.execute(
-                        text("SELECT pg_try_advisory_lock(hashtext(:name))"),
-                        {"name": hashtext_name},
-                    )
-                else:
-                    result = await conn.execute(
-                        text("SELECT pg_try_advisory_lock(:key)"), {"key": key}
-                    )
-                acquired = bool(result.scalar_one())
-            except BaseException:
-                await conn.invalidate()
-                raise
+            acquired = bool(
+                (
+                    await conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key})
+                ).scalar_one()
+            )
             try:
                 yield acquired
             finally:
                 if acquired:
-                    await _release_advisory_lock(conn, key, hashtext_name=hashtext_name)
-
-    @asynccontextmanager
-    async def process_lock(self, *, hashtext_name: str) -> AsyncGenerator[None, None]:
-        """Wait for the in-process lock that stands in for the advisory lock on SQLite.
-
-        For a writer of something a :meth:`try_advisory_lock` holder protects
-        across work that holds no SQLite transaction (a token refresh's vendor
-        call). Take it **before** opening the write transaction: SQLite's write
-        lock is taken at ``BEGIN IMMEDIATE``, and a writer that held it while
-        waiting here would deadlock a holder that needs it to finish.
-
-        A no-op on PostgreSQL, where the writer's transaction-scoped
-        ``pg_advisory_xact_lock`` on the same ``hashtext(name)`` already
-        excludes the session-level holder.
-        """
-        if not self._is_sqlite:
-            yield
-            return
-        name = f"name:{hashtext_name}"
-        await self._process_locks.acquire(name)
-        try:
-            yield
-        finally:
-            self._process_locks.release(name)
+                    await _release_advisory_lock(conn, key)
 
     async def run_in_transaction(
         self,

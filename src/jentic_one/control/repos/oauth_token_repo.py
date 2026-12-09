@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Literal
 
-from sqlalchemy import and_, or_, select, text, update
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jentic_one.control.core.schema.oauth_tokens import OAuthToken
@@ -29,11 +29,9 @@ class OAuthTokenRepository:
         Held by the broker's single-flight refresh and by any control write
         that drops the grant, so the two never interleave. On PostgreSQL this
         is ``pg_advisory_xact_lock`` (released at commit/rollback). On SQLite
-        it is a no-op: ``BEGIN IMMEDIATE`` orders the write transactions
-        themselves, but nothing spans the time between a refresh reading the
-        grant and writing it back. A refresh therefore saves through
-        :meth:`update_tokens_if_unchanged`, which refuses to overwrite a grant
-        that a reconnect replaced in between (it compares ``grant_version``).
+        it is a no-op: every write transaction opens with ``BEGIN IMMEDIATE``,
+        which already serialises the refresh transaction against the dropping
+        write across processes.
         """
         await advisory_xact_lock(session, hashtext_name=credential_id)
 
@@ -139,60 +137,8 @@ class OAuthTokenRepository:
         # revoked one (the derived `connected` flag reads `revoked_at`).
         row.revoked_at = None
         row.last_refreshed = datetime.now(UTC)
-        row.grant_version += 1
         await session.flush()
         return row
-
-    @staticmethod
-    async def update_tokens_if_unchanged(
-        session: AsyncSession,
-        credential_id: str,
-        *,
-        expected_row_id: str,
-        expected_grant_version: int,
-        encrypted_access_token: str,
-        encrypted_refresh_token: str | None = None,
-        expires_at: datetime | None = None,
-        scope: str | None = None,
-    ) -> bool:
-        """Merge refreshed tokens only while the row still holds the grant that was read.
-
-        A compare-and-swap for the broker refresh path: the update applies when
-        the row is the one the refresh started from (its ``id``, which is never
-        reused), its ``grant_version`` is unchanged and the grant is not
-        revoked, and bumps the version. The version changes when a reconnect or
-        another refresh replaces the grant, but not when key rotation
-        re-encrypts it, so a rotation overlapping a refresh does not cost the
-        refresh its new tokens. The row id covers a grant that was deleted and
-        created again meanwhile: the new row starts at version 0, so the
-        version alone could match. Returns ``False`` when nothing
-        matched: the grant was replaced or revoked, or the row is gone, and the
-        caller must discard the refreshed tokens. Merge semantics otherwise
-        match :meth:`update_tokens`.
-        """
-        values: dict[str, object] = {
-            "encrypted_access_token": encrypted_access_token,
-            "expires_at": expires_at,
-            "revoked_at": None,
-            "last_refreshed": datetime.now(UTC),
-            "grant_version": OAuthToken.grant_version + 1,
-        }
-        if encrypted_refresh_token is not None:
-            values["encrypted_refresh_token"] = encrypted_refresh_token
-        if scope is not None:
-            values["scope"] = scope
-        result = await session.execute(
-            update(OAuthToken)
-            .where(
-                OAuthToken.id == expected_row_id,
-                OAuthToken.credential_id == credential_id,
-                OAuthToken.grant_version == expected_grant_version,
-                OAuthToken.revoked_at.is_(None),
-            )
-            .values(**values)
-            .execution_options(synchronize_session=False)
-        )
-        return bool(result.rowcount)  # type: ignore[attr-defined]
 
     @staticmethod
     async def replace_grant(
@@ -220,7 +166,6 @@ class OAuthTokenRepository:
         row.app_registration_id = app_registration_id
         row.revoked_at = None
         row.last_refreshed = datetime.now(UTC)
-        row.grant_version += 1
         await session.flush()
         return row
 

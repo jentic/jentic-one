@@ -51,16 +51,8 @@ from jentic_one.shared.auth.permission_catalog import BROKER_EXECUTE_PERMISSION
 from jentic_one.shared.config import SecurityConfig
 from jentic_one.shared.crypto import DecryptionError, EncryptionService
 from jentic_one.shared.crypto.contexts import cookie_context, held_payload_context
-from jentic_one.shared.crypto.service import backend_name
-from jentic_one.shared.db.bounded import transaction_within_deadline
 from jentic_one.shared.db.connectivity import involves_database_error, redact_sql
 from jentic_one.shared.db.protocols import TransactionalDatabase
-from jentic_one.shared.deadline import (
-    bind_request_deadline,
-    deadline_expired,
-    ensure_not_expired,
-    within_encryption_deadline,
-)
 from jentic_one.shared.events import (
     MAX_EVENT_SUMMARY_FIELD_LEN,
     emit_event,
@@ -78,7 +70,7 @@ from jentic_one.shared.http.injection import (
     reset_current_cookie_scope,
     set_current_cookie_scope,
 )
-from jentic_one.shared.jobs.handlers import DispatchAbandonedError, JobResultPayload
+from jentic_one.shared.jobs.handlers import JobResultPayload
 from jentic_one.shared.jobs.hold import ENCRYPTED_PAYLOAD_KEY, INBOUND_COOKIE_PAYLOAD_KEY
 from jentic_one.shared.jobs.operation_payload import operation_from_job_payload
 from jentic_one.shared.jobs.protocols import (
@@ -204,7 +196,6 @@ class ExecutionHandler:
         *,
         executor: UpstreamExecutor,
         upstream_timeout_s: float = 30.0,
-        pre_dispatch_deadline_s: float = 0.0,
         credential_injector: CredentialInjector | None = None,
         egress: Any | None = None,
         security_config: SecurityConfig | None = None,
@@ -230,10 +221,6 @@ class ExecutionHandler:
         self._authorizer = execution_authorizer
         self._actor_status = actor_status
         self._timeout = upstream_timeout_s
-        # Budget for everything before the upstream send (opening the held payload and
-        # cookie, resolving and refreshing credentials). It starts when the worker picks
-        # the job up; the HTTP request's deadline died with that request. 0 means none.
-        self._pre_dispatch_deadline_s = pre_dispatch_deadline_s
         self._credential_injector = credential_injector
         self._egress = egress
         self._security_config = security_config or SecurityConfig()
@@ -265,13 +252,7 @@ class ExecutionHandler:
             return None, False
         context = cookie_context(execution_id=execution_id, job_id=job_id)
         try:
-            return (
-                await within_encryption_deadline(
-                    self._encryption.decrypt(blob, context=context),
-                    backend=backend_name(self._encryption),
-                ),
-                True,
-            )
+            return await self._encryption.decrypt(blob, context=context), True
         except DecryptionError:
             logger.error(
                 "queued_execution_cookie_undecryptable", job_id=job_id, reason="decryption_failed"
@@ -281,33 +262,12 @@ class ExecutionHandler:
     @staticmethod
     async def _job_execution_id(db: TransactionalDatabase, job_id: str) -> str | None:
         """Read ``jobs.execution_id`` for *job_id*; ``None`` when the column is NULL."""
-        async with transaction_within_deadline(db) as session:
+        async with db.transaction() as session:
             result = await session.execute(select(Job.execution_id).where(Job.id == job_id))
             value = result.scalar_one_or_none()
         return str(value) if value else None
 
     async def execute(
-        self,
-        job_id: str,
-        db: TransactionalDatabase,
-        *,
-        payload: dict[str, Any] | None = None,
-        created_by: str | None = None,
-        actor_type: str | None = None,
-        job_execution_id: str | _Unset | None = _UNSET,
-    ) -> JobResultPayload:
-        """Run one execution job under a fresh pre-dispatch deadline (see :meth:`_execute`)."""
-        with bind_request_deadline(self._pre_dispatch_deadline_s):
-            return await self._execute(
-                job_id,
-                db,
-                payload=payload,
-                created_by=created_by,
-                actor_type=actor_type,
-                job_execution_id=job_execution_id,
-            )
-
-    async def _execute(
         self,
         job_id: str,
         db: TransactionalDatabase,
@@ -367,14 +327,11 @@ class ExecutionHandler:
                 )
             try:
                 decrypted = json.loads(
-                    await within_encryption_deadline(
-                        self._encryption.decrypt(
-                            str(payload[ENCRYPTED_PAYLOAD_KEY]),
-                            context=held_payload_context(
-                                execution_id=encrypted_execution_id, job_id=job_id
-                            ),
+                    await self._encryption.decrypt(
+                        str(payload[ENCRYPTED_PAYLOAD_KEY]),
+                        context=held_payload_context(
+                            execution_id=encrypted_execution_id, job_id=job_id
                         ),
-                        backend=backend_name(self._encryption),
                     )
                 )
                 if not isinstance(decrypted, dict):
@@ -521,9 +478,6 @@ class ExecutionHandler:
         headers: dict[str, str] = _str_map(payload.get("headers")) or {}
         injection = _NO_INJECTION
         injected_defaults: dict[str, str] | None = None
-        # Fail plainly (and retryably) before injection when the budget is already
-        # gone; after injection, expiry is reported as an abandoned dispatch below.
-        ensure_not_expired()
         if self._credential_injector is not None and api_vendor:
             if identity is None:
                 # Unreachable while the constructor's wiring invariant holds
@@ -567,15 +521,6 @@ class ExecutionHandler:
             signing = injection.signing
             if injection.server_variables or injected_defaults:
                 upstream_url = await validate_upstream_url_async(upstream_url, self._egress)
-
-            # Last stop before the send. Credentials are already injected (and
-            # ``credential.accessed`` recorded), so expiry here is reported as an
-            # abandoned dispatch: the worker records it, and a re-claim does not
-            # mistake this run's credential access for a send.
-            if deadline_expired():
-                raise DispatchAbandonedError(
-                    "request deadline expired after credentials were prepared; nothing was sent"
-                )
 
             status = ExecutionStatus.COMPLETED
             http_status: int | None = None

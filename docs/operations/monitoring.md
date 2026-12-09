@@ -93,8 +93,7 @@ qualitative one, not just an ordering:
 `encryption.access_denied` is deduplicated rather than emitted per request: a
 refused encryption grant fails every request that needs it, so each process
 raises one requires-action event per backend, key label, purpose, surface and
-operation every 5 minutes. It belongs to no user, so org admins see it. The
-requests themselves still get `503 encryption_access_denied`.
+operation every 5 minutes. It belongs to no user, so org admins see it.
 
 `critical` is reserved to a single event type today,
 `execution.repeated_failure`: it emits `error` once an actor+credential+

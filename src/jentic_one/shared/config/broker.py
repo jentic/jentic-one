@@ -54,15 +54,7 @@ class BrokerResilienceConfig(BaseModel):
             "the transport client. Exceeding it returns 504 with a ``wait`` "
             "agent directive; 0 disables the budget. Size ABOVE upstream "
             "read timeouts so a single healthy slow attempt isn't pre-empted "
-            "by the envelope deadline. The same value separately bounds the "
-            "work before dispatch (decrypting credentials, OAuth token "
-            "refresh and its lock wait, encrypting held or queued payloads). "
-            "That budget starts when the broker begins handling the request and "
-            "starts again once a request body has been read, so upload time is "
-            "not counted; the async job worker applies it from when it picks a "
-            "job up. Running out there returns "
-            "503 ``encryption_unavailable`` if the time ran out waiting on the "
-            "encryption backend, otherwise 504; nothing is sent upstream."
+            "by the envelope deadline."
         ),
     )
     readiness_saturation_threshold: float = Field(

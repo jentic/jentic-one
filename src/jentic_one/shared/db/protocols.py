@@ -16,6 +16,4 @@ class TransactionalDatabase(Protocol):
     as an upstream call outside any transaction.
     """
 
-    def transaction(
-        self, *, max_wait_s: float | None = None
-    ) -> AbstractAsyncContextManager[AsyncSession]: ...
+    def transaction(self) -> AbstractAsyncContextManager[AsyncSession]: ...

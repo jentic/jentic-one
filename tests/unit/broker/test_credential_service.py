@@ -9,12 +9,9 @@ itself lives in ``test_injection.py`` (``inject_auth``).
 
 from __future__ import annotations
 
-import asyncio
-import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -42,16 +39,12 @@ from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.execution import ErrorOrigin
 from jentic_one.shared.broker.protocols import ConnectableRegistration
 from jentic_one.shared.config import (
-    ConfigError,
-    DatabaseConfig,
     VendorAuthConfig,
     VendorDeviceAuthorizationFlowConfig,
     VendorIdentityProbeConfig,
     VendorRegistryConfig,
 )
 from jentic_one.shared.crypto import DecryptionError
-from jentic_one.shared.db import DatabaseSession
-from jentic_one.shared.deadline import RequestDeadlineExpiredError, bind_request_deadline
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
 from jentic_one.shared.models.events import EventSeverity
@@ -80,7 +73,7 @@ def _ctx(
     ctx.config.vendors = vendors or VendorRegistryConfig()
 
     @asynccontextmanager
-    async def _noop_transaction(*, max_wait_s: float | None = None) -> Any:
+    async def _noop_transaction() -> Any:
         yield None
 
     ctx.admin_db.transaction = _noop_transaction
@@ -625,60 +618,6 @@ async def test_successful_inject_emits_one_audit_event(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
-async def test_a_busy_audit_database_cannot_outlast_the_deadline_before_dispatch(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """The credential-access audit must be written before dispatch, but waiting for a busy audit
-    database ends at the request deadline (not at the database's own ``busy_timeout``)."""
-    _patch_resolved(monkeypatch, _resolved())
-    monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.inject_auth",
-        AsyncMock(
-            return_value=MagicMock(
-                headers={"Authorization": "injected"}, query_params={}, cookies={}
-            )
-        ),
-    )
-    audit = AsyncMock(return_value="evt_1")
-    monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.emit_credential_access", audit
-    )
-    admin_db = DatabaseSession(
-        DatabaseConfig(backend="sqlite", path=str(tmp_path / "admin.db"), busy_timeout_ms=1000)
-    )
-    await admin_db.connect()
-    ctx = _ctx()
-    ctx.admin_db = admin_db
-    locked, release = asyncio.Event(), asyncio.Event()
-
-    async def _hold_write_lock() -> None:
-        async with admin_db.transaction():
-            locked.set()
-            await release.wait()
-
-    holder = asyncio.create_task(_hold_write_lock())
-    await locked.wait()
-    try:
-        started = time.monotonic()
-        with bind_request_deadline(0.01), pytest.raises(RequestDeadlineExpiredError):
-            await _service(ctx).inject(
-                api_vendor="stripe",
-                api_name="charges",
-                api_version="v1",
-                identity=_IDENTITY,
-                trace_id="ab" * 16,
-            )
-        elapsed = time.monotonic() - started
-    finally:
-        release.set()
-        await holder
-        await admin_db.close()
-
-    assert elapsed < 0.5  # bounded by the deadline, nowhere near the 1 s busy_timeout
-    audit.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("bad_trace_id", ["unknown", "00-" + "a" * 32 + "-" + "b" * 16 + "-01"])
 async def test_inject_with_invalid_trace_id_emits_uncorrelated_audit_event(
     monkeypatch: pytest.MonkeyPatch, bad_trace_id: str
@@ -984,64 +923,3 @@ async def test_not_provisioned_event_names_the_caller(monkeypatch: pytest.Monkey
     assert kwargs["type"] == "credential.not_provisioned"
     assert kwargs["actor_id"] == "agent_42"
     assert kwargs["created_by"] == "agent_42"
-
-
-@pytest.mark.asyncio
-async def test_no_auth_injection_never_reads_the_encryption_backend(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A no-auth credential works on a deployment that has no encryption keyset."""
-    _patch_resolved(
-        monkeypatch,
-        ResolvedCredential(
-            credential_id="cred_open",
-            name="open",
-            wire_type=CredentialType.NO_AUTH,
-            stored_type=StoredCredentialType.NO_AUTH,
-            provider="open",
-        ),
-    )
-    monkeypatch.setattr(
-        "jentic_one.broker.services.credentials.orchestrator.emit_credential_access",
-        AsyncMock(return_value="evt_1"),
-    )
-    ctx = _ctx()
-    type(ctx).encryption = property(  # no keyset: building the backend fails
-        lambda self: (_ for _ in ()).throw(ConfigError("entries must not be empty"))
-    )
-
-    result = await _service(ctx).inject(
-        api_vendor="open", api_name="api", api_version="v1", identity=_IDENTITY
-    )
-
-    assert result.headers == {}
-    assert result.credential_id == "cred_open"
-
-
-@pytest.mark.asyncio
-async def test_a_missing_keyset_never_leaves_an_unawaited_injection(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Building the backend fails before the injection call is created."""
-    _patch_resolved(monkeypatch, _resolved())
-    created: list[object] = []
-
-    async def _inject(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("must not run")
-
-    def _record(*args: Any, **kwargs: Any) -> Any:
-        coro = _inject(*args, **kwargs)
-        created.append(coro)
-        return coro
-
-    monkeypatch.setattr("jentic_one.broker.services.credentials.orchestrator.inject_auth", _record)
-    ctx = _ctx()
-    type(ctx).encryption = property(
-        lambda self: (_ for _ in ()).throw(ConfigError("entries must not be empty"))
-    )
-
-    with pytest.raises(ConfigError):
-        await _service(ctx).inject(
-            api_vendor="stripe", api_name="charges", api_version="v1", identity=_IDENTITY
-        )
-    assert created == []

@@ -71,7 +71,6 @@ const NOUN: Record<string, string> = {
 	provider_config: 'a provider config',
 	oauth_client: 'an OAuth client',
 	oauth_grant: 'an OAuth grant',
-	encryption_key: 'an encryption key',
 };
 
 /** Actions worth a second look — shown with a warning glyph. */

@@ -12,7 +12,6 @@ session that has no real backing is fine for these pure-logic unit tests.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import re
 from collections.abc import Iterator
@@ -28,14 +27,12 @@ from jentic_one.shared.config import EncryptionConfig
 from jentic_one.shared.crypto import EncryptionContext, LocalEncryptionService
 from jentic_one.shared.crypto.contexts import cookie_context
 from jentic_one.shared.db.errors import DatabaseIntegrityError, DatabaseUnavailableError
-from jentic_one.shared.deadline import RequestDeadlineExpiredError
 from jentic_one.shared.http.injection import (
     clear_upstream_cookie_scopes,
     get_current_cookie_scope,
     record_upstream_set_cookie,
 )
 from jentic_one.shared.jobs.execution_handler import ExecutionHandler
-from jentic_one.shared.jobs.handlers import DispatchAbandonedError
 from jentic_one.shared.jobs.hold import INBOUND_COOKIE_PAYLOAD_KEY
 from jentic_one.shared.jobs.protocols import (
     ActorAuthority,
@@ -1671,74 +1668,3 @@ async def test_handler_decrypts_the_cookie_under_the_job_row_context(
     assert encryption.contexts == [expected]
     assert executor.last_request is not None
     assert executor.last_request.headers == {"Cookie": "sid=agent"}
-
-
-class _SlowInjector(_FakeInjector):
-    """Injection that outlasts the pre-dispatch budget (a slow token refresh, say)."""
-
-    def __init__(self, injection: InjectedAuth, delay_s: float) -> None:
-        super().__init__(injection)
-        self._delay_s = delay_s
-        self.calls = 0
-
-    async def inject(self, **kwargs: Any) -> InjectedAuth:
-        self.calls += 1
-        await asyncio.sleep(self._delay_s)
-        return await super().inject(**kwargs)
-
-
-class _SlowAuthorizer(_FakeAuthorizer):
-    async def authorize(self, request: QueuedExecutionRequest) -> QueuedExecutionVerdict:
-        await asyncio.sleep(0.1)
-        return await super().authorize(request)
-
-
-async def test_deadline_spent_during_injection_abandons_the_dispatch() -> None:
-    """Expiry after injection sends nothing and is reported as an abandoned dispatch."""
-    upstream = UpstreamExecResult(status_code=200, body=b"{}", content_type=None, duration_ms=1)
-    executor = _RecordingExecutor(upstream)
-    injector = _SlowInjector(InjectedAuth(headers={}, query_params={}, cookies={}), delay_s=0.1)
-    handler = ExecutionHandler(
-        executor=executor,
-        credential_injector=injector,
-        execution_authorizer=_FakeAuthorizer(),
-        actor_status=_FakeActorStatus(),
-        pre_dispatch_deadline_s=0.05,
-    )
-
-    with pytest.raises(DispatchAbandonedError):
-        await handler.execute(
-            "job-slow-inject",
-            SessionScope(_FakeSession()),
-            payload=_payload(),
-            created_by="usr_test",
-            actor_type="user",
-        )
-
-    assert injector.calls == 1
-    assert executor.last_request is None
-
-
-async def test_deadline_spent_before_injection_fails_retryably_without_injecting() -> None:
-    upstream = UpstreamExecResult(status_code=200, body=b"{}", content_type=None, duration_ms=1)
-    executor = _RecordingExecutor(upstream)
-    injector = _SlowInjector(InjectedAuth(headers={}, query_params={}, cookies={}), delay_s=0)
-    handler = ExecutionHandler(
-        executor=executor,
-        credential_injector=injector,
-        execution_authorizer=_SlowAuthorizer(),
-        actor_status=_FakeActorStatus(),
-        pre_dispatch_deadline_s=0.05,
-    )
-
-    with pytest.raises(RequestDeadlineExpiredError):
-        await handler.execute(
-            "job-slow-auth",
-            SessionScope(_FakeSession()),
-            payload=_payload(),
-            created_by="usr_test",
-            actor_type="user",
-        )
-
-    assert injector.calls == 0
-    assert executor.last_request is None

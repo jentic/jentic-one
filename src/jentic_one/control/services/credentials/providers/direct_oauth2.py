@@ -52,15 +52,7 @@ from jentic_one.shared.crypto.contexts import (
     app_registration_client_secret_context,
     credential_client_secret_context,
 )
-from jentic_one.shared.crypto.service import EncryptionContext, backend_name
-from jentic_one.shared.db.errors import DatabaseUnavailableError
-from jentic_one.shared.deadline import (
-    RequestDeadlineExpiredError,
-    deadline_expired,
-    ensure_not_expired,
-    within_deadline,
-    within_encryption_deadline,
-)
+from jentic_one.shared.crypto.service import EncryptionContext
 
 # Re-exported for existing importers of these error types through
 # ``providers.direct_oauth2`` (they now live on the shared OAuth2 base).
@@ -294,15 +286,10 @@ class DirectOAuth2Provider(OAuth2Provider):
         *,
         token: OAuthTokenView,
     ) -> RefreshResult:
-        # Reading the client material and the refresh token can wait on the encryption
-        # backend. Bound both by the request deadline, and re-check it right before the
-        # vendor send: once the token endpoint is called, the rotation must run to the end.
-        backend = backend_name(ctx.encryption)
         client_id, token_url, client_secret = await self._resolve_client_material(
             ctx, credential_id=token.credential_id
         )
-        refresh_token_value = await within_encryption_deadline(token.decrypt(), backend=backend)
-        ensure_not_expired()
+        refresh_token_value = await token.decrypt()
 
         token_data = await self._refresh_token(
             token_url=token_url,
@@ -347,23 +334,11 @@ class DirectOAuth2Provider(OAuth2Provider):
         """
         # Read the rows in one short session and close it before decrypting: the
         # encryption backend can be slow, and on PostgreSQL a session left open
-        # across it holds a transaction open the whole time. Waiting for the
-        # database honours the request deadline, as a plain deadline expiry.
-        try:
-            client_id, token_url, encrypted_secret, secret_context = await within_deadline(
-                self._load_client_material(ctx, credential_id=credential_id)
-            )
-        except DatabaseUnavailableError:
-            if deadline_expired():
-                raise RequestDeadlineExpiredError(
-                    "request deadline expired while waiting for the database"
-                ) from None
-            raise
-
-        client_secret = await within_encryption_deadline(
-            ctx.encryption.decrypt(encrypted_secret, context=secret_context),
-            backend=backend_name(ctx.encryption),
+        # across it holds a transaction open the whole time.
+        client_id, token_url, encrypted_secret, secret_context = await self._load_client_material(
+            ctx, credential_id=credential_id
         )
+        client_secret = await ctx.encryption.decrypt(encrypted_secret, context=secret_context)
         return client_id, token_url, client_secret
 
     async def _load_client_material(

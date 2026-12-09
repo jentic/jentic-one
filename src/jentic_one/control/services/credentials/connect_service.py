@@ -257,11 +257,7 @@ class ConnectService:
             async with write as token_write:
                 result = await provider.complete_connect(self._ctx, state=state, callback=callback)
 
-                async with (
-                    # Taken before the transaction opens: see ``DatabaseSession.process_lock``.
-                    self._ctx.control_db.process_lock(hashtext_name=state.credential_id),
-                    self._ctx.control_db.transaction() as session,
-                ):
+                async with self._ctx.control_db.transaction() as session:
                     # Same lock as the broker refresh and a token_url edit, then
                     # re-check the endpoint: a cross-origin edit that committed
                     # while the code was being exchanged has moved the credential

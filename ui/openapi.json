@@ -4035,8 +4035,7 @@
           "oauth_client",
           "oauth_grant",
           "held_execution",
-          "oauth_app_registration",
-          "encryption_key"
+          "oauth_app_registration"
         ],
         "type": "string"
       },
@@ -6377,8 +6376,7 @@
               "created",
               "awaiting_app",
               "polling",
-              "connected",
-              "failed"
+              "connected"
             ],
             "examples": [
               "connected"
@@ -31785,8 +31783,7 @@
                     "created",
                     "awaiting_app",
                     "polling",
-                    "connected",
-                    "failed"
+                    "connected"
                   ],
                   "examples": [
                     "polling"

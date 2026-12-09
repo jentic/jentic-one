@@ -84,11 +84,10 @@ VARIANTS: dict[str, dict[str, str]] = {
     # Long TTLs so a measurement window never straddles a cache expiry (dbcost).
     "warm-cache": {"PERF_RESOLVE_TTL": "300", "PERF_TOOLKIT_TTL": "300", "PERF_RULE_TTL": "300"},
     # Encryption backend (O4): the fake backend through the perf hook, with
-    # injected latency on every operation, or failing decrypt.
+    # injected latency on every operation.
     "enc-fake": _fake_encryption(latency_ms=0),
     "enc-5ms": _fake_encryption(latency_ms=5),
     "enc-50ms": _fake_encryption(latency_ms=50),
-    "enc-unavailable": _fake_encryption(latency_ms=0, fail="unavailable"),
 }
 
 
@@ -154,20 +153,10 @@ def cases(env: PerfEnv) -> list[Case]:
         Case("noauth-post-small-cold-jwt", variant="cold-cache", caller="jwt", rates=(1, 10)),
         # Encryption backend (O4). The bearer case decrypts its stored secret on
         # every call, so it carries the backend's cost: enc-fake is the
-        # contract layer alone, enc-5ms / enc-50ms a slow backend, and
-        # enc-unavailable the 503 path (no upstream call, so no direct baseline).
+        # contract layer alone, enc-5ms / enc-50ms a slow backend.
         Case("bearer-post-small-enc-fake", vendor="perf-bearer", variant="enc-fake", rates=(10,)),
         Case("bearer-post-small-enc-5ms", vendor="perf-bearer", variant="enc-5ms", rates=(10,)),
         Case("bearer-post-small-enc-50ms", vendor="perf-bearer", variant="enc-50ms", rates=(10,)),
-        Case(
-            "bearer-post-small-enc-unavailable",
-            vendor="perf-bearer",
-            variant="enc-unavailable",
-            expect_status=503,
-            rates=(10,),
-            max_requests=200,
-            no_direct=True,
-        ),
         # respond-async: oha only sees time-to-202; completion is a Locust user.
         Case(
             "noauth-async-202",

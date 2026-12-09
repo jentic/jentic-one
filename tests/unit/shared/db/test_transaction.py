@@ -9,9 +9,6 @@ would surface from inside the transaction body in production — or from a
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -286,46 +283,3 @@ async def test_transaction_commit_failure_raises_and_never_commits_an_empty_retr
             assert rows.scalar_one() == 0
     finally:
         await db.close()
-
-
-async def _busy_timeouts(db: DatabaseSession, *, connections: int = 6) -> list[int]:
-    """``PRAGMA busy_timeout`` of every pooled connection (more are held than the pool keeps)."""
-    async with contextlib.AsyncExitStack() as stack:
-        conns = [await stack.enter_async_context(db.engine.connect()) for _ in range(connections)]
-        return [(await conn.exec_driver_sql("PRAGMA busy_timeout")).scalar_one() for conn in conns]
-
-
-async def test_transaction_max_wait_ends_a_busy_wait_early_and_restores_busy_timeout(
-    tmp_path: Path,
-) -> None:
-    """``max_wait_s`` shortens only the wait for the write lock, and only for that transaction."""
-    db = DatabaseSession(
-        DatabaseConfig(backend="sqlite", path=str(tmp_path / "busy.db"), busy_timeout_ms=1000)
-    )
-    await db.connect()
-    locked, release = asyncio.Event(), asyncio.Event()
-
-    async def hold_write_lock() -> None:
-        async with db.transaction():
-            locked.set()
-            await release.wait()
-
-    holder = asyncio.create_task(hold_write_lock())
-    await locked.wait()
-    try:
-        started = time.monotonic()
-        with pytest.raises(DatabaseUnavailableError):
-            async with db.transaction(max_wait_s=0.02):
-                raise AssertionError("the write lock is held elsewhere")
-        elapsed = time.monotonic() - started
-    finally:
-        release.set()
-        await holder
-
-    assert elapsed < 0.3  # the configured busy_timeout is 1 s
-    assert set(await _busy_timeouts(db)) == {1000}
-    # With the write lock free again the same call succeeds, and also restores the setting.
-    async with db.transaction(max_wait_s=0.02):
-        pass
-    assert set(await _busy_timeouts(db)) == {1000}
-    await db.close()

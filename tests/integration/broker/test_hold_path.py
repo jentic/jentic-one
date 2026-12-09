@@ -7,11 +7,9 @@ cap denial, and the ``execution.approval_requested`` event.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import AsyncGenerator
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import delete, select, update
@@ -25,19 +23,17 @@ from jentic_one.admin.core.schema.users import User
 from jentic_one.admin.repos.agent_repo import AgentRepository
 from jentic_one.admin.repos.held_execution_repo import HeldExecutionRepository
 from jentic_one.admin.repos.user_repo import UserRepository
-from jentic_one.broker.core.errors import ApprovalPendingLimitError, BrokerError
+from jentic_one.broker.core.errors import ApprovalPendingLimitError
 from jentic_one.broker.core.problem import broker_error_problem, status_for_broker_error
 from jentic_one.broker.core.schemas import ExecuteRequestContext
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
 from jentic_one.broker.services.execution.authorization import ExecutionAuthorization
-from jentic_one.broker.web.routers import execute as execute_router
 from jentic_one.broker.web.routers.execute import _handle_hold
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import RuleVerdict
 from jentic_one.shared.context import Context
-from jentic_one.shared.crypto import EncryptionContext, LocalEncryptionService
+from jentic_one.shared.crypto import EncryptionContext
 from jentic_one.shared.crypto.contexts import held_payload_context
-from jentic_one.shared.deadline import EncryptionDeadlineError, bind_request_deadline
 from jentic_one.shared.jobs.execution_handler import ExecutionHandler
 from jentic_one.shared.jobs.hold import (
     ENCRYPTED_PAYLOAD_KEY,
@@ -54,7 +50,6 @@ from jentic_one.shared.models import (
     StoredCredentialType,
 )
 from jentic_one.shared.models.events import EventType
-from jentic_one.testing.encryption import FakeBackendBehaviour, FakeEncryptionBackend
 
 pytestmark = pytest.mark.integration
 
@@ -468,84 +463,3 @@ async def test_the_worker_reads_the_held_payload_under_the_job_rows_execution_id
         await session.execute(update(Job).where(Job.id == job_id).values(execution_id=None))
 
     assert await _run() == held_payload_context(execution_id=None, job_id=job_id)
-
-
-async def test_a_slow_outer_payload_write_files_no_hold(
-    integration_context: Context, clean: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Encrypting the held payload is bounded; nothing is filed once the caller timed out."""
-    inner = integration_context.encryption
-    assert isinstance(inner, LocalEncryptionService)
-    slow = FakeEncryptionBackend(inner, FakeBackendBehaviour(latency_s=0.05))
-    monkeypatch.setattr(integration_context, "_encryption", slow)
-
-    with bind_request_deadline(0.01), pytest.raises(EncryptionDeadlineError):
-        await _handle_hold(
-            _request(_BODY), _ctx_req(), integration_context, _AGENT, _authorization()
-        )
-
-    async with integration_context.admin_db.session() as session:
-        jobs = (await session.execute(select(Job))).scalars().all()
-        events = (
-            (await session.execute(select(Event).where(Event.type.like("execution.approval_%"))))
-            .scalars()
-            .all()
-        )
-    assert jobs == []
-    assert events == []
-
-
-async def _route(
-    ctx: Context, inner: Any, monkeypatch: pytest.MonkeyPatch, *, deadline_s: float
-) -> BrokerError:
-    """Run the broker's web edge (``_handle``) around *inner* and return its problem."""
-    monkeypatch.setattr(execute_router, "_handle_within_deadline", inner)
-    resilience = ctx.config.broker.resilience.model_copy(update={"request_deadline_s": deadline_s})
-    broker = ctx.config.broker.model_copy(update={"resilience": resilience})
-    monkeypatch.setattr(ctx, "_config", ctx.config.model_copy(update={"broker": broker}))
-    with pytest.raises(BrokerError) as exc_info:
-        await execute_router._handle(
-            _request(_BODY),
-            "POST",
-            ctx,
-            _AGENT,
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
-            None,
-        )
-    return exc_info.value
-
-
-async def test_route_reports_a_slow_backend_as_encryption_unavailable(
-    integration_context: Context, clean: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    inner = integration_context.encryption
-    assert isinstance(inner, LocalEncryptionService)
-    slow = FakeEncryptionBackend(inner, FakeBackendBehaviour(latency_s=0.2))
-
-    async def handle(request: Request, _method: str, ctx: Context, *_a: Any) -> Any:
-        monkeypatch.setattr(ctx, "_encryption", slow)
-        return await _handle_hold(request, _ctx_req(), ctx, _AGENT, _authorization())
-
-    err = await _route(integration_context, handle, monkeypatch, deadline_s=0.02)
-    problem = broker_error_problem(err)
-    assert status_for_broker_error(err) == 503
-    assert problem["type"].endswith("encryption_unavailable")
-    assert err.directive is not None and err.directive.strategy == "wait"
-    assert err.pre_send is True
-
-
-async def test_route_reports_a_general_pre_dispatch_timeout_as_deadline_exceeded(
-    integration_context: Context, clean: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def handle(_request: Request, _method: str, ctx: Context, *_a: Any) -> Any:
-        await asyncio.sleep(0.05)  # credential resolution, a lock wait, ...
-        execute_router._ensure_predispatch_budget(ctx)
-        raise AssertionError("dispatch must not be reached")
-
-    err = await _route(integration_context, handle, monkeypatch, deadline_s=0.01)
-    assert status_for_broker_error(err) == 504
-    assert err.type == "deadline_exceeded"
-    assert err.directive is not None and err.directive.strategy == "wait"
-    assert err.pre_send is True
