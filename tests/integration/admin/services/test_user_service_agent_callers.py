@@ -201,6 +201,34 @@ async def test_agent_is_capped_by_owner_losing_org_admin(
         )
 
 
+async def test_agent_cannot_grant_baseline_permissions_its_owner_lacks(
+    integration_context: Context, make_user: MakeUser, make_agent: MakeAgent
+) -> None:
+    """The default agent baseline is not authority over people.
+
+    ``cap_agent_permissions`` lets an agent keep ``capabilities:execute`` even
+    when its owner lacks it; the guards must not let the agent hand it to a
+    user, least of all back to its own owner.
+    """
+    ctx = integration_context
+    owner = await make_user("ag-owner-baseline@test.local", {"users:write", "users:read"})
+    target = await make_user("ag-target-baseline@test.local", set())
+    agent = await make_agent(
+        "ag-baseline", owner, {"users:write", "users:read", "capabilities:execute"}
+    )
+    # A token claiming org:admin puts the users in scope; stored grants set the ceiling.
+    identity = _agent(agent, "org:admin")
+
+    async with ctx.admin_db.session() as session:
+        assert "capabilities:execute" not in await caller_effective(session, identity)
+
+    for user_id in (owner, target):
+        with pytest.raises(PermissionNotGrantableError):
+            await PermissionService(ctx).set_assigned(
+                user_id, ["users:write", "users:read", "capabilities:execute"], identity=identity
+            )
+
+
 async def test_caller_effective_for_agents(
     integration_context: Context, make_user: MakeUser, make_agent: MakeAgent
 ) -> None:

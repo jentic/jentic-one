@@ -39,7 +39,8 @@ async def caller_effective(session: Any, identity: Identity) -> set[str]:
       narrow, so the token adds nothing).
     - **Agent:** their ``actor_permission_grants`` capped by the owner's live
       user grants (``cap_agent_permissions``), the rule the token service
-      applies at mint time, then narrowed by the presented token's own
+      applies at mint time, then held to the owner's own effective set (see
+      :func:`_agent_effective`), then narrowed by the presented token's own
       permissions so a short-lived agent token with fewer permissions is
       respected. An ownerless agent is uncapped; a missing agent, or one
       whose owner is inactive or deleted, holds nothing (fails closed).
@@ -55,6 +56,15 @@ async def caller_effective(session: Any, identity: Identity) -> set[str]:
 
 
 async def _agent_effective(session: Any, agent_id: str) -> set[str]:
+    """An agent's authority over other users.
+
+    ``cap_agent_permissions`` keeps ``DEFAULT_AGENT_PERMISSIONS`` whatever the
+    owner holds: right for what the agent may *do*, wrong for what it may hand
+    to people. Used as a granting ceiling it would let an agent with
+    ``users:write`` give users (its owner included) baseline permissions the
+    owner could never grant. So an owned agent is also held to the owner's
+    own effective set; an ``org:admin`` owner already holds everything.
+    """
     found = await AgentRepository.get_with_owner_active(session, agent_id)
     if found is None:
         return set()
@@ -71,7 +81,10 @@ async def _agent_effective(session: Any, agent_id: str) -> set[str]:
         session, agent_id, actor_type=ActorType.AGENT
     )
     capped = cap_agent_permissions([g.permission for g in agent_grants], owner_effective)
-    return compute_effective(set(capped))
+    effective = compute_effective(set(capped))
+    if owner_effective is not None and ORG_ADMIN not in owner_effective:
+        effective &= owner_effective
+    return effective
 
 
 def ensure_not_deleted(user: User, action: str) -> None:
