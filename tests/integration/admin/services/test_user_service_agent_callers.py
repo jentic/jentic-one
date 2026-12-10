@@ -16,12 +16,12 @@ from jentic_one.admin.core.permissions import compute_effective
 from jentic_one.admin.core.schema.actor_permission_grants import ActorPermissionGrant
 from jentic_one.admin.core.schema.agents import Agent
 from jentic_one.admin.core.schema.audit import AuditEntry
+from jentic_one.admin.core.schema.invite_tokens import InviteToken
 from jentic_one.admin.core.schema.user_permission_grants import UserPermissionGrant
 from jentic_one.admin.core.schema.user_secrets import UserSecret
 from jentic_one.admin.core.schema.users import User
 from jentic_one.admin.repos import (
     ActorPermissionGrantRepository,
-    AgentRepository,
     UserPermissionGrantRepository,
     UserRepository,
 )
@@ -36,7 +36,7 @@ from jentic_one.admin.services.schemas.users import UserCreatePayload, UserUpdat
 from jentic_one.admin.services.user_service import UserService
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.context import Context
-from jentic_one.shared.models import ActorType, InviteState
+from jentic_one.shared.models import ActorStatus, ActorType, InviteState
 
 pytestmark = pytest.mark.integration
 
@@ -45,9 +45,27 @@ MakeAgent = Callable[..., Awaitable[str]]
 
 
 @pytest.fixture()
-async def make_user(integration_context: Context) -> AsyncGenerator[MakeUser, None]:
+async def created_users(integration_context: Context) -> AsyncGenerator[list[str], None]:
+    """Ids of users to remove after the test, however they were created."""
     ctx = integration_context
     created: list[str] = []
+
+    yield created
+
+    async with ctx.admin_db.transaction() as session:
+        for uid in created:
+            await session.execute(delete(AuditEntry).where(AuditEntry.target_id == uid))
+            await session.execute(delete(InviteToken).where(InviteToken.user_id == uid))
+            await session.execute(
+                delete(UserPermissionGrant).where(UserPermissionGrant.user_id == uid)
+            )
+            await session.execute(delete(UserSecret).where(UserSecret.user_id == uid))
+            await session.execute(delete(User).where(User.id == uid))
+
+
+@pytest.fixture()
+async def make_user(integration_context: Context, created_users: list[str]) -> MakeUser:
+    ctx = integration_context
 
     async def _make(email: str, permissions: set[str]) -> str:
         async with ctx.admin_db.transaction() as session:
@@ -67,39 +85,51 @@ async def make_user(integration_context: Context) -> AsyncGenerator[MakeUser, No
                     granted_by=None,
                     created_by="usr_test",
                 )
-        created.append(user.id)
+        created_users.append(user.id)
         return user.id
 
-    yield _make
-
-    async with ctx.admin_db.transaction() as session:
-        for uid in created:
-            await session.execute(delete(AuditEntry).where(AuditEntry.target_id == uid))
-            await session.execute(
-                delete(UserPermissionGrant).where(UserPermissionGrant.user_id == uid)
-            )
-            await session.execute(delete(UserSecret).where(UserSecret.user_id == uid))
-            await session.execute(delete(User).where(User.id == uid))
+    return _make
 
 
 @pytest.fixture()
-async def make_agent(integration_context: Context) -> AsyncGenerator[MakeAgent, None]:
+async def make_agent(
+    integration_context: Context, created_users: list[str]
+) -> AsyncGenerator[MakeAgent, None]:
+    """Create an agent, ``active`` unless ``status`` says otherwise.
+
+    ``owner_id=None`` makes an ownerless agent. Depends on ``created_users`` so
+    agents (which reference their owner) are removed before the users.
+    """
     ctx = integration_context
     created: list[str] = []
 
-    async def _make(name: str, owner_id: str, permissions: set[str]) -> str:
+    async def _make(
+        name: str,
+        owner_id: str | None,
+        permissions: set[str],
+        *,
+        status: ActorStatus = ActorStatus.ACTIVE,
+    ) -> str:
+        actor = owner_id or "usr_test"
         async with ctx.admin_db.transaction() as session:
-            agent = await AgentRepository.create(
-                session, name=name, owner_id=owner_id, registered_by=owner_id, created_by=owner_id
+            # Built directly: AgentRepository.create requires an owner.
+            agent = Agent(
+                name=name,
+                owner_id=owner_id,
+                registered_by=actor,
+                created_by=actor,
+                status=status,
             )
+            session.add(agent)
+            await session.flush()
             for permission in sorted(permissions):
                 await ActorPermissionGrantRepository.grant(
                     session,
                     actor_id=agent.id,
                     actor_type=ActorType.AGENT,
                     permission=permission,
-                    granted_by=owner_id,
-                    created_by=owner_id,
+                    granted_by=actor,
+                    created_by=actor,
                 )
         created.append(agent.id)
         return agent.id
@@ -108,6 +138,7 @@ async def make_agent(integration_context: Context) -> AsyncGenerator[MakeAgent, 
 
     async with ctx.admin_db.transaction() as session:
         for aid in created:
+            await session.execute(delete(AuditEntry).where(AuditEntry.actor_id == aid))
             await session.execute(
                 delete(ActorPermissionGrant).where(ActorPermissionGrant.actor_id == aid)
             )
@@ -124,7 +155,10 @@ def _agent(agent_id: str, *permissions: str) -> Identity:
 
 
 async def test_org_admin_agent_can_manage_users(
-    integration_context: Context, make_user: MakeUser, make_agent: MakeAgent
+    integration_context: Context,
+    make_user: MakeUser,
+    make_agent: MakeAgent,
+    created_users: list[str],
 ) -> None:
     ctx = integration_context
     owner = await make_user("ag-owner-admin@test.local", {"org:admin"})
@@ -144,12 +178,13 @@ async def test_org_admin_agent_can_manage_users(
     # Disable a user that has grants.
     await UserService(ctx).disable(target, identity=identity)
     # Create a user with org:admin.
-    await UserService(ctx).create(
+    created = await UserService(ctx).create(
         UserCreatePayload(
             email="ag-created@test.local", first_name="A", last_name="B", permissions=["org:admin"]
         ),
         identity=identity,
     )
+    created_users.append(created.user.id)
 
 
 async def test_non_admin_agent_is_held_to_its_ceiling(
@@ -251,3 +286,64 @@ async def test_caller_effective_for_agents(
         )
         # Unknown agent: nothing.
         assert await caller_effective(session, _agent("agt_missing", "org:admin")) == set()
+
+
+async def test_ownerless_agent_is_uncapped(
+    integration_context: Context, make_agent: MakeAgent
+) -> None:
+    """No owner, no owner ceiling: the agent's own grants (and the token) bound it."""
+    ctx = integration_context
+    agent = await make_agent("ag-ownerless", None, {"org:admin"})
+
+    async with ctx.admin_db.session() as session:
+        assert "org:admin" in await caller_effective(session, _agent(agent, "org:admin"))
+        narrow = await caller_effective(session, _agent(agent, "users:write"))
+        assert narrow == compute_effective({"users:write"})
+
+
+@pytest.mark.parametrize(
+    "status",
+    [ActorStatus.PENDING, ActorStatus.REJECTED, ActorStatus.DISABLED, ActorStatus.ARCHIVED],
+)
+async def test_non_active_agent_holds_nothing(
+    integration_context: Context,
+    make_user: MakeUser,
+    make_agent: MakeAgent,
+    status: ActorStatus,
+) -> None:
+    ctx = integration_context
+    owner = await make_user(f"ag-owner-{status.value}@test.local", {"org:admin"})
+    agent = await make_agent(f"ag-{status.value}", owner, {"org:admin"}, status=status)
+
+    async with ctx.admin_db.session() as session:
+        assert await caller_effective(session, _agent(agent, "org:admin")) == set()
+
+
+@pytest.mark.parametrize("owner_state", ["disabled", "deleted"])
+async def test_agent_of_inactive_owner_holds_nothing(
+    integration_context: Context,
+    make_user: MakeUser,
+    make_agent: MakeAgent,
+    owner_state: str,
+) -> None:
+    ctx = integration_context
+    owner = await make_user(f"ag-owner-{owner_state}@test.local", {"org:admin"})
+    target = await make_user(f"ag-target-{owner_state}@test.local", set())
+    agent = await make_agent(f"ag-owner-{owner_state}", owner, {"org:admin"})
+    identity = _agent(agent, "org:admin")
+
+    async with ctx.admin_db.transaction() as session:
+        if owner_state == "disabled":
+            await UserRepository.disable(session, owner)
+        else:
+            await UserRepository.mark_deleted(session, owner, email=f"deleted-{owner}@test.local")
+
+    async with ctx.admin_db.session() as session:
+        assert await caller_effective(session, identity) == set()
+    # Through the service guards too: an empty set may not change another user's email.
+    with pytest.raises(UserManagementForbiddenError):
+        await UserService(ctx).update(
+            target,
+            UserUpdatePayload(email=f"ag-target-{owner_state}-new@test.local"),
+            identity=identity,
+        )

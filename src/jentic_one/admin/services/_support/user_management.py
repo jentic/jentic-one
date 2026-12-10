@@ -25,7 +25,7 @@ from jentic_one.admin.services.errors import (
 from jentic_one.shared.auth.agent_permission_ceiling import cap_agent_permissions
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import RETIRED_PERMISSIONS
-from jentic_one.shared.models import ActorType
+from jentic_one.shared.models import ActorStatus, ActorType
 
 
 async def caller_effective(session: Any, identity: Identity) -> set[str]:
@@ -42,8 +42,9 @@ async def caller_effective(session: Any, identity: Identity) -> set[str]:
       applies at mint time, then held to the owner's own effective set (see
       :func:`_agent_effective`), then narrowed by the presented token's own
       permissions so a short-lived agent token with fewer permissions is
-      respected. An ownerless agent is uncapped; a missing agent, or one
-      whose owner is inactive or deleted, holds nothing (fails closed).
+      respected. An ownerless agent is uncapped; a missing agent, one that
+      is not ``active`` (pending, rejected, disabled, archived), or one
+      whose owner is inactive or deleted holds nothing (fails closed).
     - Any other actor type holds nothing.
     """
     if identity.actor_type == ActorType.USER:
@@ -69,7 +70,9 @@ async def _agent_effective(session: Any, agent_id: str) -> set[str]:
     if found is None:
         return set()
     agent, owner_active = found
-    if not owner_active:
+    # Token verification already refuses a non-active agent or owner; checking
+    # again here closes the window between that check and this transaction.
+    if agent.status != ActorStatus.ACTIVE or not owner_active:
         return set()
     owner_effective: set[str] | None = None
     if agent.owner_id is not None:

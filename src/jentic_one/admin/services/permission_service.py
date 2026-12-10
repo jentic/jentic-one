@@ -203,13 +203,12 @@ class PermissionService:
         re-submit unchanged without a 422. The retired string is stored
         as-is and grants nothing — Phase 6b sweeps it.
         """
-        granter_set = granter_effective
         for perm in permissions:
             if perm in RETIRED_PERMISSIONS:
                 continue
             if perm not in ALL_PERMISSIONS:
                 raise UnknownPermissionError(perm)
-            if perm == ORG_ADMIN and ORG_ADMIN not in granter_set:
+            if perm == ORG_ADMIN and ORG_ADMIN not in granter_effective:
                 raise OrgAdminGrantForbiddenError()
-            if perm not in granter_set:
+            if perm not in granter_effective:
                 raise PermissionNotGrantableError(perm)
