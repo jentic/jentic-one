@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
 
 from jentic_one.admin.core.permissions import (
     ALL_PERMISSIONS,
@@ -14,6 +13,7 @@ from jentic_one.admin.core.schema.users import User
 from jentic_one.admin.repos import UserPermissionGrantRepository, UserRepository
 from jentic_one.admin.scoping.filters import build_access_filters
 from jentic_one.admin.services._support.user_management import (
+    caller_effective,
     ensure_can_manage,
     ensure_not_deleted,
     ensure_not_last_active_admin,
@@ -132,13 +132,14 @@ class PermissionService:
             if user is None:
                 raise UserNotFoundError(user_id)
             permission_sets = await UserPermissionGrantRepository.get_permission_sets(
-                session, [user_id, granted_by]
+                session, [user_id]
             )
-            ensure_can_manage(user_id, identity, permission_sets)
+            effective = await caller_effective(session, identity)
+            ensure_can_manage(user_id, identity, permission_sets, effective)
             # Grants on a deleted row can never be exercised (delete is
             # terminal), so editing them would only write misleading audit.
             ensure_not_deleted(user, "change the permissions of")
-            await self.validate_grants(granted_by, permissions, session=session)
+            self.validate_grants(effective, permissions)
             if ORG_ADMIN in permission_sets[user_id] and ORG_ADMIN not in permissions:
                 await ensure_not_last_active_admin(session, user_id)
 
@@ -191,29 +192,18 @@ class PermissionService:
         self._ctx.invalidate_broker_caches(user_id=user_id)
         return [g.permission for g in grants]
 
-    async def validate_grants(
-        self,
-        granter_user_id: str,
-        permissions: list[str],
-        *,
-        session: Any | None = None,
-    ) -> None:
+    def validate_grants(self, granter_effective: set[str], permissions: list[str]) -> None:
         """Validate that all permissions exist and the granter can grant them.
+
+        ``granter_effective`` is the caller's implication-expanded effective
+        set from ``caller_effective`` (user or agent).
 
         ``RETIRED_PERMISSIONS`` members are accepted and skipped: a stored grant
         set written before a permission retirement (theme-5 Phase 5b) must
         re-submit unchanged without a 422. The retired string is stored
         as-is and grants nothing — Phase 6b sweeps it.
         """
-        if session is not None:
-            grants = await UserPermissionGrantRepository.get_grants_for_user(
-                session, granter_user_id
-            )
-            granter_set = compute_effective({g.permission for g in grants})
-        else:
-            granter_effective = await self.get_effective_for_user(granter_user_id)
-            granter_set = set(granter_effective.effective)
-
+        granter_set = granter_effective
         for perm in permissions:
             if perm in RETIRED_PERMISSIONS:
                 continue

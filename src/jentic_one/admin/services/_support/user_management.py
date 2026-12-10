@@ -11,14 +11,67 @@ from typing import Any
 
 from jentic_one.admin.core.permissions import ORG_ADMIN, compute_effective
 from jentic_one.admin.core.schema.users import User
-from jentic_one.admin.repos import UserRepository
+from jentic_one.admin.repos import (
+    ActorPermissionGrantRepository,
+    AgentRepository,
+    UserPermissionGrantRepository,
+    UserRepository,
+)
 from jentic_one.admin.services.errors import (
     LastActiveAdminError,
     UserDeletedError,
     UserManagementForbiddenError,
 )
+from jentic_one.shared.auth.agent_permission_ceiling import cap_agent_permissions
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import RETIRED_PERMISSIONS
+from jentic_one.shared.models import ActorType
+
+
+async def caller_effective(session: Any, identity: Identity) -> set[str]:
+    """The caller's live effective permissions, whatever kind of actor they are.
+
+    Stored grants are the authority, so a stale token cannot be wider than
+    what the caller holds now.
+
+    - **User:** their ``user_permission_grants``, exactly as the guards have
+      always read them (a user's login JWT is revoked when their grants
+      narrow, so the token adds nothing).
+    - **Agent:** their ``actor_permission_grants`` capped by the owner's live
+      user grants (``cap_agent_permissions``), the rule the token service
+      applies at mint time, then narrowed by the presented token's own
+      permissions so a short-lived agent token with fewer permissions is
+      respected. An ownerless agent is uncapped; a missing agent, or one
+      whose owner is inactive or deleted, holds nothing (fails closed).
+    - Any other actor type holds nothing.
+    """
+    if identity.actor_type == ActorType.USER:
+        grants = await UserPermissionGrantRepository.get_grants_for_user(session, identity.sub)
+        return compute_effective({g.permission for g in grants})
+    if identity.actor_type == ActorType.AGENT:
+        stored = await _agent_effective(session, identity.sub)
+        return stored & compute_effective(set(identity.permissions))
+    return set()
+
+
+async def _agent_effective(session: Any, agent_id: str) -> set[str]:
+    found = await AgentRepository.get_with_owner_active(session, agent_id)
+    if found is None:
+        return set()
+    agent, owner_active = found
+    if not owner_active:
+        return set()
+    owner_effective: set[str] | None = None
+    if agent.owner_id is not None:
+        owner_grants = await UserPermissionGrantRepository.get_grants_for_user(
+            session, agent.owner_id
+        )
+        owner_effective = compute_effective({g.permission for g in owner_grants})
+    agent_grants = await ActorPermissionGrantRepository.list_for_actor(
+        session, agent_id, actor_type=ActorType.AGENT
+    )
+    capped = cap_agent_permissions([g.permission for g in agent_grants], owner_effective)
+    return compute_effective(set(capped))
 
 
 def ensure_not_deleted(user: User, action: str) -> None:
@@ -32,7 +85,10 @@ def ensure_not_deleted(user: User, action: str) -> None:
 
 
 def ensure_can_manage(
-    target_user_id: str, identity: Identity, permission_sets: dict[str, set[str]]
+    target_user_id: str,
+    identity: Identity,
+    permission_sets: dict[str, set[str]],
+    caller_effective: set[str],
 ) -> None:
     """Check the caller may change the target's account status or permissions.
 
@@ -40,16 +96,14 @@ def ensure_can_manage(
     manage anyone. Otherwise the caller must already hold every permission the
     target holds — the same ceiling ``PermissionService.validate_grants``
     applies to granting — so a ``users:write`` holder cannot lock
-    out or strip a more privileged user. Like ``validate_grants``, the
-    caller's authority is their live stored grants, not the claims on the
-    presented token.
+    out or strip a more privileged user. ``caller_effective`` comes from
+    :func:`caller_effective` and covers user and agent callers alike.
 
     ``permission_sets`` maps user id -> directly-granted permissions and must
-    contain both the target and the caller.
+    contain the target.
     """
     if target_user_id == identity.sub:
         return
-    caller_effective = compute_effective(permission_sets.get(identity.sub, set()))
     if ORG_ADMIN in caller_effective:
         return
     target_assigned = permission_sets.get(target_user_id, set())
@@ -58,7 +112,7 @@ def ensure_can_manage(
 
 
 def ensure_can_change_email(
-    target_user_id: str, identity: Identity, permission_sets: dict[str, set[str]]
+    target_user_id: str, identity: Identity, caller_effective: set[str]
 ) -> None:
     """Check the caller may change the target's email address.
 
@@ -69,7 +123,7 @@ def ensure_can_change_email(
     """
     if target_user_id == identity.sub:
         return
-    if ORG_ADMIN not in compute_effective(permission_sets.get(identity.sub, set())):
+    if ORG_ADMIN not in caller_effective:
         raise UserManagementForbiddenError(
             target_user_id, f"Changing the email of user '{target_user_id}' requires org:admin"
         )
