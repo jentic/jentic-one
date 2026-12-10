@@ -303,6 +303,8 @@ def _serve() -> None:
             port=config.server.port,
             reload=True,
             factory=True,
+            # Keep uvicorn's lines on the app's handlers (see configure_logging).
+            log_config=None,
         )
         return
 
@@ -315,6 +317,8 @@ def _serve() -> None:
         app,
         host=config.server.host,
         port=config.server.port,
+        # Keep uvicorn's lines on the app's handlers (see configure_logging).
+        log_config=None,
     )
 
 
