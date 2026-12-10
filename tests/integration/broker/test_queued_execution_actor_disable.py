@@ -114,6 +114,9 @@ class _SpyInjector:
     def calls(self) -> int:
         return len(self.identities)
 
+    async def take_use(self, **_: Any) -> None:
+        return None
+
     async def inject(self, *, identity: Identity, **kwargs: Any) -> InjectedAuth:
         self.identities.append(identity)
         return InjectedAuth(headers={"X-Api-Key": _SECRET}, query_params={}, cookies={})

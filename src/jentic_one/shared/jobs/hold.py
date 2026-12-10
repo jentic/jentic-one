@@ -21,18 +21,20 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
+from jentic_one.admin.core.schema.agent_credential_bindings import AgentCredentialBinding
 from jentic_one.admin.core.schema.agents import Agent
 from jentic_one.admin.core.schema.held_executions import HeldExecution
 from jentic_one.admin.core.schema.job_results import JobResult
 from jentic_one.admin.core.schema.jobs import Job
 from jentic_one.admin.repos.audit_repo import AuditRepository
+from jentic_one.shared.auth.expiry import as_utc
 from jentic_one.shared.db.locks import advisory_xact_lock
 from jentic_one.shared.db.utils import db_now
 from jentic_one.shared.events import emit_event_best_effort, summary_label, summary_text
 from jentic_one.shared.models.actors import ActorType, Origin, actor_type_label_from_id
 from jentic_one.shared.models.audit import AuditAction, AuditTargetType
 from jentic_one.shared.models.events import EventSeverity, EventType
-from jentic_one.shared.models.held_executions import HeldExecutionState
+from jentic_one.shared.models.held_executions import HeldExecutionKind, HeldExecutionState
 from jentic_one.shared.models.jobs import JobKind, JobStatus
 
 if TYPE_CHECKING:
@@ -50,6 +52,7 @@ APPROVAL_DENIED_TYPE = "approval_denied"
 APPROVAL_EXPIRED_TYPE = "approval_expired"
 APPROVAL_REQUIRED_TYPE = "approval_required"
 APPROVAL_RESUME_FAILED_TYPE = "approval_resume_failed"
+APPROVAL_RENEWED_WITHOUT_RUN_TYPE = "approval_renewed_without_run"
 
 PROBLEM_CONTENT_TYPE = "application/problem+json"
 
@@ -79,6 +82,25 @@ _HELD_THEN_POLL = (
     "re-send the call."
 )
 
+#: What a denied or lapsed renewal means for the agent: it is the last ask.
+_RENEWAL_IS_FINAL = (
+    "If your owner denies this renewal, or nobody decides it before expires_at, you "
+    "cannot ask for renewal again: only your owner can renew your access, from the "
+    "console. "
+)
+
+#: What the agent is told with the 202 for a call held because its access ended.
+GRANT_RENEWAL_AGENT_DIRECTIVE = (
+    "Your access to this API has ended, so this call is held and your owner has been "
+    "asked to renew it. Most important: show the user the review_url, since they "
+    "cannot renew it without that link, and end your turn so they see it. "
+    + _RENEWAL_IS_FINAL
+    + "Do not call "
+    "get_execution_result until the user replies; then call it once with "
+    "held_execution_id. It waits up to 30 seconds (timeout, at most 30). If it is "
+    "still held, show the user the review_url again and end your turn again. Do not "
+    "re-send the call."
+)
 #: What the agent is told to do with a held 202. It is asked, once, to explain
 #: the call for the reviewer; the review link stays the first instruction.
 HELD_AGENT_DIRECTIVE = _HELD_SHOW_LINK + _HELD_ASK_REASON + _HELD_THEN_POLL
@@ -385,16 +407,153 @@ async def _pending_by_fingerprint(session: AsyncSession, fingerprint: str) -> He
 
 
 async def count_pending_by_agent(session: AsyncSession, agent_id: str) -> int:
-    """Number of pending approvals the agent holds."""
+    """Number of pending approvals the agent holds for its calls.
+
+    Renewal holds don't count: there is at most one per binding, and an agent
+    at its cap must still be able to tell its owner that its access ended.
+    """
     result = await session.execute(
         select(func.count())
         .select_from(HeldExecution)
         .where(
             HeldExecution.agent_id == agent_id,
             HeldExecution.state == APPROVAL_PENDING,
+            HeldExecution.kind == HeldExecutionKind.EXECUTION.value,
         )
     )
     return int(result.scalar_one() or 0)
+
+
+async def pending_renewal(
+    session: AsyncSession, *, agent_id: str, credential_id: str
+) -> HeldExecution | None:
+    """The binding's pending renewal hold, if one is waiting for review."""
+    result = await session.execute(
+        select(HeldExecution).where(
+            HeldExecution.agent_id == agent_id,
+            HeldExecution.credential_id == credential_id,
+            HeldExecution.kind == HeldExecutionKind.GRANT_RENEWAL.value,
+            HeldExecution.state == APPROVAL_PENDING,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def _granted_since(
+    session: AsyncSession, *, agent_id: str, credential_id: str
+) -> tuple[bool, datetime | None]:
+    """Whether the binding exists, and when it was last granted (renewed, or bound)."""
+    binding = (
+        await session.execute(
+            select(AgentCredentialBinding.renewed_at, AgentCredentialBinding.bound_at).where(
+                AgentCredentialBinding.agent_id == agent_id,
+                AgentCredentialBinding.credential_id == credential_id,
+            )
+        )
+    ).first()
+    if binding is None:
+        return False, None
+    return True, binding.renewed_at or binding.bound_at
+
+
+@dataclass(frozen=True, slots=True)
+class RefusedRenewal:
+    """The binding's last renewal hold that was denied or timed out."""
+
+    decided_at: datetime
+    timed_out: bool
+
+
+async def refused_renewal(
+    session: AsyncSession, *, agent_id: str, credential_id: str
+) -> RefusedRenewal | None:
+    """The last renewal denied, or timed out undecided, if not renewed since.
+
+    No decision in time means denied: a hold that lapsed (``expired``) stands
+    like one a reviewer denied. Either stands until the owner renews the
+    binding from the console: until then, no new renewal is filed for it. Only
+    a hold filed since the binding was last granted counts: one filed before a
+    console renewal and denied after it (cleared from the inbox, say) asked
+    about access that has been granted again since. (A pending hold that a
+    console renewal superseded is expired too, but was filed before that
+    renewal, so it does not count.)
+    """
+    exists, since = await _granted_since(session, agent_id=agent_id, credential_id=credential_id)
+    if not exists:
+        return None
+    stmt = (
+        select(HeldExecution.decided_at, HeldExecution.state)
+        .where(
+            HeldExecution.agent_id == agent_id,
+            HeldExecution.credential_id == credential_id,
+            HeldExecution.kind == HeldExecutionKind.GRANT_RENEWAL.value,
+            HeldExecution.state.in_((APPROVAL_DENIED, APPROVAL_EXPIRED)),
+            HeldExecution.decided_at.is_not(None),
+        )
+        .order_by(HeldExecution.decided_at.desc())
+        .limit(1)
+    )
+    if since is not None:
+        stmt = stmt.where(HeldExecution.created_at > since)
+    row = (await session.execute(stmt)).first()
+    if row is None:
+        return None
+    return RefusedRenewal(
+        decided_at=as_utc(row.decided_at), timed_out=row.state == APPROVAL_EXPIRED
+    )
+
+
+async def _retire_superseded_renewal(
+    session: AsyncSession, *, agent_id: str, credential_id: str
+) -> None:
+    """Expire the binding's pending renewal hold when it no longer stands for its end.
+
+    One filed before the binding was last granted asked about an end that a
+    console renewal has since lifted (it stays approvable while the binding is
+    live, to run its call); once the binding ends again, a new call files its
+    own renewal. One past its deadline but not yet swept is expired as the
+    sweep would. Either way it settles like a lapsed hold: its job fails with
+    ``approval_expired``, audited, with an event.
+    """
+    now = await db_now(session)
+    _, since = await _granted_since(session, agent_id=agent_id, credential_id=credential_id)
+    stale = HeldExecution.expires_at <= now
+    if since is not None:
+        stale = stale | (HeldExecution.created_at < since)
+    await _expire_pending(
+        session,
+        now=now,
+        where=[
+            HeldExecution.agent_id == agent_id,
+            HeldExecution.credential_id == credential_id,
+            HeldExecution.kind == HeldExecutionKind.GRANT_RENEWAL.value,
+            stale,
+        ],
+        reason="superseded: the access was renewed and has ended again, or the window lapsed",
+    )
+
+
+class RenewalPendingError(Exception):
+    """The binding already has a renewal waiting for review."""
+
+    def __init__(self, approval_id: str) -> None:
+        super().__init__(f"Renewal {approval_id} is already pending")
+        self.approval_id = approval_id
+
+
+class RenewalDeniedError(Exception):
+    """A renewal was denied or timed out, and the binding has not been renewed since.
+
+    ``timed_out`` tells a lapse (no decision before the hold's deadline) from
+    a reviewer's denial; both stand until the owner renews the binding.
+    """
+
+    def __init__(self, denied_at: datetime, *, timed_out: bool = False) -> None:
+        super().__init__(
+            f"Renewal {'timed out' if timed_out else 'denied'} at {denied_at.isoformat()}"
+        )
+        self.denied_at = denied_at
+        self.timed_out = timed_out
 
 
 #: Namespace of the per-agent advisory lock that serialises hold filing.
@@ -449,6 +608,7 @@ async def file_hold(
     payload: dict[str, Any],
     ttl_seconds: int,
     max_pending: int,
+    kind: HeldExecutionKind = HeldExecutionKind.EXECUTION,
 ) -> HoldOutcome:
     """File (or join) a hold inside the caller's admin-DB transaction.
 
@@ -461,6 +621,12 @@ async def file_hold(
     well, so two racing retries never produce two holds. The join and the cap
     run under a per-agent lock held to the end of the transaction, so
     concurrent filings cannot together exceed the cap.
+
+    A ``grant_renewal`` hold skips the cap. After the join, a binding that
+    already has a pending renewal raises :class:`RenewalPendingError`, and one
+    whose renewal a reviewer denied or that timed out undecided (and nobody
+    renewed since) raises :class:`RenewalDeniedError`: neither files a second
+    hold.
     """
     fingerprint = compute_execution_fingerprint(
         agent_id=agent_id,
@@ -473,14 +639,30 @@ async def file_hold(
         headers=headers,
         cookie=cookie,
     )
+    if kind == HeldExecutionKind.GRANT_RENEWAL:
+        # A renewal is a different hold from an Ask hold on the same request: it
+        # must not join one (the agent would get the renewal directive with no
+        # renewal to review), and the pending-fingerprint index would refuse it
+        # beside one. Salting the fingerprint keeps the two apart, while an
+        # identical retry of the renewal still joins the renewal.
+        fingerprint = hashlib.sha256(f"{fingerprint}\x00{kind.value}".encode()).hexdigest()
     await _lock_agent_holds(session, agent_id)
     existing = await _pending_by_fingerprint(session, fingerprint)
     if existing is not None:
         return await _joined(session, existing)
 
-    pending = await count_pending_by_agent(session, agent_id)
-    if pending >= max_pending:
-        raise PendingApprovalLimitError(pending, max_pending)
+    if kind == HeldExecutionKind.GRANT_RENEWAL:
+        await _retire_superseded_renewal(session, agent_id=agent_id, credential_id=credential_id)
+        waiting = await pending_renewal(session, agent_id=agent_id, credential_id=credential_id)
+        if waiting is not None:
+            raise RenewalPendingError(str(waiting.id))
+        refused = await refused_renewal(session, agent_id=agent_id, credential_id=credential_id)
+        if refused is not None:
+            raise RenewalDeniedError(refused.decided_at, timed_out=refused.timed_out)
+    else:
+        pending = await count_pending_by_agent(session, agent_id)
+        if pending >= max_pending:
+            raise PendingApprovalLimitError(pending, max_pending)
 
     # The database clock: the decide path and the expiry sweep compare
     # against it too, wherever they run.
@@ -510,6 +692,7 @@ async def file_hold(
                 request_fingerprint=fingerprint,
                 matched_rule_id=matched_rule_id,
                 state=APPROVAL_PENDING,
+                kind=kind.value,
                 expires_at=expires_at,
                 trace_id=trace_id,
                 created_by=agent_id,
@@ -518,9 +701,13 @@ async def file_hold(
             await session.flush()
     except IntegrityError:
         raced = await _pending_by_fingerprint(session, fingerprint)
-        if raced is None:
-            raise
-        return await _joined(session, raced)
+        if raced is not None:
+            return await _joined(session, raced)
+        if kind == HeldExecutionKind.GRANT_RENEWAL:
+            waiting = await pending_renewal(session, agent_id=agent_id, credential_id=credential_id)
+            if waiting is not None:
+                raise RenewalPendingError(str(waiting.id)) from None
+        raise
     return HoldOutcome(
         job_id=str(job.id),
         approval_id=str(approval.id),
@@ -556,11 +743,27 @@ def _approval_problem(
     return body
 
 
-def approval_denied_problem(approval_id: str, reason: str | None) -> dict[str, Any]:
-    """Result body for a held job a reviewer denied."""
+#: Appended to a denied or lapsed renewal hold's result: no second renewal is filed.
+_RENEWAL_CLOSED = (
+    ". While your access stays ended you cannot ask for renewal again: only your "
+    "owner can renew it, from the console. Tell the user, and do not re-send the call "
+    "until they have"
+)
+
+
+def approval_denied_problem(
+    approval_id: str, reason: str | None, *, renewal: bool = False
+) -> dict[str, Any]:
+    """Result body for a held job a reviewer denied.
+
+    For a ``grant_renewal`` hold (``renewal``) it says that the denial stands:
+    the agent cannot file another renewal until its owner renews the binding.
+    """
     detail = "A reviewer denied this held execution"
     if reason:
         detail = f"{detail}: {reason}"
+    if renewal:
+        detail += _RENEWAL_CLOSED
     return _approval_problem(
         type=APPROVAL_DENIED_TYPE,
         title="Execution approval denied",
@@ -570,12 +773,35 @@ def approval_denied_problem(approval_id: str, reason: str | None) -> dict[str, A
     )
 
 
-def approval_expired_problem(approval_id: str) -> dict[str, Any]:
-    """Result body for a held job whose approval window lapsed undecided."""
+def renewed_without_run_problem(approval_id: str) -> dict[str, Any]:
+    """Result body for a renewal hold whose reviewer re-granted access but dropped the call."""
+    return _approval_problem(
+        type=APPROVAL_RENEWED_WITHOUT_RUN_TYPE,
+        title="Access renewed; held call not run",
+        detail=(
+            "A reviewer re-granted this agent access but did not run the held call; "
+            "send it again if it is still needed"
+        ),
+        approval_id=approval_id,
+        state=APPROVAL_APPROVED,
+    )
+
+
+def approval_expired_problem(approval_id: str, *, renewal: bool = False) -> dict[str, Any]:
+    """Result body for a held job whose approval window lapsed undecided.
+
+    For a ``grant_renewal`` hold (``renewal``) it says that the lapse counts as
+    a denial while the access stays ended. (A renewal hold a console renewal
+    superseded is expired too; the access is live again then, so the
+    condition reads true either way.)
+    """
+    detail = "No reviewer decided this held execution before its approval expired"
+    if renewal:
+        detail += _RENEWAL_CLOSED
     return _approval_problem(
         type=APPROVAL_EXPIRED_TYPE,
         title="Execution approval expired",
-        detail="No reviewer decided this held execution before its approval expired",
+        detail=detail,
         approval_id=approval_id,
         state=APPROVAL_EXPIRED,
     )
@@ -658,12 +884,21 @@ async def expire_lapsed_approvals(session: AsyncSession, *, now: datetime | None
     """
     if now is None:
         now = await db_now(session)
+    return await _expire_pending(
+        session,
+        now=now,
+        where=[HeldExecution.expires_at <= now],
+        reason="approval window lapsed with no decision",
+    )
+
+
+async def _expire_pending(
+    session: AsyncSession, *, now: datetime, where: list[Any], reason: str
+) -> int:
+    """Expire the pending approvals matching ``where``: fail each job, audit, emit."""
     result = await session.execute(
         update(HeldExecution)
-        .where(
-            HeldExecution.state == APPROVAL_PENDING,
-            HeldExecution.expires_at <= now,
-        )
+        .where(HeldExecution.state == APPROVAL_PENDING, *where)
         .values(state=APPROVAL_EXPIRED, decided_at=now)
         .returning(
             HeldExecution.id,
@@ -672,16 +907,19 @@ async def expire_lapsed_approvals(session: AsyncSession, *, now: datetime | None
             HeldExecution.method,
             HeldExecution.path,
             HeldExecution.trace_id,
+            HeldExecution.kind,
         )
         .execution_options(synchronize_session=False)
     )
     expired = list(result.all())
     names = await _agent_names(session, {row.agent_id for row in expired})
-    for approval_id, job_id, agent_id, method, path, trace_id in expired:
+    for approval_id, job_id, agent_id, method, path, trace_id, kind in expired:
         await fail_held_job(
             session,
             job_id=job_id,
-            problem=approval_expired_problem(approval_id),
+            problem=approval_expired_problem(
+                approval_id, renewal=kind == HeldExecutionKind.GRANT_RENEWAL.value
+            ),
             error="approval expired",
         )
         actor_type = _filer_actor_type(agent_id)
@@ -696,7 +934,7 @@ async def expire_lapsed_approvals(session: AsyncSession, *, now: datetime | None
             after={"state": APPROVAL_EXPIRED.value},
             job_id=job_id,
             trace_id=trace_id,
-            reason="approval window lapsed with no decision",
+            reason=reason,
             origin=Origin.SYSTEM.value,
         )
         await emit_event_best_effort(

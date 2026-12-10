@@ -88,6 +88,7 @@ class _FakeInjector:
     def __init__(self, injection: InjectedAuth) -> None:
         self._injection = injection
         self.last_trace_id: str | None = None
+        self.last_use_key: str | None = None
         self.last_identity: Any = None
         self.last_allowed_credential_ids: Any = "unset"
         self.last_credential_id: str | None = None
@@ -115,6 +116,9 @@ class _FakeInjector:
         self.last_request_server_variables = request_server_variables
         self.last_server_variables_unresolved = server_variables_unresolved
         return self._injection
+
+    async def take_use(self, *, use_key: str | None = None, **_: Any) -> None:
+        self.last_use_key = use_key
 
 
 class _FakeAuthorizer:
@@ -1604,3 +1608,28 @@ async def test_handler_audit_failure_before_dispatch_propagates(error: Exception
         )
 
     assert executor.called is False
+
+
+async def test_the_job_id_is_the_use_key_so_a_retry_is_never_charged_twice() -> None:
+    """The binding's use is taken once per queued job, just before the call goes out."""
+    injector = _FakeInjector(
+        InjectedAuth(headers={}, query_params={}, cookies={}, credential_id="crd_charged")
+    )
+    handler = ExecutionHandler(
+        executor=_RecordingExecutor(
+            UpstreamExecResult(status_code=200, body=b"", content_type=None, duration_ms=1)
+        ),
+        credential_injector=injector,
+        execution_authorizer=_FakeAuthorizer(),
+        actor_status=_FakeActorStatus(),
+    )
+
+    await handler.execute(
+        "job_charged_once",
+        SessionScope(_FakeSession()),
+        payload=_payload(),
+        created_by="agt_abc123",
+        actor_type="agent",
+    )
+
+    assert injector.last_use_key == "job_charged_once"

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Response
+from jentic.problem_details import ProblemDetail
+from pydantic import BaseModel
 
 from jentic_one.auth.services.agent_auth_service import AgentAuthService
 from jentic_one.auth.services.agent_service import AgentService
@@ -12,6 +14,7 @@ from jentic_one.auth.services.schemas.agents import (
     AgentCreatePayload,
     AgentView,
     CredentialBindingView,
+    EndingSoonBindingView,
 )
 from jentic_one.auth.web.deps import get_agent_auth_service, get_agent_service
 from jentic_one.auth.web.schemas.agents import (
@@ -25,18 +28,27 @@ from jentic_one.auth.web.schemas.agents import (
     ApiKeyHistoryResponse,
     ApiKeyInfoResponse,
     ApiKeyResponse,
+    ApiLastUseResponse,
     ClaimRequest,
     CredentialBindingListResponse,
+    CredentialBindingPatchRequest,
     CredentialBindingResponse,
     CredentialBindRequest,
     DenyRequest,
+    DurationLimitResponse,
+    EndingSoonBindingListResponse,
+    EndingSoonBindingResponse,
+    GrantPolicyLimitsResponse,
     JwksUpdateRequest,
 )
+from jentic_one.shared.auth.grant_policy import UNSET, AfterExpiry, GrantEndReason
+from jentic_one.shared.auth.grant_renewal import GrantRenewalPolicy
 from jentic_one.shared.auth.identity import Identity
+from jentic_one.shared.context import Context
 from jentic_one.shared.models import ActorType
-from jentic_one.shared.web import get_current_identity
+from jentic_one.shared.web import get_ctx, get_current_identity
 from jentic_one.shared.web import openapi_examples as ex
-from jentic_one.shared.web.openapi_responses import conflict, not_found, with_responses
+from jentic_one.shared.web.openapi_responses import conflict, not_found, problem, with_responses
 
 router = APIRouter()
 
@@ -138,6 +150,65 @@ async def list_agents(
         data=[_agent_response(a) for a in page.data],
         has_more=page.has_more,
         next_cursor=page.next_cursor,
+    )
+
+
+@router.get(
+    "/agents/credentials:policy",
+    operation_id="getGrantPolicyLimits",
+    summary="Get the org's grant defaults and maximums",
+)
+async def get_grant_policy_limits(
+    identity: Identity = get_current_identity(),
+    ctx: Context = Depends(get_ctx),
+) -> GrantPolicyLimitsResponse:
+    """The org's defaults and maximums for new credential grants.
+
+    A default applies when a request creating a grant sets no
+    policy; a maximum refuses (422 `grant_policy_limit_exceeded`) anything
+    longer, or no limit at all, on every path that creates or renews one. The
+    console preselects the defaults and disables choices above a maximum.
+    Readable by any signed-in caller.
+    """
+    del identity
+    cfg = ctx.config.grant_expiry
+    return GrantPolicyLimitsResponse(
+        expires_in=DurationLimitResponse(default=cfg.default_expires_in, max=cfg.max_expires_in),
+        idle_period=DurationLimitResponse(default=cfg.default_idle_period, max=cfg.max_idle_period),
+        single_use_by_default=cfg.single_use_by_default,
+    )
+
+
+@router.get(
+    "/agents/credentials:ending-soon",
+    operation_id="listCredentialBindingsEndingSoon",
+    summary="List credential bindings ending soon",
+)
+async def list_credential_bindings_ending_soon(
+    identity: Identity = get_current_identity(required_permissions=["agents:read"]),
+    agent_svc: AgentService = Depends(get_agent_service),
+) -> EndingSoonBindingListResponse:
+    """List bindings that will reach their end date or idle limit soon.
+
+    Only bindings whose owner turned on the warning (`idle_warning`) and which
+    have not been suspended or ended, where either the end date is within the
+    next 48 hours (for a binding granted for 4 days or more) or the idle
+    deadline (`idle_expires_at`) is (for an idle limit of 4 days or more).
+    `ends_at` and `ending` give the nearer of the two. The same bindings get a
+    `credential_grant.expiring` or `credential_grant.idle_expiring` event, once
+    per end date or idle period. Soonest first. Scoped like the agents list: `org:admin` sees
+    every agent's bindings, anyone else their own agents'.
+    """
+    views = await agent_svc.list_bindings_ending_soon(identity=identity)
+    return EndingSoonBindingListResponse(data=[_ending_soon_response(v) for v in views])
+
+
+def _ending_soon_response(view: EndingSoonBindingView) -> EndingSoonBindingResponse:
+    return EndingSoonBindingResponse(
+        **_credential_binding_response(view).model_dump(),
+        agent_name=view.agent_name,
+        ends_at=view.ends_at,
+        ending="idle" if view.ending == GrantEndReason.IDLE else "end_date",
     )
 
 
@@ -416,6 +487,11 @@ async def replace_agent_permissions(
     return AgentPermissionsResponse(permissions=permissions)
 
 
+def _sent(body: BaseModel, name: str) -> Any:
+    """The field's value if the body sent it, else ``UNSET`` (absent is never read as null)."""
+    return getattr(body, name) if name in body.model_fields_set else UNSET
+
+
 def _credential_binding_response(view: CredentialBindingView) -> CredentialBindingResponse:
     return CredentialBindingResponse(
         id=view.id,
@@ -425,8 +501,29 @@ def _credential_binding_response(view: CredentialBindingView) -> CredentialBindi
         bound_at=view.bound_at,
         suspended=view.suspended,
         suspended_reason=view.suspended_reason,
+        expires_at=view.expires_at,
+        renewal_period=view.renewal_period,
+        expired=view.expired,
+        expired_reason=view.expired_reason,
+        max_idle_period=view.max_idle_period,
+        idle_expires_at=view.idle_expires_at,
+        renewed_at=view.renewed_at,
+        idle_warning=view.idle_warning,
+        after_expiry=AfterExpiry(view.after_expiry),
+        max_quota=view.max_quota,
+        quota_remaining=view.quota_remaining,
         rule_set_id=view.rule_set_id,
         serves=view.serves,
+        last_attempted_use_at=view.last_attempted_use_at,
+        last_used_by_api=[
+            ApiLastUseResponse(
+                api_vendor=u.api_vendor,
+                api_name=u.api_name,
+                api_version=u.api_version,
+                last_used_at=u.last_used_at,
+            )
+            for u in view.last_used_by_api
+        ],
     )
 
 
@@ -451,11 +548,12 @@ async def list_credentials(
     """List the credentials bound directly to an agent.
 
     Each binding names the credential, the API it serves, when it was bound,
-    whether it is `suspended` (and why), and any attached permission
-    `rule_set_id`. Credential secrets are never returned. Readable like
-    `GET /agents/{agent_id}`: by the agent itself, its owner, `org:admin`, and a
-    caller holding `agents:read` (implied by `agents:write`); 404 otherwise.
-    The list is not paginated.
+    whether it is `suspended` (and why), any attached permission
+    `rule_set_id`, and `last_attempted_use_at`: when the agent last attempted a
+    call through the credential (null if never). Credential secrets are never
+    returned. Readable like `GET /agents/{agent_id}`: by the agent itself, its
+    owner, `org:admin`, and a caller holding `agents:read` (implied by
+    `agents:write`); 404 otherwise. The list is not paginated.
     """
     bindings = await agent_svc.list_credentials(agent_id, identity=identity)
     return CredentialBindingListResponse(data=[_credential_binding_response(b) for b in bindings])
@@ -473,7 +571,10 @@ async def list_credentials(
             "(`credential_not_found`)"
         ),
         conflict(
-            "The same credential is already bound to this agent (`credential_binding_conflict`)"
+            "The same credential is already bound to this agent "
+            "(`credential_binding_conflict`), or an agent binding itself already holds a "
+            "suspended (`credential_binding_suspended`) or expired "
+            "(`credential_binding_expired`) binding for an API the credential serves"
         ),
     ),
 )
@@ -490,11 +591,189 @@ async def bind_credential(
     must be able to see the agent and must own the credential (or hold
     `org:admin`). A credential that does not exist or that the caller does
     not own returns 404; binding the same credential twice returns 409
-    (`credential_binding_conflict`).
+    (`credential_binding_conflict`). An agent binding itself is refused with
+    409 while it holds a suspended (`credential_binding_suspended`) or expired
+    (`credential_binding_expired`) binding for an API the credential also
+    serves: only the operator lifts that cut-off, and a second binding would
+    route around it (suspension is reported first). An optional `expires_in`
+    (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+    ends the binding then; omit both for a binding that never expires. The
+    binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+    by default, or the time from now to `expires_at`. An agent binding itself
+    while it holds a live, limited binding for an API the credential also
+    serves is held within it: a limit it leaves out takes the tighter of the
+    existing one and the org default, and an end date or idle limit it sets
+    looser than the existing one (or "none" beside one) is refused with 422
+    (`grant_policy_limit_exceeded`). Beside a binding with a use count it is
+    refused outright (422 on `max_quota`): a second binding's uses would add
+    to it, so the agent asks its owner with a connection request instead.
     Returns the new binding.
     """
     binding = await agent_svc.bind_credential(
-        agent_id, credential_id=body.credential_id, identity=identity
+        agent_id,
+        credential_id=body.credential_id,
+        # A limit left out of the body is unset: with none set, the org's
+        # default policy applies.
+        expires_at=_sent(body, "expires_at"),
+        expires_in=_sent(body, "expires_in"),
+        renewal_period=_sent(body, "renewal_period"),
+        max_idle_period=_sent(body, "max_idle_period"),
+        idle_warning=body.idle_warning,
+        after_expiry=body.after_expiry,
+        max_quota=_sent(body, "max_quota"),
+        identity=identity,
+    )
+    return _credential_binding_response(binding)
+
+
+@router.patch(
+    "/agents/{agent_id}/credentials/{credential_id}",
+    status_code=200,
+    operation_id="updateAgentCredentialBinding",
+    summary="Edit a credential binding's limits",
+    responses=with_responses(
+        not_found(
+            "No binding exists (`credential_binding_not_found`), the agent is not "
+            "visible to the caller (`actor_not_found`), or the credential is not "
+            "owned by the caller (`credential_not_found`)"
+        ),
+        conflict(
+            "The binding has ended and the body would not revive it "
+            "(`credential_binding_still_expired`; `expired_reason` names the limit still "
+            "reached). Nothing is written."
+        ),
+        {
+            403: {
+                "description": (
+                    "The caller is the agent itself (`credential_binding_self_renewal`, with a "
+                    "`prompt_human` directive), or lacks the permission"
+                ),
+                "model": ProblemDetail,
+            }
+        },
+    ),
+)
+async def update_credential_binding(
+    agent_id: AgentIdPath,
+    credential_id: CredentialIdPath,
+    body: CredentialBindingPatchRequest,
+    identity: Identity = get_current_identity(required_permissions=["agents:write"]),
+    agent_svc: AgentService = Depends(get_agent_service),
+) -> CredentialBindingResponse:
+    """Change exactly the limits sent; restarting a grant is `:renew`.
+
+    A field left out is never touched, capped or defaulted; `null` clears
+    `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+    `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+    now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+    left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+    date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+    requires, is 422 `grant_policy_limit_exceeded`.
+
+    PATCH never changes `renewed_at`, the idle clock, `suspended` or
+    `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+    that is live afterwards returns 200, including when this write ends it (a
+    shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+    A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+    `quota_remaining` on an ended binding that stays ended is 409
+    `credential_binding_still_expired` (`expired_reason` says which limit), and an
+    empty body on an ended binding is the same 409, since nothing in it revives
+    the binding: use `POST …:renew`. A body setting only `idle_warning`,
+    `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+    `expired: true`. Everything is checked and written in one transaction, so a
+    refused PATCH writes nothing.
+
+    It takes the same checks as `:resume`: the caller must own the credential (or
+    hold `org:admin`) as well as see the agent. An agent cannot edit its own
+    binding (403 `credential_binding_self_renewal`). Audited; broker caches are
+    invalidated, so a shortened deadline is checked on every broker. A separate
+    broker may cache a denial until its binding-cache TTL elapses. Returns the
+    binding.
+    """
+    binding = await agent_svc.update_credential_binding(
+        agent_id,
+        credential_id=credential_id,
+        identity=identity,
+        change=GrantRenewalPolicy(
+            expires_at=_sent(body, "expires_at"),
+            expires_in=_sent(body, "expires_in"),
+            renewal_period=_sent(body, "renewal_period"),
+            max_idle_period=_sent(body, "max_idle_period"),
+            idle_warning=_sent(body, "idle_warning"),
+            max_quota=_sent(body, "max_quota"),
+            quota_remaining=_sent(body, "quota_remaining"),
+            after_expiry=_sent(body, "after_expiry"),
+        ),
+    )
+    return _credential_binding_response(binding)
+
+
+@router.post(
+    "/agents/{agent_id}/credentials/{credential_id}:renew",
+    status_code=200,
+    operation_id="renewAgentCredentialBinding",
+    summary="Renew a credential binding",
+    responses=with_responses(
+        not_found(
+            "No binding exists (`credential_binding_not_found`), the agent is not "
+            "visible to the caller (`actor_not_found`), or the credential is not "
+            "owned by the caller (`credential_not_found`)"
+        ),
+        conflict(
+            "The binding is suspended (`credential_binding_suspended`; use `:resume`), or "
+            "its end date has passed and it has no `renewal_period` to move it by "
+            "(`credential_binding_no_renewal_period`; PATCH `expires_at` or `renewal_period`). "
+            "Nothing is written."
+        ),
+        {
+            422: problem(
+                "The binding's `renewal_period` is longer than the org's current "
+                "`max_expires_in` (`grant_policy_limit_exceeded`): PATCH a shorter "
+                "`renewal_period`, then renew. Nothing is written."
+            )
+        },
+        {
+            403: {
+                "description": (
+                    "The caller is the agent itself (`credential_binding_self_renewal`, with a "
+                    "`prompt_human` directive), or lacks the permission"
+                ),
+                "model": ProblemDetail,
+            }
+        },
+    ),
+)
+async def renew_credential_binding(
+    agent_id: AgentIdPath,
+    credential_id: CredentialIdPath,
+    identity: Identity = get_current_identity(required_permissions=["agents:write"]),
+    agent_svc: AgentService = Depends(get_agent_service),
+) -> CredentialBindingResponse:
+    """Restart a binding's grant: the one action that does. Takes no body.
+
+    In one transaction: `renewed_at` becomes now (restarting the idle clock),
+    `quota_remaining` is restored to `max_quota`, and, when `renewal_period` is
+    set, `expires_at` becomes the later of its current value and now plus
+    `renewal_period`. Renewing never shortens a grant, so a binding that a PATCH
+    extended to 90 days keeps its 90 days. Calling it again is safe: each call
+    restarts the grant from now.
+
+    If the org has lowered `max_expires_in` below the binding's `renewal_period`,
+    the renewal is refused (422 `grant_policy_limit_exceeded`) and nothing is
+    written, rather than granting less than the period says: PATCH a shorter
+    `renewal_period`, then renew.
+
+    It never changes `suspended`: a suspended binding is 409
+    `credential_binding_suspended` (use `:resume`), since a 200 would read as
+    "works again" while the broker still refuses every call. A binding whose end
+    date has passed and that has no `renewal_period` is 409
+    `credential_binding_no_renewal_period`: PATCH `expires_at` or
+    `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
+    renew its own binding (403 `credential_binding_self_renewal`). Audited; broker
+    caches are invalidated. Returns the binding.
+    """
+    binding = await agent_svc.renew_credential(
+        agent_id, credential_id=credential_id, identity=identity
     )
     return _credential_binding_response(binding)
 
@@ -508,7 +787,8 @@ async def bind_credential(
         not_found(
             "The agent is not visible to the caller (`actor_not_found`), or a "
             "missing binding (`credential_binding_not_found`) — also returned when "
-            "an agent tries to purge its own binding, which it may only suspend"
+            "an agent tries to purge its own binding, which it may only suspend "
+            "(even with `org:admin`)"
         )
     ),
 )
@@ -534,7 +814,7 @@ async def unbind_credential(
     `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
     With `purge=true` the binding and its inline permission rules are deleted
     outright, so a later re-bind starts from deny-all. An agent may suspend
-    its own binding but not purge it. Both modes are audited. Returns 204; a
+    its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
     missing binding returns 404.
     """
     await agent_svc.unbind_credential(
@@ -552,8 +832,8 @@ async def unbind_credential(
         not_found(
             "No binding exists (`credential_binding_not_found`), the agent is not "
             "visible to the caller (`actor_not_found`), or the credential is not "
-            "owned by the caller — including an agent resuming its own binding "
-            "(`credential_not_found`)"
+            "owned by the caller — including an agent resuming its own binding, "
+            "even one holding `org:admin` (`credential_not_found`)"
         )
     ),
 )
