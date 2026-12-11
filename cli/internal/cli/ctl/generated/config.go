@@ -206,6 +206,9 @@ type AuthConfig struct {
 	// default build mints none.
 	ClaimTtlSeconds int `json:"claim_ttl_seconds" yaml:"claim_ttl_seconds" mapstructure:"claim_ttl_seconds"`
 
+	// Federation corresponds to the JSON schema field "federation".
+	Federation *FederationConfig `json:"federation,omitempty,omitzero" yaml:"federation,omitempty" mapstructure:"federation,omitempty"`
+
 	// ES256 keys for signing OIDC ID tokens. The first entry signs; every entry is
 	// published in the JWKS, so append the next key and later move it first to
 	// rotate. The local-dev key is rejected in production.
@@ -1565,6 +1568,148 @@ func (j *EntitlementConfig) UnmarshalJSON(value []byte) error {
 		plain.Region = "us-east-1"
 	}
 	*j = EntitlementConfig(plain)
+	return nil
+}
+
+// Workload identity federation: a dedicated OIDC issuer for outbound federation
+// tokens.
+//
+// Off by default. When on, an in-process extension can mint short-lived
+// tokens (“jentic_one.shared.auth.federation.mint_federation_token“) that a
+// relying party such as a cloud provider's STS trusts through this issuer's
+// discovery document and JWKS. The issuer and its keys are separate from the
+// login issuer and “auth.id_signing“: a login ID token is never a
+// federation token.
+type FederationConfig struct {
+	// The ``aud`` values a caller may request; any other is refused. Accepts a YAML
+	// list or a comma-separated string. Must not be empty when enabled.
+	AllowedAudiences []string `json:"allowed_audiences,omitempty,omitzero" yaml:"allowed_audiences,omitempty" mapstructure:"allowed_audiences,omitempty"`
+
+	// Enable federation token minting and, with ``auth.federation.serve_discovery``,
+	// the issuer's discovery and JWKS routes (both answer a plain 404 when off).
+	Enabled bool `json:"enabled,omitempty,omitzero" yaml:"enabled,omitempty" mapstructure:"enabled,omitempty"`
+
+	// Federation issuer URL (``https://``, a path allowed, no query, fragment or
+	// trailing slash), stamped as ``iss``. Required when enabled. With
+	// ``serve_discovery`` its path must be ``/federation/<name>``.
+	Issuer string `json:"issuer,omitempty,omitzero" yaml:"issuer,omitempty" mapstructure:"issuer,omitempty"`
+
+	// Longest lifetime (seconds) of a minted federation token (60 to 3600).
+	MaxTtlSeconds int `json:"max_ttl_seconds" yaml:"max_ttl_seconds" mapstructure:"max_ttl_seconds"`
+
+	// EC P-256 public keys published in the federation JWKS, so the serving process
+	// holds no private key. A ``kid`` also in ``signing`` must carry the same key.
+	Published []FederationPublishedKeyConfig `json:"published,omitempty,omitzero" yaml:"published,omitempty" mapstructure:"published,omitempty"`
+
+	// Serve ``<issuer>/.well-known/openid-configuration`` and ``<issuer>/jwks.json``
+	// from this process (auth surface). Off: publish them as static files
+	// (``jentic-one federation-documents``).
+	ServeDiscovery bool `json:"serve_discovery,omitempty,omitzero" yaml:"serve_discovery,omitempty" mapstructure:"serve_discovery,omitempty"`
+
+	// Name of the registered federation signer (``register_federation_signer``).
+	// ``pem`` signs with ``signing``. An unknown name fails at startup.
+	Signer string `json:"signer" yaml:"signer" mapstructure:"signer"`
+
+	// EC P-256 private keys for the ``pem`` signer; the first entry signs. Set only
+	// on the process that mints tokens. Their public halves are published too.
+	Signing []FederationSigningKeyConfig `json:"signing,omitempty,omitzero" yaml:"signing,omitempty" mapstructure:"signing,omitempty"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *FederationConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	type Plain FederationConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	if v, ok := raw["enabled"]; !ok || v == nil {
+		plain.Enabled = false
+	}
+	if v, ok := raw["issuer"]; !ok || v == nil {
+		plain.Issuer = ""
+	}
+	if v, ok := raw["max_ttl_seconds"]; !ok || v == nil {
+		plain.MaxTtlSeconds = 900
+	}
+	if 3600 < plain.MaxTtlSeconds {
+		return fmt.Errorf("field %s: must be <= %v", "max_ttl_seconds", 3600)
+	}
+	if 60 > plain.MaxTtlSeconds {
+		return fmt.Errorf("field %s: must be >= %v", "max_ttl_seconds", 60)
+	}
+	if v, ok := raw["serve_discovery"]; !ok || v == nil {
+		plain.ServeDiscovery = false
+	}
+	if v, ok := raw["signer"]; !ok || v == nil {
+		plain.Signer = "pem"
+	}
+	*j = FederationConfig(plain)
+	return nil
+}
+
+// A public EC P-256 key published in the federation JWKS without its private half.
+type FederationPublishedKeyConfig struct {
+	// Key id of the published key in the federation JWKS (``[a-zA-Z0-9_-]+``).
+	Kid string `json:"kid" yaml:"kid" mapstructure:"kid"`
+
+	// PEM-encoded (SubjectPublicKeyInfo) EC P-256 public key.
+	PublicPem string `json:"public_pem" yaml:"public_pem" mapstructure:"public_pem"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *FederationPublishedKeyConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["kid"]; raw != nil && !ok {
+		return fmt.Errorf("field kid in FederationPublishedKeyConfig: required")
+	}
+	if _, ok := raw["public_pem"]; raw != nil && !ok {
+		return fmt.Errorf("field public_pem in FederationPublishedKeyConfig: required")
+	}
+	type Plain FederationPublishedKeyConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	*j = FederationPublishedKeyConfig(plain)
+	return nil
+}
+
+// A private EC P-256 key the built-in “pem“ signer signs federation tokens with.
+type FederationSigningKeyConfig struct {
+	// Key id stamped in the ``kid`` header of federation tokens signed with this key
+	// and published in the federation JWKS (``[a-zA-Z0-9_-]+``).
+	Kid string `json:"kid" yaml:"kid" mapstructure:"kid"`
+
+	// PEM-encoded EC P-256 private key (ES256). Set it only on the process that mints
+	// federation tokens; never reuse an ``auth.id_signing`` key.
+	PrivateKeyPem string `json:"private_key_pem" yaml:"private_key_pem" mapstructure:"private_key_pem"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (j *FederationSigningKeyConfig) UnmarshalJSON(value []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(value, &raw); err != nil {
+		return err
+	}
+	if _, ok := raw["kid"]; raw != nil && !ok {
+		return fmt.Errorf("field kid in FederationSigningKeyConfig: required")
+	}
+	if _, ok := raw["private_key_pem"]; raw != nil && !ok {
+		return fmt.Errorf("field private_key_pem in FederationSigningKeyConfig: required")
+	}
+	type Plain FederationSigningKeyConfig
+	var plain Plain
+	if err := json.Unmarshal(value, &plain); err != nil {
+		return err
+	}
+	*j = FederationSigningKeyConfig(plain)
 	return nil
 }
 

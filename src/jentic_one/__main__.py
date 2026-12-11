@@ -10,6 +10,7 @@ import json
 import os
 import sys
 from getpass import getpass
+from pathlib import Path
 
 import structlog
 import uvicorn
@@ -29,6 +30,7 @@ from jentic_one.control.services.rule_base_path_rewrite import RuleBasePathRewri
 from jentic_one.control.services.toolkit_export import ToolkitExportError, ToolkitExportService
 from jentic_one.control.services.toolkit_flattening import Finding, ToolkitFlatteningService
 from jentic_one.registry.services.api_path_shapes import RegistryApiPathShapeReader
+from jentic_one.shared.auth.federation.documents import federation_documents
 from jentic_one.shared.config import (
     AppConfig,
     broker_links_root_on_broker,
@@ -678,6 +680,33 @@ async def _repair_credential_identities(
     return 1 if (run.failed_closed or run.unresolvable_count > 0) else 0
 
 
+def _federation_documents(out_dir: str) -> int:
+    """Write the federation issuer's discovery document and JWKS under ``out_dir``.
+
+    Reads ``auth.federation`` from the usual config sources and writes public
+    material only (``published`` and the public halves of any
+    ``signing``); it opens no database. Upload the directory's contents
+    under the issuer URL's path for static hosting.
+    """
+    config = load_config().auth.federation
+    if not config.issuer:
+        print("auth.federation.issuer is not set", file=sys.stderr)
+        return 1
+    if not config.published and not config.signing:
+        print(
+            "auth.federation has no keys to publish (set published or signing)",
+            file=sys.stderr,
+        )
+        return 1
+    root = Path(out_dir)
+    for relative, body in federation_documents(config).by_path().items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+        print(target)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Dispatch CLI subcommands. With no subcommand, run the server."""
     parser = argparse.ArgumentParser(prog="jentic_one", description="jentic-one service CLI.")
@@ -811,7 +840,27 @@ def main(argv: list[str] | None = None) -> int:
         help="Roll back a prior repair run from its backup JSON file.",
     )
 
+    federation_docs = sub.add_parser(
+        "federation-documents",
+        help=(
+            "Write the workload identity federation issuer's discovery document "
+            "and JWKS for static hosting (public keys only; no database)."
+        ),
+    )
+    federation_docs.add_argument(
+        "--out",
+        required=True,
+        metavar="DIR",
+        help=(
+            "Directory to write .well-known/openid-configuration and jwks.json "
+            "into; upload its contents under the issuer URL's path."
+        ),
+    )
+
     args = parser.parse_args(argv)
+
+    if args.command == "federation-documents":
+        return _federation_documents(args.out)
 
     if args.command == "create-admin":
         return asyncio.run(

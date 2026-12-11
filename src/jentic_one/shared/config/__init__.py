@@ -33,7 +33,12 @@ from jentic_one.shared.config.app import (
     resolved_control_egress,
 )
 from jentic_one.shared.config.auth import (
+    FEDERATION_ISSUER_PATH_RE,
+    FEDERATION_PEM_SIGNER,
     AuthConfig,
+    FederationConfig,
+    FederationPublishedKeyConfig,
+    FederationSigningKeyConfig,
     IdpConfig,
     LocalLoginConfig,
     OAuthRateLimitConfig,
@@ -133,6 +138,8 @@ from jentic_one.shared.config.runtime import (
 
 __all__ = [
     "DEFAULT_LATENCY_BUCKETS_MS",
+    "FEDERATION_ISSUER_PATH_RE",
+    "FEDERATION_PEM_SIGNER",
     "GUARDED_FIELD_SURFACES",
     "MAX_LATENCY_BUCKETS",
     "MEMORY_IDEMPOTENCY_TTL_S",
@@ -165,6 +172,9 @@ __all__ = [
     "EncryptionConfig",
     "EncryptionKey",
     "EntitlementConfig",
+    "FederationConfig",
+    "FederationPublishedKeyConfig",
+    "FederationSigningKeyConfig",
     "GrantExpiryConfig",
     "HeldExecutionsConfig",
     "IdempotencyConfig",

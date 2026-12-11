@@ -141,6 +141,9 @@
           "title": "Claim Ttl Seconds",
           "type": "integer"
         },
+        "federation": {
+          "$ref": "#/$defs/FederationConfig"
+        },
         "id_signing": {
           "description": "ES256 keys for signing OIDC ID tokens. The first entry signs; every entry is published in the JWKS, so append the next key and later move it first to rotate. The local-dev key is rejected in production.",
           "items": {
@@ -1029,6 +1032,113 @@
         }
       },
       "title": "EntitlementConfig",
+      "type": "object"
+    },
+    "FederationConfig": {
+      "description": "Workload identity federation: a dedicated OIDC issuer for outbound federation tokens.\n\nOff by default. When on, an in-process extension can mint short-lived\ntokens (``jentic_one.shared.auth.federation.mint_federation_token``) that a\nrelying party such as a cloud provider's STS trusts through this issuer's\ndiscovery document and JWKS. The issuer and its keys are separate from the\nlogin issuer and ``auth.id_signing``: a login ID token is never a\nfederation token.",
+      "properties": {
+        "allowed_audiences": {
+          "description": "The ``aud`` values a caller may request; any other is refused. Accepts a YAML list or a comma-separated string. Must not be empty when enabled.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Audiences",
+          "type": "array"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Enable federation token minting and, with ``auth.federation.serve_discovery``, the issuer's discovery and JWKS routes (both answer a plain 404 when off).",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "issuer": {
+          "default": "",
+          "description": "Federation issuer URL (``https://``, a path allowed, no query, fragment or trailing slash), stamped as ``iss``. Required when enabled. With ``serve_discovery`` its path must be ``/federation/<name>``.",
+          "title": "Issuer",
+          "type": "string"
+        },
+        "max_ttl_seconds": {
+          "default": 900,
+          "description": "Longest lifetime (seconds) of a minted federation token (60 to 3600).",
+          "maximum": 3600,
+          "minimum": 60,
+          "title": "Max Ttl Seconds",
+          "type": "integer"
+        },
+        "published": {
+          "description": "EC P-256 public keys published in the federation JWKS, so the serving process holds no private key. A ``kid`` also in ``signing`` must carry the same key.",
+          "items": {
+            "$ref": "#/$defs/FederationPublishedKeyConfig"
+          },
+          "title": "Published",
+          "type": "array"
+        },
+        "serve_discovery": {
+          "default": false,
+          "description": "Serve ``<issuer>/.well-known/openid-configuration`` and ``<issuer>/jwks.json`` from this process (auth surface). Off: publish them as static files (``jentic-one federation-documents``).",
+          "title": "Serve Discovery",
+          "type": "boolean"
+        },
+        "signer": {
+          "default": "pem",
+          "description": "Name of the registered federation signer (``register_federation_signer``). ``pem`` signs with ``signing``. An unknown name fails at startup.",
+          "title": "Signer",
+          "type": "string"
+        },
+        "signing": {
+          "description": "EC P-256 private keys for the ``pem`` signer; the first entry signs. Set only on the process that mints tokens. Their public halves are published too.",
+          "items": {
+            "$ref": "#/$defs/FederationSigningKeyConfig"
+          },
+          "title": "Signing",
+          "type": "array"
+        }
+      },
+      "title": "FederationConfig",
+      "type": "object"
+    },
+    "FederationPublishedKeyConfig": {
+      "description": "A public EC P-256 key published in the federation JWKS without its private half.",
+      "properties": {
+        "kid": {
+          "description": "Key id of the published key in the federation JWKS (``[a-zA-Z0-9_-]+``).",
+          "title": "Kid",
+          "type": "string"
+        },
+        "public_pem": {
+          "description": "PEM-encoded (SubjectPublicKeyInfo) EC P-256 public key.",
+          "title": "Public Pem",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kid",
+        "public_pem"
+      ],
+      "title": "FederationPublishedKeyConfig",
+      "type": "object"
+    },
+    "FederationSigningKeyConfig": {
+      "description": "A private EC P-256 key the built-in ``pem`` signer signs federation tokens with.",
+      "properties": {
+        "kid": {
+          "description": "Key id stamped in the ``kid`` header of federation tokens signed with this key and published in the federation JWKS (``[a-zA-Z0-9_-]+``).",
+          "title": "Kid",
+          "type": "string"
+        },
+        "private_key_pem": {
+          "description": "PEM-encoded EC P-256 private key (ES256). Set it only on the process that mints federation tokens; never reuse an ``auth.id_signing`` key.",
+          "format": "password",
+          "title": "Private Key Pem",
+          "type": "string",
+          "writeOnly": true
+        }
+      },
+      "required": [
+        "kid",
+        "private_key_pem"
+      ],
+      "title": "FederationSigningKeyConfig",
       "type": "object"
     },
     "GrantExpiryConfig": {
