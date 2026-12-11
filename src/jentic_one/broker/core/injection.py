@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from jentic_one.broker.services.credentials.resolver import ResolvedCredential
 from jentic_one.shared.aws.sigv4 import SigV4Material
 from jentic_one.shared.context import Context
-from jentic_one.shared.models.credentials import CredentialLocation, CredentialType
+from jentic_one.shared.credentials.placement import api_key_placement
+from jentic_one.shared.models.credentials import CredentialType
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,14 +67,8 @@ def _inject_api_key(resolved: ResolvedCredential, ctx: Context) -> InjectionResu
     if resolved.encrypted_secret is None:
         raise ValueError(f"API key credential {resolved.credential_id} missing encrypted_secret")
     key = ctx.encryption.decrypt(resolved.encrypted_secret)
-    location = resolved.location or CredentialLocation.HEADER
-    field_name = resolved.field_name or "Authorization"
-
-    if location == CredentialLocation.QUERY:
-        return InjectionResult(headers={}, query_params={field_name: key}, cookies={})
-    if location == CredentialLocation.COOKIE:
-        return InjectionResult(headers={}, query_params={}, cookies={field_name: key})
-    return InjectionResult(headers={field_name: key}, query_params={}, cookies={})
+    headers, query_params, cookies = api_key_placement(key, resolved.field_name, resolved.location)
+    return InjectionResult(headers=headers, query_params=query_params, cookies=cookies)
 
 
 def _inject_basic(resolved: ResolvedCredential, ctx: Context) -> InjectionResult:

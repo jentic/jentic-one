@@ -30,6 +30,7 @@ from jentic_one.shared.aws.sigv4 import (
     SigV4Material,
     _canonical_query,
     _canonical_uri,
+    merge_signed_headers,
     sign_request,
 )
 
@@ -409,3 +410,15 @@ def test_secret_never_appears_in_output_headers() -> None:
         now=_FIXED_NOW,
     )
     assert _MATERIAL.secret_access_key not in "".join(headers.values())
+
+
+def test_merge_signed_headers_replaces_case_insensitively_and_keeps_the_rest() -> None:
+    merged = merge_signed_headers(
+        {"Authorization": "Bearer stale", "X-Amz-Date": "old", "Accept": "application/json"},
+        {"authorization": "AWS4-HMAC-SHA256 new", "x-amz-date": "20150830T123600Z"},
+    )
+    assert merged == {
+        "Accept": "application/json",
+        "authorization": "AWS4-HMAC-SHA256 new",
+        "x-amz-date": "20150830T123600Z",
+    }

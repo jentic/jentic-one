@@ -125,7 +125,18 @@ def _build_app(
     *,
     container: AppContainer | None = None,
 ) -> FastAPI:
-    """Build the appropriate FastAPI application based on enabled surfaces."""
+    """Build the appropriate FastAPI application based on enabled surfaces.
+
+    ``container`` is the integrator's composition seam: when omitted the
+    process's default container (:func:`jentic_one.wiring.build_default_container`)
+    is used. A caller that passes its own (for example one carrying extra
+    routers or an injected ``Broker``) gets it on the combined app and on every
+    standalone surface whose factory accepts one (control, auth, broker), with
+    the same post-build wiring (the broker's registry resolver) the default
+    path installs. On a standalone surface whose factory takes only ``ctx``
+    (registry, admin), the container's extra routers and installers are
+    mounted on the default app.
+    """
     if "broker" in apps and len(apps) > 1:
         raise RuntimeError("broker must run as the sole surface; do not bundle it with others")
     if container is None:
