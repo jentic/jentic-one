@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from datetime import UTC, datetime
+from contextlib import AbstractAsyncContextManager, nullcontext
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import structlog
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from jentic_one.admin.core.schema.agent_credential_bindings import AgentCredentialBinding
 from jentic_one.admin.core.schema.agents import Agent
 from jentic_one.admin.repos import (
     AccessTokenRepository,
@@ -17,7 +20,9 @@ from jentic_one.admin.repos import (
     AgentCredentialBindingRepository,
     AgentCredentialRepository,
     AgentRepository,
+    ApiLastUseRow,
     AuthorizationCodeRepository,
+    ExecutionRecordRepository,
     JobRepository,
     OAuthClientGrantRepository,
     RefreshTokenRepository,
@@ -33,6 +38,7 @@ from jentic_one.auth.repos import (
     CredentialRefRepository,
 )
 from jentic_one.auth.services.agent_permission_ceiling import check_agent_permission_grant
+from jentic_one.auth.services.binding_update import plan_binding_update
 from jentic_one.auth.services.errors import (
     ActorNotFoundError,
     AgentAlreadyOwnedError,
@@ -40,11 +46,15 @@ from jentic_one.auth.services.errors import (
     ClaimTokenInvalidError,
     CredentialBindingConflictError,
     CredentialBindingNotFoundError,
+    CredentialBindingSelfRenewalError,
+    CredentialBindingSuspendedForRenewalError,
     CredentialNotBindableError,
     CredentialNotVisibleError,
     InvalidOwnerError,
     InvalidTransitionError,
     OwnerTransferForbiddenError,
+    SelfBindOverExpiredBindingError,
+    SelfBindOverSuspendedBindingError,
 )
 from jentic_one.auth.services.oauth_grant_service import (
     AGENT_ARCHIVE_REVOCATION_REASON,
@@ -55,13 +65,28 @@ from jentic_one.auth.services.registration_service import validate_jwks
 from jentic_one.auth.services.schemas.agents import (
     AgentCreatePayload,
     AgentView,
+    ApiLastUseView,
     CredentialBindingView,
+    EndingSoonBindingView,
 )
 from jentic_one.shared.audit import AuditAction, AuditTargetType, record_audit
 from jentic_one.shared.auth.agent_permission_ceiling import (
     ADMIN_ONLY_AGENT_PERMISSIONS,
     cap_agent_permissions,
 )
+from jentic_one.shared.auth.binding_write import guard_binding_write
+from jentic_one.shared.auth.grant_limits import cap_self_bind, new_grant_policy
+from jentic_one.shared.auth.grant_policy import (
+    GRANT_POLICY_FIELDS,
+    UNSET,
+    AfterExpiry,
+    GrantEndReason,
+    GrantPolicy,
+    Unset,
+    expiry_warning_due,
+    idle_warning_due,
+)
+from jentic_one.shared.auth.grant_renewal import GrantRenewalPolicy
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import (
     AGENTS_READ,
@@ -99,6 +124,16 @@ _ROW_LOCKED_VERBS: frozenset[ActorVerb] = frozenset({ActorVerb.APPROVE, ActorVer
 
 #: The ``reason`` on the audit entries an agent purge writes.
 _PURGE_AUDIT_REASON = "agent purged"
+
+
+def _audit_value(value: Any) -> Any:
+    """A field value as the audit log stores it (datetimes as RFC 3339 strings)."""
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+def _audit_policy(binding: Any) -> dict[str, Any]:
+    """A binding's policy as the audit log records a renewal's before and after."""
+    return {field: _audit_value(getattr(binding, field)) for field in GRANT_POLICY_FIELDS}
 
 
 class AgentService:
@@ -823,12 +858,15 @@ class AgentService:
 
     @staticmethod
     def _is_own_binding(agent_id: str, identity: Identity) -> bool:
-        """True when a non-admin caller is the bound agent itself.
+        """True when the caller is the bound agent itself, whatever it holds.
 
-        Suspension is the owner's cut-off, so the agent may not undo it on its
-        own binding — neither by resuming nor by purging and re-binding.
+        Suspension and expiry are the owner's cut-offs, so the agent may not
+        undo either on its own binding: neither by resuming nor by purging and
+        binding again with a fresh policy. That holds for an agent with
+        ``org:admin`` too, as renewing does (:meth:`_require_renewable`); it
+        may still change other agents' bindings.
         """
-        return ORG_ADMIN not in identity.permissions and agent_id == identity.sub
+        return agent_id == identity.sub
 
     async def list_credentials(
         self, agent_id: str, *, identity: Identity
@@ -840,7 +878,12 @@ class AgentService:
         await self.get_readable_agent(agent_id, identity=identity)
         async with self._ctx.admin_db.session() as session:
             bindings = await AgentCredentialBindingRepository.list_for_agent(session, agent_id)
+            last_uses = await ExecutionRecordRepository.last_used_by_api(
+                session, actor_id=agent_id, credential_ids=[b.credential_id for b in bindings]
+            )
         views = [CredentialBindingView.model_validate(b) for b in bindings]
+        for view in views:
+            _apply_last_use(view, last_uses)
         # Enrich from the control DB with the credential's human-readable name,
         # lifecycle state and the API it serves (issue #686). The bindings above
         # are already scoped to this agent. Failure to reach the control DB is
@@ -864,6 +907,74 @@ class AgentService:
                 ]
         return views
 
+    async def list_bindings_ending_soon(
+        self, *, identity: Identity, now: datetime | None = None
+    ) -> list[EndingSoonBindingView]:
+        """Bindings of the caller's visible agents that will soon end.
+
+        The live state behind the owner's warning (and the console's "Ending
+        soon" row): the warning is on, and either the idle deadline (for an
+        idle limit long enough to warn about) or the end date (for a binding
+        granted at least that long) falls within the warning window. Each
+        carries the nearer of the two (``ends_at``, ``ending``), soonest
+        first. Visibility is the agents list's: ``org:admin`` sees every
+        agent's, anyone else their own agents'.
+        """
+        now = now or datetime.now(UTC)
+        warn = self._ctx.config.grant_expiry
+        window = timedelta(seconds=warn.idle_warning_window)
+        min_idle = warn.idle_warning_min_length
+        async with self._ctx.admin_db.session() as session:
+            rows = await AgentCredentialBindingRepository.list_idle_warned(
+                session,
+                min_idle_period=min_idle,
+                agent_filters=build_access_filters(identity, Agent),
+            )
+        views: list[tuple[datetime, EndingSoonBindingView]] = []
+        for binding, agent_name in rows:
+            current = CredentialBindingView.model_validate(binding)
+            due = [
+                (deadline, reason)
+                for deadline, reason in (
+                    (
+                        idle_warning_due(
+                            current.policy, now=now, window=window, min_idle_period=min_idle
+                        ),
+                        GrantEndReason.IDLE,
+                    ),
+                    (
+                        expiry_warning_due(
+                            current.policy, now=now, window=window, min_length=min_idle
+                        ),
+                        GrantEndReason.END_DATE,
+                    ),
+                )
+                if deadline is not None
+            ]
+            if not due:
+                continue
+            deadline, reason = min(due, key=lambda pair: pair[0])
+            view = EndingSoonBindingView.model_validate(
+                {
+                    **current.model_dump(),
+                    "agent_name": agent_name,
+                    "ends_at": deadline,
+                    "ending": reason.value,
+                }
+            )
+            views.append((deadline, view))
+        ending = [view for _, view in sorted(views, key=lambda pair: pair[0])]
+        credential_ids = sorted({v.credential_id for v in ending})
+        if credential_ids and self._ctx.is_db_allowed("control"):
+            async with self._ctx.control_db.session() as session:
+                refs = await CredentialRefRepository.get_refs_for_ids(session, credential_ids)
+            for view in ending:
+                ref = refs.get(view.credential_id)
+                if ref is not None:
+                    view.name = ref.name
+                    view.state = ref.state
+        return ending
+
     async def _load_binding_agent(self, agent_id: str, *, identity: Identity) -> AgentView:
         """Load the agent whose credential bindings the caller is changing.
 
@@ -880,15 +991,77 @@ class AgentService:
             agent = await self._load_owned_agent(session, agent_id, identity=identity)
             return await self._view(session, agent)
 
+    def _self_bind_guard(
+        self,
+        session: AsyncSession,
+        *,
+        agent_id: str,
+        credential_id: str,
+        identity: Identity,
+    ) -> AbstractAsyncContextManager[list[GrantPolicy]]:
+        """An agent's own bind checks its sibling bindings; a user's checks none.
+
+        Yields the policies an agent's self-bind is held within (empty for a
+        user's bind), see :func:`guard_binding_write`.
+        """
+        if identity.actor_type != ActorType.AGENT:
+            return nullcontext([])
+        return guard_binding_write(
+            session,
+            self._ctx.control_db,
+            agent_id=agent_id,
+            credential_id=credential_id,
+            suspended_error=SelfBindOverSuspendedBindingError,
+            expired_error=SelfBindOverExpiredBindingError,
+        )
+
     async def bind_credential(
-        self, agent_id: str, *, credential_id: str, identity: Identity
+        self,
+        agent_id: str,
+        *,
+        credential_id: str,
+        identity: Identity,
+        expires_at: datetime | Unset | None = UNSET,
+        expires_in: int | Unset = UNSET,
+        renewal_period: int | Unset | None = UNSET,
+        max_idle_period: int | Unset | None = UNSET,
+        idle_warning: bool = False,
+        max_quota: int | Unset | None = UNSET,
+        after_expiry: AfterExpiry = AfterExpiry.HOLD,
     ) -> CredentialBindingView:
         """Create a direct agent↔credential binding.
 
         Verifies the caller can see the target credential before writing the
         binding (control-DB lookup), and refuses a credential an extension
-        manages (``CredentialNotBindableError``).
+        manages (``CredentialNotBindableError``). ``expires_in`` (a lifetime) is the
+        preferred way to set the end date: ``expires_at = now + expires_in`` and
+        ``renewal_period = expires_in``, from one server-side clock reading.
+        ``expires_at`` (already validated as a future time by the web layer)
+        ends the binding then, and ``renewal_period`` defaults to the time from
+        now to it; ``None`` never expires. An explicit ``renewal_period`` is
+        kept. A request that sets none of the limits (all ``UNSET``) gets the
+        org's default policy; whatever it sets must be within the org's
+        maximums (``GrantPolicyLimitError`` otherwise).
+
+        An agent binding itself is also held within its live, limited
+        bindings for an overlapping API (:func:`cap_self_bind`): a limit it
+        leaves out takes the tighter of the existing one and the default, and
+        a looser one it sets is refused with ``GrantPolicyLimitError``. So a
+        second credential for the same API cannot outlast the access its
+        owner gave it. Beside a binding with a use count it is refused
+        outright (a second count would add to it). A user's bind is not held
+        this way.
         """
+        now = datetime.now(UTC)
+        policy = new_grant_policy(
+            self._ctx.config.grant_expiry,
+            now=now,
+            expires_at=expires_at,
+            expires_in=expires_in,
+            renewal_period=renewal_period,
+            max_idle_period=max_idle_period,
+            max_quota=max_quota,
+        )
         agent = await self._load_binding_agent(agent_id, identity=identity)
         ref = None
         if self._ctx.is_db_allowed("control"):
@@ -898,10 +1071,33 @@ class AgentService:
             raise CredentialNotVisibleError(credential_id)
         if ref.managed_by_kind is not None:
             raise CredentialNotBindableError(credential_id)
-        async with self._ctx.admin_db.transaction() as session:
+        async with (
+            self._ctx.admin_db.transaction() as session,
+            self._self_bind_guard(
+                session, agent_id=agent_id, credential_id=credential_id, identity=identity
+            ) as existing,
+        ):
+            # Empty for a user's bind (no guard) and for an agent with no live,
+            # limited binding for an overlapping API: nothing to hold it to.
+            policy = cap_self_bind(
+                policy,
+                existing,
+                now=now,
+                end_requested=not (isinstance(expires_at, Unset) and isinstance(expires_in, Unset)),
+                idle_requested=not isinstance(max_idle_period, Unset),
+            )
             try:
                 binding = await AgentCredentialBindingRepository.bind(
-                    session, agent_id=agent_id, credential_id=credential_id, created_by=identity.sub
+                    session,
+                    agent_id=agent_id,
+                    credential_id=credential_id,
+                    created_by=identity.sub,
+                    expires_at=policy.expires_at,
+                    renewal_period=policy.renewal_period,
+                    max_idle_period=policy.max_idle_period,
+                    idle_warning=idle_warning,
+                    max_quota=policy.max_quota,
+                    after_expiry=after_expiry.value,
                 )
             except IntegrityError:
                 raise CredentialBindingConflictError(agent_id, credential_id) from None
@@ -913,6 +1109,9 @@ class AgentService:
                 actor_type=identity.actor_type,
                 actor_id=identity.sub,
                 target_parent_id=agent_id,
+                # What was granted, so the access originally given can be told
+                # apart from any later renewal's before and after.
+                after=_audit_policy(binding),
                 reason="bind_credential",
                 origin=identity.origin.value,
             )
@@ -961,7 +1160,8 @@ class AgentService:
         agent = await self._load_binding_agent(agent_id, identity=identity)
         if purge and self._is_own_binding(agent_id, identity):
             # A purge followed by a re-bind would drop a suspension the owner
-            # set, so an agent may suspend its own binding but not purge it.
+            # set, or renew an ended binding with a policy the agent chose, so
+            # an agent may suspend its own binding but never purge it.
             raise CredentialBindingNotFoundError(agent_id, credential_id)
         try:
             if purge and self._ctx.is_db_allowed("control"):
@@ -1047,7 +1247,7 @@ class AgentService:
         (:meth:`_load_binding_agent`): a suspension set
         by the credential's owner cannot be lifted by an agent owner who
         could not bind that credential themselves. The agent itself never
-        lifts a suspension on its own binding (``org:admin`` aside).
+        lifts a suspension on its own binding, even with ``org:admin``.
         """
         agent = await self._load_binding_agent(agent_id, identity=identity)
         if self._is_own_binding(agent_id, identity):
@@ -1096,7 +1296,239 @@ class AgentService:
                 actor_type=identity.actor_type.value,
             )
         self._ctx.invalidate_broker_caches(agent_id=agent_id, credential_id=credential_id)
-        return CredentialBindingView.model_validate(binding)
+        view = CredentialBindingView.model_validate(binding)
+        async with self._ctx.admin_db.session() as session:
+            last_uses = await ExecutionRecordRepository.last_used_by_api(
+                session, actor_id=agent_id, credential_ids=[credential_id]
+            )
+        _apply_last_use(view, last_uses)
+        return view
+
+    async def require_renewable(
+        self, agent_id: str, *, credential_id: str, identity: Identity
+    ) -> None:
+        """Raise unless ``identity`` may renew the binding (see :meth:`_require_renewable`)."""
+        await self._require_renewable(agent_id, credential_id=credential_id, identity=identity)
+
+    async def _require_renewable(
+        self, agent_id: str, *, credential_id: str, identity: Identity
+    ) -> tuple[AgentView, CredentialRef]:
+        """Check ``identity`` may renew the binding; return its agent and credential.
+
+        Renewing re-grants the credential, so it takes the checks of resuming
+        a binding: a human (never an agent; the agent itself gets
+        ``CredentialBindingSelfRenewalError``), the agent's owner or an
+        ``org:admin`` (else ``ActorNotFoundError``), and the credential's owner
+        or an ``org:admin`` (else ``CredentialNotVisibleError``). The renew
+        endpoint and a ``grant_renewal`` decision both go through here.
+        """
+        if self._is_own_binding(agent_id, identity):
+            # Only an operator renews or edits an agent's access; say so rather
+            # than 404 (an agent's own `/me` shows the same binding).
+            raise CredentialBindingSelfRenewalError(agent_id, credential_id)
+        if identity.actor_type != ActorType.USER:
+            raise CredentialNotVisibleError(credential_id)
+        agent = await self._load_binding_agent(agent_id, identity=identity)
+        ref = None
+        if self._ctx.is_db_allowed("control"):
+            async with self._ctx.control_db.session() as session:
+                ref = await CredentialRefRepository.get_by_id(session, credential_id)
+        if ref is None or not self._can_bind_credential(identity, ref.created_by):
+            raise CredentialNotVisibleError(credential_id)
+        return agent, ref
+
+    async def _write_change(
+        self,
+        session: AsyncSession,
+        *,
+        agent: AgentView,
+        ref: Any,
+        credential_id: str,
+        change: GrantRenewalPolicy,
+        identity: Identity,
+        renew: bool,
+    ) -> tuple[AgentCredentialBinding, bool]:
+        """Apply a PATCH (or a ``:renew``, with ``change`` as overrides) in ``session``.
+
+        Every check runs before the write, so a refused change writes nothing.
+        Returns the binding and whether anything was written (a PATCH that sets
+        nothing on a live binding writes, audits and announces nothing).
+        """
+        agent_id = agent.id
+        before = await AgentCredentialBindingRepository.get_for_update(
+            session, agent_id=agent_id, credential_id=credential_id
+        )
+        if before is None:
+            raise CredentialBindingNotFoundError(agent_id, credential_id)
+        if renew and before.suspended:
+            # A 200 would read as "works again" while the broker still refuses every call.
+            raise CredentialBindingSuspendedForRenewalError(agent_id, credential_id)
+        before_policy = _audit_policy(before)
+        plan = plan_binding_update(
+            before,
+            change,
+            now=datetime.now(UTC),
+            config=self._ctx.config.grant_expiry,
+            renew=renew,
+        )
+        if not plan.values:
+            return before, False
+        await AgentCredentialBindingRepository.update(
+            session, agent_id=agent_id, credential_id=credential_id, values=plan.values
+        )
+        await session.refresh(before)
+        binding = before
+        await record_audit(
+            session,
+            action=AuditAction.UPDATE,
+            target_type=AuditTargetType.CREDENTIAL_BINDING,
+            target_id=credential_id,
+            actor_type=identity.actor_type,
+            actor_id=identity.sub,
+            target_parent_id=agent_id,
+            before=before_policy,
+            after=_audit_policy(binding),
+            reason="renew_credential_binding" if renew else "update_credential_binding",
+            origin=identity.origin.value,
+        )
+        await emit_event_best_effort(
+            session,
+            # Not CREDENTIAL_BOUND_TO_AGENT: a renewal or an edit is no new
+            # binding, and whatever reacts to one must not fire here.
+            type=EventType.CREDENTIAL_GRANT_RENEWED
+            if renew
+            else EventType.CREDENTIAL_GRANT_UPDATED,
+            severity=EventSeverity.INFO,
+            summary=(
+                f"Credential {summary_label(ref.name, credential_id)} binding "
+                f"{'renewed' if renew else 'updated'} for "
+                f"agent {summary_label(agent.name, agent_id)}"
+            ),
+            data={"agent_id": agent_id, "credential_id": credential_id},
+            created_by=agent_id,
+            actor_id=identity.sub,
+            actor_type=identity.actor_type.value,
+        )
+        return binding, True
+
+    async def _changed_view(
+        self, binding: AgentCredentialBinding, *, ref: Any, agent_id: str, credential_id: str
+    ) -> CredentialBindingView:
+        view = CredentialBindingView.model_validate(binding)
+        view.name = ref.name
+        view.serves = [
+            ServedApiRef(
+                api_vendor=ref.api_vendor, api_name=ref.api_name, api_version=ref.api_version
+            )
+        ]
+        async with self._ctx.admin_db.session() as read:
+            last_uses = await ExecutionRecordRepository.last_used_by_api(
+                read, actor_id=agent_id, credential_ids=[credential_id]
+            )
+        _apply_last_use(view, last_uses)
+        return view
+
+    async def update_credential_binding(
+        self,
+        agent_id: str,
+        *,
+        credential_id: str,
+        identity: Identity,
+        change: GrantRenewalPolicy,
+    ) -> CredentialBindingView:
+        """Edit a binding's limits (PATCH): change exactly the fields ``change`` sets.
+
+        A field left out is never touched, capped or defaulted; ``None`` clears
+        a nullable one. It never changes ``renewed_at``, the idle clock,
+        ``suspended``, or ``quota_remaining`` (except to keep it within a new
+        ``max_quota``): restarting a grant is ``:renew``. The org's maximums
+        apply to the fields sent. A change that leaves an ended binding ended
+        is refused (:class:`CredentialBindingStillExpiredError`); one that ends
+        a live binding is allowed, so access can be cut short on purpose.
+
+        Editing re-grants the credential, so it takes exactly the checks of
+        :meth:`resume_credential`, and an agent can never edit its own binding.
+        Audited with before/after; broker caches are invalidated so the new
+        limits apply on the next call.
+        """
+        agent, ref = await self._require_renewable(
+            agent_id, credential_id=credential_id, identity=identity
+        )
+        async with self._ctx.admin_db.transaction() as session:
+            binding, written = await self._write_change(
+                session,
+                agent=agent,
+                ref=ref,
+                credential_id=credential_id,
+                change=change,
+                identity=identity,
+                renew=False,
+            )
+        if written:
+            self._ctx.invalidate_broker_caches(agent_id=agent_id, credential_id=credential_id)
+        return await self._changed_view(
+            binding, ref=ref, agent_id=agent_id, credential_id=credential_id
+        )
+
+    async def renew_credential(
+        self,
+        agent_id: str,
+        *,
+        credential_id: str,
+        identity: Identity,
+        overrides: GrantRenewalPolicy | None = None,
+        session: AsyncSession | None = None,
+    ) -> CredentialBindingView:
+        """Restart a grant (``:renew``): the one action that does.
+
+        In one transaction it sets ``renewed_at`` to now (restarting the idle
+        clock), restores ``quota_remaining`` to ``max_quota``, moves
+        ``expires_at`` to ``max(current, now + renewal_period)`` (capped at the
+        org's maximum from now; never shorter than it was), and clears the
+        warning markers. Calling it again simply restarts the grant from now.
+        It never changes ``suspended`` (409 while suspended) and never
+        resumes a binding.
+
+        ``overrides`` are applied after the renewal with PATCH rules, as a
+        ``grant_renewal`` decision's fresh limits; if the binding is still
+        ended afterwards, nothing is written
+        (:class:`CredentialBindingStillExpiredError`).
+
+        It takes the checks of :meth:`resume_credential`, and an agent can
+        never renew its own binding. With ``session`` the renewal is written
+        in the caller's admin transaction (a held call's decision, so the
+        renewal and the decision commit or roll back together), and
+        invalidating the broker caches after it commits is the caller's job.
+        """
+        agent, ref = await self._require_renewable(
+            agent_id, credential_id=credential_id, identity=identity
+        )
+        change = overrides if overrides is not None else GrantRenewalPolicy()
+        if session is None:
+            async with self._ctx.admin_db.transaction() as own:
+                binding, _ = await self._write_change(
+                    own,
+                    agent=agent,
+                    ref=ref,
+                    credential_id=credential_id,
+                    change=change,
+                    identity=identity,
+                    renew=True,
+                )
+            self._ctx.invalidate_broker_caches(agent_id=agent_id, credential_id=credential_id)
+        else:
+            binding, _ = await self._write_change(
+                session,
+                agent=agent,
+                ref=ref,
+                credential_id=credential_id,
+                change=change,
+                identity=identity,
+                renew=True,
+            )
+        return await self._changed_view(
+            binding, ref=ref, agent_id=agent_id, credential_id=credential_id
+        )
 
     async def get_permissions(self, agent_id: str, *, identity: Identity) -> list[str]:
         await self.get_agent(agent_id, identity=identity)
@@ -1167,7 +1599,7 @@ class AgentService:
         self,
         agent_id: str,
         *,
-        update_data: dict[str, str | None],
+        update_data: dict[str, Any],
         identity: Identity,
     ) -> AgentView:
         """Partially update an agent; an ``owner_id`` change is a transfer.
@@ -1201,14 +1633,14 @@ class AgentService:
                 )
                 if agent.status == ActorStatus.ARCHIVED:
                     raise InvalidTransitionError(agent_id, ActorStatus.ARCHIVED, "update")
-                before = {k: getattr(agent, k) for k in update_data}
+                before = {k: _audit_value(getattr(agent, k)) for k in update_data}
                 owner_transferred = (
                     "owner_id" in update_data and update_data["owner_id"] != agent.owner_id
                 )
                 if owner_transferred and ORG_ADMIN not in identity.permissions:
                     raise OwnerTransferForbiddenError(agent_id)
                 agent = await AgentRepository.update_agent(session, agent_id, **update_data)
-                after = {k: getattr(agent, k) for k in update_data}
+                after = {k: _audit_value(getattr(agent, k)) for k in update_data}
                 if owner_transferred:
                     await revoke_active_grants_for_agent(
                         session, agent_id, identity=identity, agent_name=agent.name
@@ -1462,3 +1894,23 @@ class AgentService:
         if agent.status not in allowed_from:
             raise InvalidTransitionError(agent_id, agent.status, verb)
         return agent
+
+
+def _apply_last_use(view: CredentialBindingView, last_uses: list[ApiLastUseRow]) -> None:
+    """Set the binding's per-API "last call to <API>" from execution records.
+
+    The binding's own ``last_attempted_use_at`` (the idle clock) is read from the
+    row and is not mixed with these: one is when the agent last tried, the other
+    when a call to each API was last recorded.
+    """
+    own = [r for r in last_uses if r.credential_id == view.credential_id]
+    view.last_used_by_api = [
+        ApiLastUseView(
+            api_vendor=r.api_vendor,
+            api_name=r.api_name,
+            api_version=r.api_version,
+            last_used_at=r.last_used_at,
+        )
+        for r in sorted(own, key=lambda r: r.last_used_at, reverse=True)
+        if r.api_vendor is not None
+    ]

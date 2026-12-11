@@ -234,9 +234,15 @@ def make_service_error_handler(
                         # server-side so the conflict is still diagnosable.
                         **({"raw_detail": str(exc)} if safe_detail is not None else {}),
                     )
+                content: Any = problem.detail
+                extensions = getattr(exc, "problem_extensions", None)
+                if isinstance(extensions, Mapping):
+                    # Extension members (RFC 9457 §3.2) an error carries beside the
+                    # standard ones; they never replace one.
+                    content = {**jsonable_encoder(extensions), **content}
                 response = JSONResponse(
                     status_code=problem.status_code,
-                    content=problem.detail,
+                    content=content,
                     media_type="application/problem+json",
                 )
                 if isinstance(exc, DatabaseUnavailableError) and not isinstance(

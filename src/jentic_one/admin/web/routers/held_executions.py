@@ -25,6 +25,7 @@ from jentic_one.admin.web.deps import get_held_execution_service
 from jentic_one.admin.web.schemas.held_executions import (
     DecideHeldExecutionRequest,
     ExplainHeldExecutionRequest,
+    GrantRenewalRequest,
     HeldExecutionDetailResponse,
     HeldExecutionLinksResponse,
     HeldExecutionListResponse,
@@ -32,6 +33,8 @@ from jentic_one.admin.web.schemas.held_executions import (
     HeldExecutionResultResponse,
     HeldRequestResponse,
 )
+from jentic_one.shared.auth.grant_policy import UNSET
+from jentic_one.shared.auth.grant_renewal import GrantRenewalPolicy
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.jobs.hold import PROBLEM_CONTENT_TYPE, review_page_path
 from jentic_one.shared.models.held_executions import HeldExecutionState
@@ -93,6 +96,22 @@ def _fields(view: HeldExecutionView, request: Request, identity: Identity) -> di
             ),
         ),
     }
+
+
+def _renewal_policy(renewal: GrantRenewalRequest) -> GrantRenewalPolicy:
+    """The overrides applied after ``:renew``: the fields sent, read as PATCH reads them.
+
+    A field left out stays as the renewal left it (``idle_warning`` and
+    ``after_expiry`` sent as null too), so an empty renewal is a plain ``:renew``.
+    """
+    sent = renewal.model_fields_set
+    return GrantRenewalPolicy(
+        expires_at=renewal.expires_at if "expires_at" in sent else UNSET,
+        max_idle_period=renewal.max_idle_period if "max_idle_period" in sent else UNSET,
+        idle_warning=renewal.idle_warning if renewal.idle_warning is not None else UNSET,
+        max_quota=renewal.max_quota if "max_quota" in sent else UNSET,
+        after_expiry=renewal.after_expiry if renewal.after_expiry is not None else UNSET,
+    )
 
 
 def _response(
@@ -262,10 +281,26 @@ async def decide_held_execution(
     fails it with a permission-denied result. The first decision wins: deciding
     one that is no longer pending (or has expired) answers ``409``. An agent
     caller is always refused (``403``), whatever its permissions.
+
+    A ``grant_renewal`` hold (the agent's binding ended) is approved with
+    ``renewal``, the binding's fresh policy, which replaces its old one; with
+    ``run: false`` the binding is renewed and the call fails instead of
+    running. Only a reviewer who may renew the binding directly (a person who
+    owns the agent and the credential, or an ``org:admin``) can approve one
+    (``403 held_execution_renewal_forbidden`` otherwise); anyone who can
+    decide may deny it. ``renewal`` on any other hold is a ``422``. Where this
+    deployment cannot renew from a hold (``renewal.renew_on_decide`` is false on
+    the hold), renew the binding through its own endpoint first, then approve
+    without ``renewal``; that is accepted once the binding is live again.
     """
     view = await svc.decide(
         held_execution_id,
-        DecideInput(decision=body.decision, reason=body.reason),
+        DecideInput(
+            decision=body.decision,
+            reason=body.reason,
+            renewal=(_renewal_policy(body.renewal) if body.renewal is not None else None),
+            run=body.run,
+        ),
         identity=identity,
     )
     return _response(view, request, identity)

@@ -121,7 +121,113 @@ The outcomes:
   the refusal is `403 credential_binding_suspended`: only the operator can
   resume the binding, so the directive offers no connect, and a new connect
   for the same agent and API answers `409 connect_session_binding_suspended`
-  until the binding is resumed or removed.
+  until the binding is resumed or removed. When the binding has *expired*
+  (its `expires_at` has passed), the refusal is
+  `403 credential_binding_expired`, shaped the same way: only the operator
+  can renew it (`POST /agents/{agent_id}/credentials/{credential_id}:renew`), a
+  new connect answers `409 connect_session_binding_expired`, and the agent
+  can no longer read the credential through the expired binding. Where the
+  broker can hold calls, an agent's call through an ended binding is held
+  for renewal instead (a `202`, see
+  [executions requiring approval](executions-requiring-approval.md)), and the
+  `403` is reserved for further calls while that renewal is pending or after
+  it was denied.
+  Suspension is reported first. A binding can also carry an idle limit
+  (`max_idle_period`, an ISO 8601 duration from `P1D` to `P999D`, such as
+  `P14D` or `PT36H`; weeks, days, hours, minutes and seconds only, never
+  years or months, and never a bare number): it ends once it goes that long without
+  a call, counted from its last use or its last renewal, whichever is later
+  (the broker records use about once an hour). Any limit reached ends the
+  binding. A binding can also carry a use count (`max_quota`; 1 is single
+  use): every call that goes out to the upstream takes one use, whatever the
+  upstream answers, and the binding ends when none is left (`quota_remaining`
+  reaches 0). A
+  binding with a count is checked on every call, never from a cache. A queued
+  (asynchronous) call is charged once per job, however many times the worker
+  retries it; the marker that remembers this is kept in the shared-state
+  backend, so with the in-memory backend a worker restart between attempts
+  charges again (use Redis where that matters). An agent with an ended binding
+  covering the API is not served from the cache either: its calls read the
+  database.
+  Binding a credential and renewing a binding are audit-logged with the
+  policy granted (a renewal with its before and after). Binding responses and
+  `/me` report `expired` with `expired_reason`, naming
+  the limit that ended it (`end_date`, `idle` or `uses`), and
+  `idle_expires_at` for when an unused binding would end.
+  **Renewing** (`POST …:renew`, no body) is the one action that restarts a
+  grant: it restarts the idle clock, restores the use count and moves the end
+  date to `max(current end date, now + renewal_period)`. It never shortens a
+  grant, and calling it again restarts the grant from now. If the org has
+  since lowered `max_expires_in` below the binding's `renewal_period`, renewing
+  is refused (`422 grant_policy_limit_exceeded`, nothing changed), and so is
+  approving a held renewal, which stays pending: PATCH a shorter
+  `renewal_period`, then renew. `renewal_period` is set when the binding is
+  created, from `expires_in` (preferred: a lifetime such as `P30D`), from the time between now
+  and `expires_at`, or explicitly; a binding without one cannot move a passed
+  end date by renewing (`409 credential_binding_no_renewal_period`). A
+  suspended binding cannot be renewed (`409 credential_binding_suspended`), and
+  an agent can never renew or edit its own binding
+  (`403 credential_binding_self_renewal`).
+  **Editing** (`PATCH`) changes exactly the fields sent (`expires_at` or
+  `expires_in`, `renewal_period`, `max_idle_period`, `max_quota`,
+  `quota_remaining`, `idle_warning`, `after_expiry`): it never restarts the
+  idle clock or refills uses, except that lowering or clearing `max_quota`
+  keeps the uses left within it. An edit that leaves an ended binding ended is
+  `409 credential_binding_still_expired`. The org's maximums apply to the
+  fields sent, never to the others.
+  Each emits its own event, addressed to the agent's owner:
+  `credential.bound_to_agent` only for a new binding,
+  `credential_grant.renewed` for a renewal (including an approved held
+  renewal) and `credential_grant.updated` for an edit that changed something.
+  A binding's use count is spent by calls that go out to the upstream
+  (whatever it answers); a call refused by a permission rule, or that fails
+  before sending, takes no use but still counts as an attempt that restarts
+  the idle clock (`last_attempted_use_at`). So the idle limit measures
+  whether the agent has stopped *trying* to use the binding, not whether its
+  calls succeed: an agent that keeps making calls its rules refuse keeps the
+  binding from going idle. Use an end date or a use count to bound access
+  regardless of activity. Under a use count of one, two
+  concurrent calls may both refresh a token before one loses the last use.
+  An org can set defaults and maximums for these limits in config
+  (`grant_expiry.default_expires_in`, `max_expires_in`,
+  `default_idle_period`, `max_idle_period`, `single_use_by_default`), each an
+  ISO 8601 duration such as `P30D` (for example
+  `JENTIC__GRANT_EXPIRY__MAX_EXPIRES_IN=P90D`). A
+  default applies when a request creating a binding sets none of
+  `expires_at`, `max_idle_period` and `max_quota`; a maximum refuses
+  (`422 grant_policy_limit_exceeded`) a longer limit, or none at all, on every
+  path that creates or renews a binding. A renewal checks the binding's whole
+  resulting end date, idle limit and `renewal_period` against the current
+  maximums and refuses (`422 grant_policy_limit_exceeded`, nothing changed)
+  rather than quietly shortening it, so a binding made before the org set or
+  lowered a maximum is brought within it with `PATCH` first, then renewed.
+  Limits are checked with a few minutes' grace for clock skew, at creation and
+  at renewal alike. `GET /agents/credentials:policy` reports them. An agent
+  with `agents:write` that binds itself a credential is also held within its
+  live, limited bindings for the same API, whatever the org's config: a limit
+  it leaves out takes the tighter of the existing one and the default, and an
+  end date or idle limit it sets looser than the existing one (or none beside
+  one) is refused (`422 grant_policy_limit_exceeded`). So a second credential
+  cannot outlast the access its owner gave it. Beside a binding with a use
+  count, the agent cannot bind itself another credential for that API at all
+  (`422` on `max_quota`): the second binding's uses would add to the first's.
+  It asks its owner with a connection request instead. With
+  `idle_warning` turned on (off by default), the agent's owner is warned in
+  the 48 hours before the binding ends: one `credential_grant.expiring` event
+  before its end date (for a binding granted for 4 days or more) and one
+  `credential_grant.idle_expiring` event before its idle limit (for an idle
+  limit of 4 days or more). `GET /agents/credentials:ending-soon` lists those
+  bindings, with the nearer deadline in `ends_at` and `ending`. A binding's
+  `after_expiry` says what a call through it gets once it has ended: `hold`
+  (the default) holds the first call for the owner to renew and run (see
+  [Calls held because access ended](executions-requiring-approval.md#calls-held-because-access-ended)),
+  and `refuse` answers every call with `403 credential_binding_expired`,
+  whose directive tells the agent to ask its owner to renew. Limits set when
+  connecting apply to the bindings that connect creates. When the approver
+  picks an existing credential the agent is already bound to, nothing new is
+  bound: that binding keeps its own limits, and the review shows them (each
+  existing credential carries the agent's `agent_binding`) instead of asking
+  for new ones. To change them, renew the binding.
 - **1 winner → use it.** The response carries `Jentic-Credential-Id` and
   `Jentic-Credential-Name` (absent when no stored credential was used), and
   the execution record carries the same attribution — every execution names

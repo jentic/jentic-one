@@ -3,6 +3,9 @@
 /* tslint:disable */
 /* eslint-disable */
 /**
- * ID of the credential.
+ * What a call through a binding gets once the binding has ended.
  */
-export type PathCredentialId = string;
+export enum AfterExpiry {
+    HOLD = 'hold',
+    REFUSE = 'refuse',
+}

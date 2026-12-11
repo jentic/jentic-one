@@ -6,7 +6,7 @@ credential: ``managed_by_kind`` (the kind of managing object) and
 (``ck_credentials_managed_by_pair``). Existing rows stay NULL, i.e. unmanaged.
 
 Revision ID: a3b4c5d6e7f8
-Revises: e9f0a1b2c3d4
+Revises: f1a2b3c4d5e6
 Create Date: 2026-11-26
 
 """
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "a3b4c5d6e7f8"  # pragma: allowlist secret
-down_revision: str | None = "e9f0a1b2c3d4"  # pragma: allowlist secret
+down_revision: str | None = "f1a2b3c4d5e6"  # pragma: allowlist secret
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
