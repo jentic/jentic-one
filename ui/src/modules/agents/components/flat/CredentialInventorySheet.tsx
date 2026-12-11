@@ -299,8 +299,8 @@ export function CredentialInventorySheet({
 							    the credentials they created and the ones shared with them. */}
 							<p className="text-muted-foreground text-xs">
 								{usedByYoursOnly
-									? 'Your credentials and the ones shared with you — your agents can be bound to them.'
-									: 'Every credential in this workspace — any agent can be bound to them.'}
+									? 'Your credentials and the ones shared with you — your agents can be bound to any not managed by an extension.'
+									: 'Every credential in this workspace — any agent can be bound to those not managed by an extension.'}
 							</p>
 						</div>
 						<div className="flex shrink-0 items-center gap-2">
