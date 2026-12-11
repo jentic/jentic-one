@@ -156,6 +156,36 @@ async def test_unrecognisable_error_code_dropped() -> None:
     assert exc_info.value.http_status == 500
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"ErrorResponse": "bad gateway"},
+        {"ErrorResponse": ["bad gateway"]},
+        {"ErrorResponse": {"Error": "bad gateway"}},
+        {"Error": "bad gateway"},
+        ["bad gateway"],
+        "bad gateway",
+    ],
+)
+async def test_malformed_error_body_raises_sts_error(body: Any) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, json=body)
+
+    with pytest.raises(StsError) as exc_info:
+        await _call(handler)
+    assert exc_info.value.code is None
+    assert exc_info.value.http_status == 502
+
+
+async def test_error_response_wrapped_code_extracted() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"ErrorResponse": {"Error": {"Code": "AccessDenied"}}})
+
+    with pytest.raises(StsError) as exc_info:
+        await _call(handler)
+    assert exc_info.value.code == "AccessDenied"
+
+
 async def test_transport_error_wrapped() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused", request=request)

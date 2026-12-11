@@ -80,12 +80,11 @@ def _error_code(response: httpx.Response) -> str | None:
         match = _XML_ERROR_CODE_RE.search(response.text)
         code = match.group(1) if match else None
     else:
-        if isinstance(doc, dict):
-            error = doc.get("Error")
-            if not isinstance(error, dict):
-                error = (doc.get("ErrorResponse") or {}).get("Error")
-            if isinstance(error, dict):
-                code = error.get("Code")
+        # Read the two known shapes directly; any other shape leaves code=None.
+        try:
+            code = doc["Error"]["Code"] if "Error" in doc else doc["ErrorResponse"]["Error"]["Code"]
+        except (KeyError, TypeError, AttributeError):
+            code = None
     if isinstance(code, str) and _ERROR_CODE_RE.match(code):
         return code
     return None
