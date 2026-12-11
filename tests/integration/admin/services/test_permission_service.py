@@ -15,6 +15,7 @@ from jentic_one.admin.core.permissions import (
     ORG_ADMIN,
     USERS_READ,
     USERS_WRITE,
+    compute_effective,
 )
 from jentic_one.admin.core.schema.audit import AuditEntry
 from jentic_one.admin.core.schema.user_permission_grants import UserPermissionGrant
@@ -183,7 +184,7 @@ async def test_validate_grants_unknown_permission(
 ) -> None:
     service = PermissionService(integration_context)
     with pytest.raises(UnknownPermissionError):
-        await service.validate_grants(admin_user, ["nonexistent:perm"])
+        service.validate_grants(compute_effective({ORG_ADMIN}), ["nonexistent:perm"])
 
 
 async def test_validate_grants_non_grantable(
@@ -191,7 +192,7 @@ async def test_validate_grants_non_grantable(
 ) -> None:
     service = PermissionService(integration_context)
     with pytest.raises(PermissionNotGrantableError):
-        await service.validate_grants(regular_user, [EVENTS_WRITE])
+        service.validate_grants(compute_effective({USERS_READ}), [EVENTS_WRITE])
 
 
 async def test_validate_grants_org_admin_forbidden_for_non_admin(
@@ -199,7 +200,7 @@ async def test_validate_grants_org_admin_forbidden_for_non_admin(
 ) -> None:
     service = PermissionService(integration_context)
     with pytest.raises(OrgAdminGrantForbiddenError):
-        await service.validate_grants(regular_user, [ORG_ADMIN])
+        service.validate_grants(compute_effective({USERS_READ}), [ORG_ADMIN])
 
 
 async def test_validate_grants_tolerates_retired_scopes(
@@ -212,7 +213,8 @@ async def test_validate_grants_tolerates_retired_scopes(
     the retired string is stored as-is and grants nothing.
     """
     service = PermissionService(integration_context)
-    await service.validate_grants(admin_user, sorted(RETIRED_PERMISSIONS))  # must not raise
+    retired = sorted(RETIRED_PERMISSIONS)
+    service.validate_grants(compute_effective({ORG_ADMIN}), retired)  # must not raise
 
 
 async def test_set_assigned(integration_context: Context, admin_user: str) -> None:

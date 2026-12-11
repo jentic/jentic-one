@@ -216,6 +216,7 @@ def user_deps() -> Iterator[dict[str, MagicMock]]:
         patch(f"{_USER_SVC}.InviteTokenRepository") as invites,
         patch(f"{_USER_SVC}.AuditRepository") as audit,
         patch(f"{_USER_SVC}.ensure_can_manage"),
+        patch(f"{_USER_SVC}.caller_effective", new_callable=AsyncMock, return_value=set()),
         patch(f"{_USER_SVC}.ensure_not_last_active_admin", new_callable=AsyncMock),
         patch(f"{_USER_SVC}.cancel_queued_executions_for_actor", new_callable=AsyncMock) as cancel,
     ):
