@@ -477,6 +477,37 @@ async def test_apply_credential_signs_sigv4_with_a_session_token(
     assert "authorization" not in original.headers
 
 
+async def test_apply_credential_sends_only_the_sigv4_headers_it_signs(
+    integration_context: Context, clean: None
+) -> None:
+    # A caller Host and session token would not match the signature: the
+    # upstream receives the URL's host and no token (the credential has none).
+    ctx = integration_context
+    header = await seam.create_managed_credential(
+        ctx, _sigv4_payload(), identity=_OWNER, managed_by=_MARKER
+    )
+    original = httpx.Request(
+        "GET",
+        _UPSTREAM,
+        headers={"Host": "other.example.com", "X-Amz-Security-Token": "stale-token"},
+    )
+    upstream = await _send(
+        await seam.apply_credential(
+            ctx, header.id, original, managed_by=_MARKER, expected_type=seam.CredentialType.SIGV4
+        )
+    )
+    material = SigV4Material(
+        access_key_id="AKIAMANAGEDSEAMEXAMPLE",  # pragma: allowlist secret
+        secret_access_key=_SECRET_ACCESS_KEY,
+        region="eu-west-1",
+        service="execute-api",
+    )
+    assert upstream.headers.get_list("host") == ["upstream.managed-seam.example.com"]
+    assert "x-amz-security-token" not in upstream.headers
+    assert upstream.headers["authorization"] == _expected_signature(upstream, material, b"")
+    assert original.headers["host"] == "other.example.com"
+
+
 async def test_apply_credential_reads_a_streamed_body_once_and_signs_its_hash(
     integration_context: Context, clean: None
 ) -> None:

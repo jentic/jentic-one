@@ -503,7 +503,10 @@ carry over. `expected_type` is `CredentialType.API_KEY` or
   query segments are kept byte-exact;
 - a **SigV4** credential signs the final method, URL and body (the body is read
   into memory once, so very large streamed uploads are not supported) and adds
-  `x-amz-security-token` for a session token.
+  `x-amz-security-token` for a session token. It sends only what it signs: a
+  `Host` header you set is replaced by the URL's host, and an
+  `x-amz-security-token` you set is dropped (replaced by the credential's own
+  session token, if it has one). To reach another host, put it in the URL.
 
 **It is scoped to your marker.** Only a credential whose stored marker equals
 `managed_by` in both `kind` and `ref` is applied. A missing id, an unmanaged

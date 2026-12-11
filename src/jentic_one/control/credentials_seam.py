@@ -298,6 +298,13 @@ def _apply_material(
     # The body is now a fixed byte string: send it with a length, not chunked.
     if "transfer-encoding" in headers:
         del headers["transfer-encoding"]
+    # Send only what is signed. The signer signs the URL's host, so a caller's
+    # Host is replaced by the one httpx derives from the URL (the broker drops a
+    # caller's Host the same way). A caller's session token is dropped: the
+    # signer adds the credential's own, if it has one.
+    headers["Host"] = httpx.Request(request.method, request.url).headers["host"]
+    if "x-amz-security-token" in headers:
+        del headers["x-amz-security-token"]
     if payload or "content-length" in headers:
         headers["Content-Length"] = str(len(payload))
     sig_headers = sign_request(
@@ -335,7 +342,9 @@ async def apply_credential(
       same name is replaced; other query segments stay byte-exact.
     - **SigV4**: the body is read once (``await request.aread()``) and the final
       method, URL and body are signed; ``x-amz-security-token`` is added for a
-      session token. Build the request completely first: any change after this
+      session token. A caller's ``Host`` is replaced by the URL's host and a
+      caller's ``x-amz-security-token`` is dropped, so only signed values are
+      sent. Build the request completely first: any change after this
       call breaks the signature. Call again on every retry (fresh
       ``x-amz-date``).
 

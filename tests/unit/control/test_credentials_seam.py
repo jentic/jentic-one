@@ -155,6 +155,61 @@ async def test_sigv4_over_a_streamed_body_sends_it_with_a_length() -> None:
     assert out.headers["x-amz-content-sha256"] == hashlib.sha256(b"part-1/part-2").hexdigest()
 
 
+def _signed_headers(request: httpx.Request) -> str:
+    return request.headers["authorization"].split("SignedHeaders=")[1].split(",")[0]
+
+
+@pytest.mark.parametrize(
+    ("url", "wire_host"),
+    [
+        ("https://api.example.com/v1", "api.example.com"),
+        ("https://api.example.com:8443/v1", "api.example.com:8443"),
+    ],
+)
+@pytest.mark.parametrize("caller_host", ["other.example.com", "API.EXAMPLE.COM", None])
+def test_sigv4_sends_the_host_it_signs(url: str, wire_host: str, caller_host: str | None) -> None:
+    headers = {"Host": caller_host} if caller_host else {}
+    request = httpx.Request("GET", url, headers=headers)
+    out = seam._apply_material(request, _SIGV4, b"")
+    expected = sign_request(
+        method="GET",
+        url=url,
+        body=b"",
+        material=_SIGV4,
+        now=datetime.strptime(out.headers["x-amz-date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC),
+    )
+    # The signature covers the URL's host, and that is the only Host sent.
+    assert out.headers.get_list("host") == [wire_host]
+    assert out.headers["authorization"] == expected["authorization"]
+    assert "host" in _signed_headers(out).split(";")
+    if caller_host:
+        assert request.headers["host"] == caller_host
+
+
+@pytest.mark.parametrize("name", ["x-amz-security-token", "X-Amz-Security-Token"])
+def test_sigv4_drops_a_stale_session_token_when_the_credential_has_none(name: str) -> None:
+    no_token = SigV4Material(
+        access_key_id=_SIGV4.access_key_id,
+        secret_access_key=_SIGV4.secret_access_key,
+        region=_SIGV4.region,
+        service=_SIGV4.service,
+    )
+    request = httpx.Request("GET", "https://api.example.com/v1", headers={name: "stale-token"})
+    out = seam._apply_material(request, no_token, b"")
+    assert out.headers.get_list("x-amz-security-token") == []
+    assert "x-amz-security-token" not in _signed_headers(out)
+    assert request.headers["x-amz-security-token"] == "stale-token"
+
+
+def test_sigv4_replaces_a_stale_session_token_with_the_credentials() -> None:
+    request = httpx.Request(
+        "GET", "https://api.example.com/v1", headers={"X-Amz-Security-Token": "stale-token"}
+    )
+    out = seam._apply_material(request, _SIGV4, b"")
+    assert out.headers.get_list("x-amz-security-token") == ["unit-session-token"]
+    assert "x-amz-security-token" in _signed_headers(out).split(";")
+
+
 @pytest.mark.parametrize("material", [_key("header", "X-Api-Key"), _SIGV4])
 def test_url_userinfo_is_rejected_before_anything_is_applied(
     material: seam._ApiKeyMaterial | SigV4Material,
