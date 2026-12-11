@@ -354,6 +354,56 @@ def credential_binding_suspended_directive(
     )
 
 
+def credential_binding_expired_directive(*, vendor: str, name: str, version: str) -> AgentDirective:
+    """Directive for a ``credential_binding_expired`` 403 — only the operator can renew it.
+
+    The agent's binding to a credential covering this API has passed its end
+    date. Deliberately carries no ``suggested_command``, ``connect`` or
+    ``provisioning_url``: a new connect for the same API is refused while the
+    expired binding stands, so there is no connect to offer.
+    """
+    api = "/".join(part for part in (vendor, name) if part)
+    return AgentDirective(
+        strategy="prompt_human",
+        parameters={"api": {"vendor": vendor, "name": name, "version": version}},
+        human_readable_instruction=(
+            f"Your access to '{api}' has expired. Ask your operator to renew it — "
+            "only they can. Do not request a new connection for this API. Once they "
+            "renew it, retry this call."
+        ),
+    )
+
+
+def renewal_refused_directive(
+    *, vendor: str, name: str, version: str, timed_out: bool
+) -> AgentDirective:
+    """Directive for an ended binding whose last renewal request was denied or timed out.
+
+    Either is final for the agent: no new renewal hold is filed until the
+    owner renews the binding from the console, so retrying is pointless and
+    the agent must say so plainly rather than keep asking.
+    """
+    api = "/".join(part for part in (vendor, name) if part)
+    what = (
+        "Your request to renew it went unanswered and timed out, which counts as a denial"
+        if timed_out
+        else "Your owner denied your request to renew it"
+    )
+    return AgentDirective(
+        strategy="prompt_human",
+        parameters={
+            "api": {"vendor": vendor, "name": name, "version": version},
+            "renewal": "timed_out" if timed_out else "denied",
+        },
+        human_readable_instruction=(
+            f"Your access to '{api}' has ended. {what}, so you cannot ask for renewal "
+            "again. Tell the user plainly: only your owner can restore this access, by "
+            "renewing it from the console. Do not retry this call or request a new "
+            "connection for this API until they say they have."
+        ),
+    )
+
+
 def credential_pending_directive(
     *, vendor: str, name: str, version: str, provisioning_url: str | None = None
 ) -> AgentDirective:

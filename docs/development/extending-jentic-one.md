@@ -18,8 +18,8 @@ plug into (the surfaces, the `AppContainer` composition root, the broker's
 | `AppContainer` | `jentic_one.shared.web.container` | Inject a `Broker`; mount extra routers/installers after the built-in surfaces. |
 | `AppContainer.unregistered_url_handler` | `jentic_one.shared.web.container` (contract: `jentic_one.shared.web.protocols.UnregisteredUrlHandler`) | Intercept broker traffic to unregistered METHOD+URLs at the sync web edge: return a `Response` to short-circuit, or `None` for today's 404. Fires only on the standalone broker app — wire it via `jentic_one.broker.web.app.create_app`. |
 | `register_config` | `jentic_one.shared.config` | Add a top-level config section validated by your own pydantic model. |
-| `register_target` | `jentic_one.migrations.targets` | Add an isolated migration target to the ordered upgrade/rollback sequence. |
-| `register_telemetry_event` | `jentic_one.shared.telemetry.events` | Forward extra telemetry events without editing the closed enum. |
+| `register_target` | `jentic_one.migrations.targets` | Add an isolated migration target (including custom `version_locations`) to the ordered upgrade/rollback sequence. |
+| `register_telemetry_event` | `jentic_one.shared.telemetry.events` | Forward extra telemetry events (and import `EventType`) without editing the closed enum. |
 | `register_strategy` | `jentic_one.registry.repos.search.registry` | Register a `SearchStrategy` under a new `(dialect, search_mode)` pair. Declare an optional `from_config(config, *, app_config=None)` classmethod (`ConfigurableSearchStrategy`) to receive the active `SearchConfig` and the booted `AppConfig` at resolve time; raise `SearchUnsupportedError` (resolve or query time) for the 501 `search_unsupported` problem. |
 | `resolve_strategy_by_name` | `jentic_one.registry.repos.search` | Composition seam: a composite strategy (e.g. a hybrid fusing lexical + semantic) resolves its children by `(dialect, name)` instead of importing their modules, so it uses whatever is registered under that key. Raises `SearchUnsupportedError` naming the available modes when the key is unknown. |
 | `ACTIVE_REVISION_STATES` / `search_filter_clause` | `jentic_one.registry.repos.search` | The shared pin/active-state/api-filter contract every strategy applies, so composite strategies fuse filter-identical result sets. Use `search_filter_clause(api_filters=..., revision_pins=...)` on a statement that joins `ApiRevision`; hand-written SQL builds its state predicate from `ACTIVE_REVISION_STATES`. |
@@ -27,13 +27,13 @@ plug into (the surfaces, the `AppContainer` composition root, the broker's
 | `register_state_backend` | `jentic_one.shared.state` | Register a shared-state backend (rate-limit buckets, circuit counters, `Idempotency-Key` records, auth single-use markers) under a name operators select with `state.backend`. The builder receives a `StateBackendBuildContext` (the `state:` section, whose free-form `options` mapping it validates itself, and the process's surface set) and returns a `SharedStateBackend`. The process builds one backend at app assembly, shares it across every surface it serves, and closes it once at shutdown; an unregistered name fails startup listing the registered ones. `memory` (the default) and `redis` (deprecated) are built in. Prove it with `BaseStateBackendContract`. |
 | `register_access_filter_provider` | `jentic_one.control.scoping.filters` | OR an extra read-only visibility clause into control-surface read filters (`include_shared=True` call sites only; writes stay owner-scoped). Any table the clause references must be readable by the control DB role. Inspect registered providers via `access_filter_providers()`. |
 | `register_user_deleted_hook` | `jentic_one.admin.services.user_hooks` | Run an async `fn(ctx, user_id, identity)` after a user delete commits, e.g. to clean up the extension's own per-user rows. Hooks run inside the delete request, each bounded by `USER_DELETED_HOOK_TIMEOUT_S` (10 s). Best effort, not durable: a hook that raises or times out is logged, counted (`admin.user_deleted_hook.failures`) and skipped, and nothing retries it automatically. Hooks must be idempotent: deleting an already-deleted user runs them again. |
-| `jentic_one.composition` | `jentic_one.composition` | Public composition entrypoints (`build_app`, `build_context`, `expand_allowed_dbs`) that assemble a `Context` and `FastAPI` app through the same path `jentic-one serve` uses. `build_app(ctx, apps, container=...)` uses your `AppContainer` for the combined app (any `apps` list of two or more surfaces) and for a standalone `control`, `auth` or `broker` process, and still runs the composition root's post-build wiring (such as the broker's registry resolver). A standalone `registry` or `admin` process ignores `container` and builds its default wiring. |
+| `jentic_one.composition` | `jentic_one.composition` | Public composition and CLI entrypoints (`build_app`, `build_context`, `build_default_container`, `expand_allowed_dbs`, `run_cli`) that assemble an `AppContainer`, `Context`, and `FastAPI` app through the same path `jentic-one serve` uses. `build_app(ctx, apps, container=...)` uses your `AppContainer` for the combined app (any `apps` list of two or more surfaces) and hands it to every standalone surface factory that accepts one (`control`, `auth`, `broker`), and still runs the composition root's post-build wiring (such as the broker's registry resolver). On a standalone `registry` or `admin` process, whose factory takes no container, the container's extra routers and installers are mounted on the default app. |
 | Broker caller identity | `jentic_one.broker.web.deps.require_broker_identity` (validator: `app.state.broker_token_validator`) | Authenticate a request on an extra router mounted on the standalone broker exactly as the broker's own routes do: the same `jak_` keys, opaque `at_` tokens and trusted-issuer JWTs, with the same caches and revocation. Use the dependency, or call `await app.state.broker_token_validator.validate(credential)` (returns an `Identity`, raises `TokenValidationError`). |
-| `jentic_one.control.credentials_seam` | `jentic_one.control.credentials_seam` (drift guard: `tests/arch/test_credentials_seam_public_api.py`) | Read a stored credential's header (`get_credential_header`) and decrypted material (`resolve_credential_material`, **no authorization: check the caller first**), and create, update and delete credentials your extension manages (`create_managed_credential`, `update_managed_credential`, `delete_managed_credential`). Re-exports the payload types, `SigV4Material`/`sign_request` and the `Credential` ORM class, so an extension imports nothing internal. See [Managed credentials](#managed-credentials). |
+| `jentic_one.control.credentials_seam` | `jentic_one.control.credentials_seam` (drift guard: `tests/arch/test_credentials_seam_public_api.py`) | Read a stored credential's header (`get_credential_header`), create, update and delete credentials your extension manages (`create_managed_credential`, `update_managed_credential`, `delete_managed_credential`), and attach one of them to an outgoing `httpx.Request` (`apply_credential`, scoped to your `ManagedBy` marker). No function returns decrypted material. Re-exports the payload types and the `Credential` ORM class, so an extension imports nothing internal. See [Managed credentials](#managed-credentials). |
 | `jentic_one.shared.auth.federation` | `jentic_one.shared.auth.federation` (drift guard: `tests/arch/test_federation_seam_public_api.py`) | Mint a short-lived, signed federation token for an active user (`mint_federation_token`) under the dedicated `auth.federation` issuer, plug in a signer backed by a key service (`FederationSigner`, `register_federation_signer`), build AWS session-tag claims (`aws_session_tags_claim`), and exchange the token at AWS STS (`assume_role_with_web_identity`). **The seam checks the subject is an active user, nothing more: authorize the caller first.** See [Workload identity federation](#workload-identity-federation). |
 | `registerManagedByRenderer` | `ui/src/shared/credentials/components` (`managedBy.tsx`) | Render the badge for credentials managed by your extension's kind; unregistered kinds show "Managed by <kind>". See [Managed credentials](#managed-credentials). |
 | `jentic_one.testing` | `jentic_one.testing` | Compliance base classes that prove your implementations honor the seam contracts. |
-| `jentic_one.testing.introspect` | `jentic_one.testing.introspect` | Read-only route and scoping introspection (`build_app`, `route_facts`, `scoped_tables`, `access_filter_providers`, `RouteFact`, `ScopedTable`, `INTROSPECTION_SCHEMA`) for downstream architecture and security gates. |
+| `jentic_one.testing.introspect` | `jentic_one.testing.introspect` | Read-only route, MCP tool, and scoping introspection (`build_app`, `route_facts`, `mcp_tool_facts`, `scoped_tables`, `access_filter_providers`, `RouteFact`, `McpToolFact`, `ScopedTable`, `INTROSPECTION_SCHEMA`) for downstream architecture and security gates. |
 | `pkg/core.AppContainer` | `cli/pkg/core` (Go) | Compose your own CLI binary with extra command groups. |
 
 All Python registries are process-global and populated **at import time** (e.g.
@@ -67,7 +67,8 @@ class MyExtConfig(BaseModel):
 register_config("my_ext", MyExtConfig)
 
 # An isolated migration target. Insertion order is the canonical UPGRADE order;
-# rollback reverses it. Register after the built-ins so it upgrades last.
+# rollback reverses it. Register after the built-ins so it upgrades last. Pass
+# version_locations=(...,) when your package ships its own Alembic revisions.
 register_target(MigrationTarget("my_ext", RegistryBase.metadata))
 
 # Forward an extra telemetry event. Wire names are lower_snake_case; collisions
@@ -154,33 +155,41 @@ every `SharedStateBackend` method atomically across processes; subclass
 
 ### 2. Build an `AppContainer` and compose the app
 
-Start from the default container and add your `Broker` and any extra
-routers/installers. Extra routers and installers run **after** all built-in
-surfaces, so they mount last and never shadow a built-in route. The exception
-is a surface's root `/{name:path}` catch-all (the standalone broker's forward
+Start from `build_default_container(ctx, apps=apps)` so built-in surface
+installers and lifespans (such as `/mcp` and the credential-creator lookup) stay
+wired, layer on your `Broker` and any extra routers/installers with
+`dataclasses.replace`, and pass `container=container` to
+`composition.build_app(ctx, apps, container=container)` (which delegates to
+`create_combined_app` on multi-surface shapes and to each surface factory on
+single-surface shapes). Extra routers and installers run **after** all built-in
+surfaces, so they mount last and never shadow a built-in route. The exception is
+a surface's root `/{name:path}` catch-all (the standalone broker's forward
 proxy), which `create_surface_app` includes after the extensions so it never
 shadows an extra router either.
 
 ```python
+from dataclasses import replace
+
 from fastapi import APIRouter
 
+from jentic_one.composition import build_app as compose_app, build_default_container
 from jentic_one.shared.context import Context
-from jentic_one.shared.web.app_factory import create_combined_app
-from jentic_one.shared.web.container import AppContainer
 
 from my_ext.broker import MyBroker
 
 my_router = APIRouter()  # your extra routes
 
 
-def build_app(ctx: Context):
-    container = AppContainer(
-        ctx=ctx,
+def build_app(ctx: Context, apps: list[str] | None = None):
+    active_apps = list(ctx.config.apps if apps is None else apps)
+    base = build_default_container(ctx, apps=active_apps)
+    container = replace(
+        base,
         broker=MyBroker(...),  # injected data-plane broker
-        extra_routers=[(my_router, "/my-ext", ["my-ext"])],
-        extra_installers=[lambda app, ctx: ...],  # runs against the root app last
+        extra_routers=(*base.extra_routers, (my_router, "/my-ext", ["my-ext"])),
+        extra_installers=(*base.extra_installers, lambda app, ctx: ...),
     )
-    return create_combined_app(ctx, ctx.config.apps, container=container)
+    return compose_app(ctx, active_apps, container=container)
 ```
 
 The container stashes your `broker` on `app.state.broker`. It is honored by
@@ -374,12 +383,14 @@ downstream architecture suite without importing private `_` symbols, use
 from jentic_one.testing.introspect import (
     access_filter_providers,
     build_app,
+    mcp_tool_facts,
     route_facts,
     scoped_tables,
 )
 
 app = build_app(["control", "admin", "auth", "registry"])
 facts = route_facts(app)
+tools = mcp_tool_facts()
 tables = scoped_tables()
 providers = access_filter_providers()
 ```
@@ -408,9 +419,9 @@ from jentic_one.control.credentials_seam import (
     CredentialType,
     CredentialUpdate,
     ManagedBy,
+    apply_credential,
     create_managed_credential,
     delete_managed_credential,
-    resolve_credential_material,
     update_managed_credential,
 )
 
@@ -439,8 +450,13 @@ await update_managed_credential(
     managed_by=marker,
 )
 
-# Use it — only after your own authorization decided the caller may.
-material = await resolve_credential_material(ctx, header.id, expected_type=CredentialType.API_KEY)
+# Use it — only after your own authorization decided the caller may. Build the
+# request completely, apply the credential last, and send without redirects.
+request = client.build_request("GET", "https://api.example.com/v1/items")
+request = await apply_credential(
+    ctx, header.id, request, managed_by=marker, expected_type=CredentialType.API_KEY
+)
+response = await client.send(request, follow_redirects=False)
 
 await delete_managed_credential(ctx, header.id, identity=identity, managed_by=marker)
 ```
@@ -458,8 +474,8 @@ A managed credential:
   `409 credential_managed`, it is never offered as an existing credential in a
   connect session, and the UI binding pickers leave it out;
 - **is never resolved by the broker for an agent call**, even when named with
-  `Jentic-Credential-Id` (that resolves as not found); the extension reads the
-  material through the seam instead;
+  `Jentic-Credential-Id` (that resolves as not found); the extension applies it
+  through the seam instead (`apply_credential`);
 - **is changed only by its extension**: `PATCH` and `DELETE /credentials/{id}`
   return `409 credential_managed`, except that an `org:admin` may still `DELETE`
   it (the way out when its managing object is gone). An OAuth reconnect,
@@ -475,15 +491,48 @@ credentials it created), the audit records (the marker is in the snapshots; a
 secret rotation adds `*_rotated` markers, never the value) and broker cache
 invalidation are identical.
 
-**`resolve_credential_material` performs no authorization.** It returns the
-plaintext of any `active`, `connected` credential of the expected type
-(an API key credential gives `ApiKeyMaterial`, a SigV4 one `SigV4Material`; both elide secrets in
-`repr`), and raises `CredentialUnavailableError` for a missing, inactive, not
-connected, wrong-type or undecryptable credential. It is a Python API with no
-route. The seam never caches or logs the plaintext; do not cache it either.
-`CredentialHeader.revision` (the row's `updated_at`) moves on every persisted
-change, including a rotation, so it can key a cache of anything you derive from
-the secret.
+**Using a managed credential: `apply_credential`.** The seam never hands out
+decrypted material. `apply_credential(ctx, credential_id, request, *, managed_by,
+expected_type)` takes an `httpx.Request` and returns a **new** one with the
+credential applied; the input request is never changed and its `extensions`
+carry over. `expected_type` is `CredentialType.API_KEY` or
+`CredentialType.SIGV4` (any other type raises `ValueError`):
+
+- an **API key** goes in the header, query parameter or cookie stored with it,
+  exactly where the broker would put it (default: the `Authorization` header). A
+  caller query parameter or cookie with the same name is replaced; the other
+  query segments are kept byte-exact;
+- a **SigV4** credential signs the final method, URL and body (the body is read
+  into memory once, so very large streamed uploads are not supported) and adds
+  `x-amz-security-token` for a session token. It sends only what it signs: a
+  `Host` header you set is replaced by the URL's host, and an
+  `x-amz-security-token` you set is dropped (replaced by the credential's own
+  session token, if it has one). To reach another host, put it in the URL.
+
+**It is scoped to your marker.** Only a credential whose stored marker equals
+`managed_by` in both `kind` and `ref` is applied. A missing id, an unmanaged
+credential and one managed by any other marker all raise the same
+`CredentialUnavailableError` with reason `"not found"`, before any other check,
+so a caller-supplied id cannot reach another user's credential or learn whether
+it exists. `managed_by=None` raises `TypeError`. For your own credential the
+error names the reason: `inactive`, `not connected`, `not a <type> credential`,
+`no stored key(s)` or `decryption failed`. The marker check does not decide who
+may use *your* credential: authorize your own caller before calling it. It is a
+Python API with no route. The design and its trade-offs are in the
+[credential material seam plan](../plans/issue-2155-credential-material-seam.md).
+
+**Retries and redirects.** Apply the credential last: any change to a SigV4
+request after `apply_credential` breaks the signature (the upstream answers
+403). Call it again on the original request for every retry, so each attempt
+gets a fresh `x-amz-date`, as the broker does. httpx keeps a custom header such
+as `X-Api-Key` on a cross-origin redirect, so send with
+`follow_redirects=False`, or re-apply the credential for each hop you choose to
+follow. A URL with userinfo (`user:pass@host`) raises `ValueError`. The key is
+sent to whatever URL you build: send it only to the API it belongs to.
+
+The seam never caches or logs the plaintext. `CredentialHeader.revision` (the
+row's `updated_at`) moves on every persisted change, including a rotation, so it
+can key a cache of anything you derive from the credential.
 
 In the UI, register a badge for your kind once, at import time:
 

@@ -18,6 +18,24 @@ describe('deriveTileStatus', () => {
 		expect(deriveTileStatus({ ...live, rules: rules(2, 3) })).toBe('ready');
 	});
 
+	it('says Expired once the end date passes, whatever the rules', () => {
+		const status = deriveTileStatus({ ...live, expired: true, rules: rules(3, 0) });
+		expect(status).toBe('expired');
+		expect(TILE_STATUS_LABEL[status]).toBe('Expired · renew to restore');
+	});
+
+	it('reports a suspension before an expiry, as the broker does', () => {
+		expect(
+			deriveTileStatus({ ...live, suspended: true, expired: true, rules: rules(1, 0) }),
+		).toBe('suspended');
+	});
+
+	it('reports an expiry before the agent not serving', () => {
+		expect(
+			deriveTileStatus({ ...live, agentServing: false, expired: true, rules: rules(1, 0) }),
+		).toBe('expired');
+	});
+
 	it('says Blocked when there are no rules, never Ready', () => {
 		const status = deriveTileStatus({ ...live, rules: rules(0, 0) });
 		expect(status).toBe('blocked-no-rules');
@@ -81,6 +99,19 @@ describe('deriveTileStatus', () => {
 			}),
 		).toBe('sign-in-needed');
 		expect(deriveTileStatus({ ...live, rules: none })).toBe('blocked-no-rules');
+	});
+
+	it('reads Rules out of date, never Ready, while an action rule names ids the API no longer has', () => {
+		const status = deriveTileStatus({ ...live, rules: rules(1, 1), staleActionRules: true });
+		expect(status).toBe('rules-outdated');
+		expect(TILE_STATUS_LABEL[status]).toBe('Rules out of date');
+		expect(isBlockedStatus(status)).toBe(false);
+		// Blocked still wins: with nothing allowed, no call gets through either way.
+		expect(deriveTileStatus({ ...live, rules: rules(0, 1), staleActionRules: true })).toBe(
+			'blocked-all-denied',
+		);
+		// Unset (a tile that cannot read the API's operations) reads as before.
+		expect(deriveTileStatus({ ...live, rules: rules(1, 1) })).toBe('ready');
 	});
 
 	it('only the two Blocked statuses are blocked', () => {

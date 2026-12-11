@@ -18,6 +18,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/oapi-codegen/runtime"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 // Defines values for ActorType.
@@ -32,6 +33,24 @@ func (e ActorType) Valid() bool {
 	case ActorTypeAgent:
 		return true
 	case ActorTypeUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AfterExpiry.
+const (
+	Hold   AfterExpiry = "hold"
+	Refuse AfterExpiry = "refuse"
+)
+
+// Valid indicates whether the value is a known member of the AfterExpiry enum.
+func (e AfterExpiry) Valid() bool {
+	switch e {
+	case Hold:
+		return true
+	case Refuse:
 		return true
 	default:
 		return false
@@ -692,6 +711,24 @@ func (e EditResultAccessTarget) Valid() bool {
 	}
 }
 
+// Defines values for EndingSoonBindingResponseEnding.
+const (
+	EndingSoonBindingResponseEndingEndDate EndingSoonBindingResponseEnding = "end_date"
+	EndingSoonBindingResponseEndingIdle    EndingSoonBindingResponseEnding = "idle"
+)
+
+// Valid indicates whether the value is a known member of the EndingSoonBindingResponseEnding enum.
+func (e EndingSoonBindingResponseEnding) Valid() bool {
+	switch e {
+	case EndingSoonBindingResponseEndingEndDate:
+		return true
+	case EndingSoonBindingResponseEndingIdle:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EventSeverity.
 const (
 	Critical EventSeverity = "critical"
@@ -749,6 +786,27 @@ func (e ExistingCredentialConfirmSessionRequestKind) Valid() bool {
 	}
 }
 
+// Defines values for GrantEndReason.
+const (
+	GrantEndReasonEndDate GrantEndReason = "end_date"
+	GrantEndReasonIdle    GrantEndReason = "idle"
+	GrantEndReasonUses    GrantEndReason = "uses"
+)
+
+// Valid indicates whether the value is a known member of the GrantEndReason enum.
+func (e GrantEndReason) Valid() bool {
+	switch e {
+	case GrantEndReasonEndDate:
+		return true
+	case GrantEndReasonIdle:
+		return true
+	case GrantEndReasonUses:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GroupBy.
 const (
 	GroupByAgent      GroupBy = "agent"
@@ -794,6 +852,24 @@ func (e HeldExecutionDetailResponseExecutionStatus) Valid() bool {
 	case HeldExecutionDetailResponseExecutionStatusQueued:
 		return true
 	case HeldExecutionDetailResponseExecutionStatusRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HeldExecutionKind.
+const (
+	Execution    HeldExecutionKind = "execution"
+	GrantRenewal HeldExecutionKind = "grant_renewal"
+)
+
+// Valid indicates whether the value is a known member of the HeldExecutionKind enum.
+func (e HeldExecutionKind) Valid() bool {
+	switch e {
+	case Execution:
+		return true
+	case GrantRenewal:
 		return true
 	default:
 		return false
@@ -1799,6 +1875,9 @@ type ActorSummaryResponse struct {
 // issued; treat unrecognised values as opaque labels.
 type ActorType string
 
+// AfterExpiry What a call through a binding gets once the binding has ended.
+type AfterExpiry string
+
 // AgentCreateRequest Request body for creating an agent manually.
 //
 // Examples: {"description":"Reconciles Stripe invoices against the ledger every night.","name":"invoice-reconciler","permissions":["apis:read","capabilities:execute"]}
@@ -2112,8 +2191,13 @@ type ApiInfoResponse struct {
 
 // ApiKeyConfirmSessionRequest Confirm a “manual_api_key“ session with the API key to store.
 //
-// Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","key":"example-secret","kind":"api_key","permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"revision_id":"csr_6968b3983b8b91c75627bee6"}
+// Examples: {"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","expires_at":"2026-12-31T23:59:00Z","expires_in":"P30D","idle_warning":false,"key":"example-secret","kind":"api_key","max_idle_period":"P14D","max_quota":1,"permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"renewal_period":"P30D","revision_id":"csr_6968b3983b8b91c75627bee6"}
 type ApiKeyConfirmSessionRequest struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew. Applies to the new binding.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
 	// AgentId Agent to bind when the session has none; ignored if the session already has one.
 	//
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
@@ -2129,6 +2213,21 @@ type ApiKeyConfirmSessionRequest struct {
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
 	ExpectedAgentId *string `json:"expected_agent_id,omitempty"`
 
+	// ExpiresAt When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExpiresIn How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	ExpiresIn *openapi_types.Duration `json:"expires_in,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set. Applies to the new binding.
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
 	// Key API key to store; write-only.
 	//
 	// Examples: example-secret
@@ -2139,10 +2238,25 @@ type ApiKeyConfirmSessionRequest struct {
 	// Examples: api_key
 	Kind ApiKeyConfirmSessionRequestKind `json:"kind"`
 
+	// MaxIdlePeriod The new binding's idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D), as the approver chose it: the binding ends once it goes this long without a call. Null or absent sets none. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the new binding allows before it ends (1 is single use). Null or absent sets no count. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
 	// PermissionRules Permission rules to bind for the agent (at most 100).
 	//
 	// Examples: [{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}]
 	PermissionRules []PermissionRuleSchema `json:"permission_rules"`
+
+	// RenewalPeriod How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
 
 	// RevisionId The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
 	//
@@ -2339,6 +2453,29 @@ type ApiKeyUpdateRequest struct {
 //
 // Examples: api_key
 type ApiKeyUpdateRequestType string
+
+// ApiLastUseResponse When an agent last called one API through a bound credential.
+//
+// Examples: {"api_name":"github","api_vendor":"github.com","last_used_at":"2026-02-03T14:05:00Z"}
+type ApiLastUseResponse struct {
+	// ApiName Name of the API called; null when the recorded calls carry none.
+	//
+	// Examples: github
+	ApiName *string `json:"api_name,omitempty"`
+
+	// ApiVendor Vendor of the API called.
+	//
+	// Examples: github.com
+	ApiVendor string `json:"api_vendor"`
+
+	// ApiVersion Recorded API version, when known.
+	ApiVersion *string `json:"api_version,omitempty"`
+
+	// LastUsedAt When the agent last called this API through the credential (RFC 3339).
+	//
+	// Examples: 2026-02-03T14:05:00Z
+	LastUsedAt time.Time `json:"last_used_at"`
+}
 
 // ApiLinksResponse Hypermedia links for a (local) API resource.
 //
@@ -3093,8 +3230,13 @@ type BasicAuthUpdateRequestType string
 
 // BasicConfirmSessionRequest Confirm a “manual_basic“ session with the username and password to store.
 //
-// Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","kind":"basic","password":"example-secret","permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"revision_id":"csr_6968b3983b8b91c75627bee6","username":"svc-reporting"}
+// Examples: {"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","expires_at":"2026-12-31T23:59:00Z","expires_in":"P30D","idle_warning":false,"kind":"basic","max_idle_period":"P14D","max_quota":1,"password":"example-secret","permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"renewal_period":"P30D","revision_id":"csr_6968b3983b8b91c75627bee6","username":"svc-reporting"}
 type BasicConfirmSessionRequest struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew. Applies to the new binding.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
 	// AgentId Agent to bind when the session has none; ignored if the session already has one.
 	//
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
@@ -3110,10 +3252,35 @@ type BasicConfirmSessionRequest struct {
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
 	ExpectedAgentId *string `json:"expected_agent_id,omitempty"`
 
+	// ExpiresAt When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExpiresIn How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	ExpiresIn *openapi_types.Duration `json:"expires_in,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set. Applies to the new binding.
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
 	// Kind Confirm variant; always `basic`.
 	//
 	// Examples: basic
 	Kind BasicConfirmSessionRequestKind `json:"kind"`
+
+	// MaxIdlePeriod The new binding's idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D), as the approver chose it: the binding ends once it goes this long without a call. Null or absent sets none. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the new binding allows before it ends (1 is single use). Null or absent sets no count. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
 
 	// Password Password to store; write-only.
 	//
@@ -3124,6 +3291,11 @@ type BasicConfirmSessionRequest struct {
 	//
 	// Examples: [{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}]
 	PermissionRules []PermissionRuleSchema `json:"permission_rules"`
+
+	// RenewalPeriod How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
 
 	// RevisionId The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
 	//
@@ -3143,8 +3315,13 @@ type BasicConfirmSessionRequestKind string
 
 // BearerConfirmSessionRequest Confirm a “manual_bearer“ session with the bearer token to store.
 //
-// Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","kind":"bearer","permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"revision_id":"csr_6968b3983b8b91c75627bee6","token":"example-secret"}
+// Examples: {"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","expires_at":"2026-12-31T23:59:00Z","expires_in":"P30D","idle_warning":false,"kind":"bearer","max_idle_period":"P14D","max_quota":1,"permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"renewal_period":"P30D","revision_id":"csr_6968b3983b8b91c75627bee6","token":"example-secret"}
 type BearerConfirmSessionRequest struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew. Applies to the new binding.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
 	// AgentId Agent to bind when the session has none; ignored if the session already has one.
 	//
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
@@ -3160,15 +3337,45 @@ type BearerConfirmSessionRequest struct {
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
 	ExpectedAgentId *string `json:"expected_agent_id,omitempty"`
 
+	// ExpiresAt When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExpiresIn How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	ExpiresIn *openapi_types.Duration `json:"expires_in,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set. Applies to the new binding.
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
 	// Kind Confirm variant; always `bearer`.
 	//
 	// Examples: bearer
 	Kind BearerConfirmSessionRequestKind `json:"kind"`
 
+	// MaxIdlePeriod The new binding's idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D), as the approver chose it: the binding ends once it goes this long without a call. Null or absent sets none. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the new binding allows before it ends (1 is single use). Null or absent sets no count. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
 	// PermissionRules Permission rules to bind for the agent (at most 100).
 	//
 	// Examples: [{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}]
 	PermissionRules []PermissionRuleSchema `json:"permission_rules"`
+
+	// RenewalPeriod How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
 
 	// RevisionId The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
 	//
@@ -3273,12 +3480,27 @@ type BearerTokenUpdateRequestType string
 
 // BindingAccessResponse A binding's permission rules plus the rest of what it grants.
 //
-// Examples: {"data":[{"_comment":"Read-only access to charges.","_system":false,"effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"granted_scopes":["repo","read:user"],"rule_set":{"curated":false,"id":"prs_6968b3987c22b63e87e79f05","name":"Stripe read-only","rules":[{"_comment":"Read-only access to charges.","_system":false,"effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}]},"scope_catalog":[{"classification":"write","description":"Send email as the user.","name":"gmail.send"}],"scopes_editable":true,"suspended":false}
+// Examples: {"data":[{"_comment":"Read-only access to charges.","_system":false,"effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","granted_scopes":["repo","read:user"],"rule_set":{"curated":false,"id":"prs_6968b3987c22b63e87e79f05","name":"Stripe read-only","rules":[{"_comment":"Read-only access to charges.","_system":false,"effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}]},"scope_catalog":[{"classification":"write","description":"Send email as the user.","name":"gmail.send"}],"scopes_editable":true,"suspended":false}
 type BindingAccessResponse struct {
 	// Data The binding's permission rules, in evaluation order.
 	//
 	// Examples: [{"_comment":"Read-only access to charges.","_system":false,"effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}]
 	Data []PermissionRuleReadSchema `json:"data"`
+
+	// Expired True when `expires_at` has passed: the agent cannot use the binding, and no rule change brings it back. Only the operator can renew it.
+	//
+	// Examples: false
+	Expired *bool `json:"expired,omitempty"`
+
+	// ExpiredReason Which limit ended the binding while `expired` is true: `end_date` (`expires_at` passed), `idle` (unused for its idle limit) or `uses` (no uses left). Null while the binding holds.
+	//
+	// Examples: null
+	ExpiredReason *GrantEndReason `json:"expired_reason,omitempty"`
+
+	// ExpiresAt When the binding stops authorizing calls (RFC 3339); null if it never expires. Independent of `suspended`.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 
 	// GrantedScopes Scopes the credential's OAuth grant holds; null when it has none.
 	//
@@ -3787,11 +4009,11 @@ type CreateAdminRequest struct {
 
 // CredentialAgentListResponse Paginated list of agents directly bound to a credential.
 //
-// Examples: {"data":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"billing-assistant","bound_at":"2026-01-15T09:30:00Z","rule_set_id":"prs_6968b3987c22b63e87e79f05","status":"active","suspended":false,"suspended_reason":"api_deleted"}],"has_more":true,"next_cursor":"eyJ0IjogIjIwMjYtMDEtMTVUMDk6MzA6MDArMDA6MDAiLCAiaWQiOiAiM2YyYjhjMWUtN2Q0YS00ZTliLWE2YzUtMWQyZTNmNGE1YjZjIn0="}
+// Examples: {"data":[{"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"billing-assistant","bound_at":"2026-01-15T09:30:00Z","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-02-03T14:05:00Z","max_idle_period":"P14D","max_quota":1,"owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","quota_remaining":1,"renewal_period":"P30D","rule_set_id":"prs_6968b3987c22b63e87e79f05","status":"active","suspended":false,"suspended_reason":"api_deleted"}],"has_more":true,"next_cursor":"eyJ0IjogIjIwMjYtMDEtMTVUMDk6MzA6MDArMDA6MDAiLCAiaWQiOiAiM2YyYjhjMWUtN2Q0YS00ZTliLWE2YzUtMWQyZTNmNGE1YjZjIn0="}
 type CredentialAgentListResponse struct {
 	// Data The page of bound agents.
 	//
-	// Examples: [{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"billing-assistant","bound_at":"2026-01-15T09:30:00Z","rule_set_id":"prs_6968b3987c22b63e87e79f05","status":"active","suspended":false,"suspended_reason":"api_deleted"}]
+	// Examples: [{"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"billing-assistant","bound_at":"2026-01-15T09:30:00Z","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-02-03T14:05:00Z","max_idle_period":"P14D","max_quota":1,"owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","quota_remaining":1,"renewal_period":"P30D","rule_set_id":"prs_6968b3987c22b63e87e79f05","status":"active","suspended":false,"suspended_reason":"api_deleted"}]
 	Data []CredentialAgentResponse `json:"data"`
 
 	// HasMore Whether more results exist after this page.
@@ -3807,8 +4029,13 @@ type CredentialAgentListResponse struct {
 
 // CredentialAgentResponse Agent directly bound to a credential.
 //
-// Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"billing-assistant","bound_at":"2026-01-15T09:30:00Z","rule_set_id":"prs_6968b3987c22b63e87e79f05","status":"active","suspended":false,"suspended_reason":"api_deleted"}
+// Examples: {"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"billing-assistant","bound_at":"2026-01-15T09:30:00Z","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-02-03T14:05:00Z","max_idle_period":"P14D","max_quota":1,"owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","quota_remaining":1,"renewal_period":"P30D","rule_set_id":"prs_6968b3987c22b63e87e79f05","status":"active","suspended":false,"suspended_reason":"api_deleted"}
 type CredentialAgentResponse struct {
+	// AfterExpiry What a call through the binding gets once it has ended: `hold` holds the first call for the owner to renew; `refuse` answers `403 credential_binding_expired`.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
 	// AgentId ID of the bound agent.
 	//
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
@@ -3823,6 +4050,61 @@ type CredentialAgentResponse struct {
 	//
 	// Examples: 2026-01-15T09:30:00Z
 	BoundAt time.Time `json:"bound_at"`
+
+	// Expired Whether any limit of the binding has been reached: the agent cannot execute through this credential until the binding is renewed.
+	//
+	// Examples: false
+	Expired *bool `json:"expired,omitempty"`
+
+	// ExpiredReason Which limit ended the binding while `expired` is true: `end_date` (`expires_at` passed), `idle` (unused for `max_idle_period`) or `uses` (no uses left). Null while the binding holds.
+	//
+	// Examples: null
+	ExpiredReason *GrantEndReason `json:"expired_reason,omitempty"`
+
+	// ExpiresAt When the binding stops authorizing calls (RFC 3339); null if it never expires. Independent of `suspended`.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// IdleExpiresAt When the idle limit ends the binding if it is not used before then (RFC 3339); null without an idle limit.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	IdleExpiresAt *time.Time `json:"idle_expires_at,omitempty"`
+
+	// IdleWarning Whether the agent's owner is warned before the binding ends (its end date or idle limit).
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
+	// LastAttemptedUseAt When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
+	//
+	// Examples: 2026-02-03T14:05:00Z
+	LastAttemptedUseAt *time.Time `json:"last_attempted_use_at,omitempty"`
+
+	// MaxIdlePeriod Idle limit (an ISO 8601 duration, e.g. P14D): the binding ends once it goes this long without a call. Null when it has none.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the binding allows before it ends; null for unlimited.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
+	// OwnerId ID of the user who owns the bound agent; null for an unclaimed self-registration. Changing the binding (suspending, resuming or renewing it) takes the agent's owner or an `org:admin`, on top of the credential's own checks.
+	//
+	// Examples: usr_6968b3987ee4c3ec0b4ee3b9
+	OwnerId *string `json:"owner_id,omitempty"`
+
+	// QuotaRemaining How many calls it still allows; null without a use count.
+	//
+	// Examples: 1
+	QuotaRemaining *int `json:"quota_remaining,omitempty"`
+
+	// RenewalPeriod How long each renewal grants (an ISO 8601 duration): `:renew` moves `expires_at` to now plus this. Null: a renewal cannot extend the end date.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
 
 	// RuleSetId Shared permission rule set this binding points at, if any. While attached, the set's ordered list is the binding's effective policy; null means the binding's inline rules apply.
 	//
@@ -3847,18 +4129,58 @@ type CredentialAgentResponse struct {
 
 // CredentialBindRequest Request body for directly binding a credential to an agent.
 //
-// Examples: {"credential_id":"cred_6968b39855d91a3561684b32"}
+// Examples: {"after_expiry":"hold","credential_id":"cred_6968b39855d91a3561684b32","expires_at":"2026-12-31T23:59:00Z","expires_in":"P30D","idle_warning":false,"max_idle_period":"P14D","max_quota":1,"renewal_period":"P30D"}
 type CredentialBindRequest struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
 	// CredentialId ID of the credential to bind to the agent.
 	//
 	// Examples: cred_6968b39855d91a3561684b32
 	CredentialId string `json:"credential_id"`
+
+	// ExpiresAt When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it with `:renew`, or PATCHes a later time or null. Null for a binding that never expires (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy (`GET /agents/credentials:policy`; none unless the org sets one). Prefer `expires_in`: with only `expires_at`, `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExpiresIn How long the binding lasts from now, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (PT1S to P999D, e.g. P30D; no years or months). Preferred over `expires_at`: the server sets `expires_at` to now plus this and `renewal_period` to this, from one clock reading. Not nullable. Not allowed with `expires_at`.
+	//
+	// Examples: P30D
+	ExpiresIn *openapi_types.Duration `json:"expires_in,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set.
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
+	// MaxIdlePeriod Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Omit for no idle limit.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Omit for unlimited calls.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
+	// RenewalPeriod How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org's maximum). Null: `:renew` cannot extend the end date. Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
 }
 
 // CredentialBindingEntry Direct agent↔credential binding summary for the /me response (theme 5 phase 1).
 //
-// Examples: {"bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","name":"Stripe production key","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"state":"pending","suspended":false,"suspended_reason":"api_deleted"}
+// Examples: {"after_expiry":"hold","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-11-20T10:00:00Z","max_idle_period":"P14D","max_quota":1,"name":"Stripe production key","quota_remaining":1,"renewal_period":"P30D","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"state":"pending","suspended":false,"suspended_reason":"api_deleted"}
 type CredentialBindingEntry struct {
+	// AfterExpiry What a call through the binding gets once it has ended: `hold` holds the first call for the owner to renew; `refuse` answers `403 credential_binding_expired` (ask your owner to renew).
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
 	// BoundAt When the credential was bound (RFC 3339).
 	//
 	// Examples: 2026-01-15T09:30:00Z
@@ -3869,10 +4191,60 @@ type CredentialBindingEntry struct {
 	// Examples: cred_6968b39855d91a3561684b32
 	CredentialId string `json:"credential_id"`
 
+	// Expired Whether any limit has been reached; the agent cannot execute through an expired binding until its operator renews it.
+	//
+	// Examples: false
+	Expired *bool `json:"expired,omitempty"`
+
+	// ExpiredReason Which limit ended the binding while `expired` is true: `end_date` (`expires_at` passed), `idle` (unused for its idle limit) or `uses` (no uses left). Null while the binding holds.
+	//
+	// Examples: null
+	ExpiredReason *GrantEndReason `json:"expired_reason,omitempty"`
+
+	// ExpiresAt When the binding stops authorizing calls (RFC 3339); null if it never expires.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// IdleExpiresAt When the idle limit ends the binding if it is not used before then (RFC 3339); null without an idle limit. Each call moves it later.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	IdleExpiresAt *time.Time `json:"idle_expires_at,omitempty"`
+
+	// IdleWarning Whether the owner is warned before the binding ends (its end date or idle limit).
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
+	// LastAttemptedUseAt When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
+	//
+	// Examples: 2026-11-20T10:00:00Z
+	LastAttemptedUseAt *time.Time `json:"last_attempted_use_at,omitempty"`
+
+	// MaxIdlePeriod Idle limit (an ISO 8601 duration, e.g. P14D): the binding ends once it goes this long without a call; null when it has none.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the binding allows before it ends; null for unlimited.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
 	// Name Name of the bound credential; null if it no longer exists or cannot be resolved.
 	//
 	// Examples: Stripe production key
 	Name *string `json:"name,omitempty"`
+
+	// QuotaRemaining How many calls it still allows; null without a use count.
+	//
+	// Examples: 1
+	QuotaRemaining *int `json:"quota_remaining,omitempty"`
+
+	// RenewalPeriod How long your operator's `:renew` would grant (an ISO 8601 duration, e.g. P30D): tell them this when your access has ended. Null: a renewal cannot extend the end date.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
 
 	// RuleSetId ID of the shared permission rule set attached; null when inline rules apply.
 	//
@@ -3902,18 +4274,74 @@ type CredentialBindingEntry struct {
 
 // CredentialBindingListResponse List of direct credential bindings.
 //
-// Examples: {"data":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","id":"acb_6968b3989a4f1c2e7d3b5a60","name":"Stripe production key","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"suspended":false,"suspended_reason":"api_deleted"}]}
+// Examples: {"data":[{"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","id":"acb_6968b3989a4f1c2e7d3b5a60","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-02-03T14:05:00Z","last_used_by_api":[{"api_name":"github","api_vendor":"github.com","last_used_at":"2026-02-03T14:05:00Z"}],"max_idle_period":"P14D","max_quota":1,"name":"Stripe production key","quota_remaining":1,"renewal_period":"P30D","renewed_at":"2026-12-31T23:59:00Z","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"suspended":false,"suspended_reason":"api_deleted"}]}
 type CredentialBindingListResponse struct {
 	// Data The agent's direct credential bindings.
 	//
-	// Examples: [{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","id":"acb_6968b3989a4f1c2e7d3b5a60","name":"Stripe production key","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"suspended":false,"suspended_reason":"api_deleted"}]
+	// Examples: [{"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","id":"acb_6968b3989a4f1c2e7d3b5a60","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-02-03T14:05:00Z","last_used_by_api":[{"api_name":"github","api_vendor":"github.com","last_used_at":"2026-02-03T14:05:00Z"}],"max_idle_period":"P14D","max_quota":1,"name":"Stripe production key","quota_remaining":1,"renewal_period":"P30D","renewed_at":"2026-12-31T23:59:00Z","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"suspended":false,"suspended_reason":"api_deleted"}]
 	Data []CredentialBindingResponse `json:"data"`
+}
+
+// CredentialBindingPatchRequest Request body for editing a credential binding: change exactly the fields sent.
+//
+// A field left out is never touched, capped or defaulted. Where a field is
+// nullable, `null` clears it. PATCH never changes `renewed_at`, the idle clock,
+// `suspended` or `quota_remaining` (except to keep it within a new `max_quota`):
+// restarting a grant is `POST …:renew`. An empty body changes nothing, and is
+// refused (409) when the binding has ended.
+//
+// Examples: {"after_expiry":"refuse","expires_at":"2026-12-31T23:59:00Z","expires_in":"P30D","idle_warning":true,"max_idle_period":"P14D","max_quota":1,"quota_remaining":3,"renewal_period":"P30D"}
+type CredentialBindingPatchRequest struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew. Leave it out to keep it as it is.
+	//
+	// Examples: refuse
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
+	// ExpiresAt When the binding stops authorizing calls (RFC 3339, in the future). After this moment the broker refuses the agent's calls through it with 403 `credential_binding_expired`, whatever its token. The binding keeps its permission rules; an owner renews it with `:renew`, or PATCHes a later time or null. Send null to clear the end date; leave it out to keep it. Not allowed with `expires_in`.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExpiresIn How long the binding lasts from now, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (PT1S to P999D, e.g. P30D; no years or months). Sets `expires_at` to now plus this. Not nullable; leave it out to keep the end date. Not allowed with `expires_at`.
+	//
+	// Examples: P30D
+	ExpiresIn *openapi_types.Duration `json:"expires_in,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set. Leave it out to keep it as it is.
+	//
+	// Examples: true
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
+	// MaxIdlePeriod Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Send null to remove the idle limit; leave it out to keep it.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Send null to remove the count (this also clears `quota_remaining`); leave it out to keep it. If `quota_remaining` is above the new count it is lowered to match; a binding that had no count starts with every use left.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
+	// QuotaRemaining Set how many calls the binding still allows (0 to `max_quota`; 422 when the binding has no `max_quota`). Not nullable; leave it out to keep it. Setting 0 ends the binding.
+	//
+	// Examples: 3
+	QuotaRemaining *int `json:"quota_remaining,omitempty"`
+
+	// RenewalPeriod How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org's maximum). Null: `:renew` cannot extend the end date. Send null to clear it; leave it out to keep it.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
 }
 
 // CredentialBindingResponse Direct agent↔credential binding representation in API responses.
 //
-// Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","id":"acb_6968b3989a4f1c2e7d3b5a60","name":"Stripe production key","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"suspended":false,"suspended_reason":"api_deleted"}
+// Examples: {"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","id":"acb_6968b3989a4f1c2e7d3b5a60","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-02-03T14:05:00Z","last_used_by_api":[{"api_name":"github","api_vendor":"github.com","last_used_at":"2026-02-03T14:05:00Z"}],"max_idle_period":"P14D","max_quota":1,"name":"Stripe production key","quota_remaining":1,"renewal_period":"P30D","renewed_at":"2026-12-31T23:59:00Z","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"suspended":false,"suspended_reason":"api_deleted"}
 type CredentialBindingResponse struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
 	// AgentId ID of the agent the credential is bound to.
 	//
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
@@ -3929,15 +4357,75 @@ type CredentialBindingResponse struct {
 	// Examples: cred_6968b39855d91a3561684b32
 	CredentialId string `json:"credential_id"`
 
+	// Expired Whether any limit of the binding has been reached (see `expired_reason`).
+	//
+	// Examples: false
+	Expired *bool `json:"expired,omitempty"`
+
+	// ExpiredReason Which limit ended the binding while `expired` is true: `end_date` (`expires_at` passed), `idle` (unused for `max_idle_period`) or `uses` (no uses left). Null while the binding holds.
+	//
+	// Examples: null
+	ExpiredReason *GrantEndReason `json:"expired_reason,omitempty"`
+
+	// ExpiresAt When the binding stops authorizing calls (RFC 3339); null if it never expires.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
 	// Id Unique ID of the binding.
 	//
 	// Examples: acb_6968b3989a4f1c2e7d3b5a60
 	Id string `json:"id"`
 
+	// IdleExpiresAt When the idle limit ends the binding if it is not used before then (RFC 3339); null without an idle limit. Each use moves it later.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	IdleExpiresAt *time.Time `json:"idle_expires_at,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set.
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
+	// LastAttemptedUseAt When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
+	//
+	// Examples: 2026-02-03T14:05:00Z
+	LastAttemptedUseAt *time.Time `json:"last_attempted_use_at,omitempty"`
+
+	// LastUsedByApi `last_used_at` per API the agent called through this credential, most recent first (from the recorded calls); a vendor-wide credential has one entry per API used.
+	//
+	// Examples: [{"api_name":"github","api_vendor":"github.com","last_used_at":"2026-02-03T14:05:00Z"}]
+	LastUsedByApi *[]ApiLastUseResponse `json:"last_used_by_api,omitempty"`
+
+	// MaxIdlePeriod Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Null for unlimited calls.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
 	// Name Name of the bound credential; null if it cannot be resolved.
 	//
 	// Examples: Stripe production key
 	Name *string `json:"name,omitempty"`
+
+	// QuotaRemaining How many calls the binding still allows; null without a use count.
+	//
+	// Examples: 1
+	QuotaRemaining *int `json:"quota_remaining,omitempty"`
+
+	// RenewalPeriod How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org's maximum). Null: `:renew` cannot extend the end date.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
+
+	// RenewedAt When the binding was granted or last renewed with `:renew` (RFC 3339); the idle clock restarts at the later of this and `last_attempted_use_at`. PATCH never changes it.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	RenewedAt *time.Time `json:"renewed_at,omitempty"`
 
 	// RuleSetId ID of the shared permission rule set attached; null when inline rules apply.
 	//
@@ -4175,6 +4663,16 @@ type DecideHeldExecutionRequest struct {
 
 	// Reason Optional reason, recorded with the decision.
 	Reason *string `json:"reason,omitempty"`
+
+	// Renewal Approving a `grant_renewal` hold: the binding's fresh policy, which replaces its old one (renewing also restarts its idle clock and restores its uses). Required to approve one; refused on any other hold.
+	//
+	// Examples: {"after_expiry":"hold","expires_at":"2026-02-15T09:30:00Z","idle_warning":false,"max_idle_period":"P14D","max_quota":1}
+	Renewal *GrantRenewalRequest `json:"renewal,omitempty"`
+
+	// Run With `renewal`: whether the held call runs once access is renewed. `false` renews and fails the call (for a stale one).
+	//
+	// Examples: true
+	Run *bool `json:"run,omitempty"`
 }
 
 // DenyRequest Request body for denying an agent.
@@ -4306,6 +4804,21 @@ type DeviceAuthorizationRegistrationCreateRequest struct {
 //
 // Examples: device_authorization
 type DeviceAuthorizationRegistrationCreateRequestFlowKind string
+
+// DurationLimitResponse A default and a maximum for one duration, as ISO 8601 durations; null when unset.
+//
+// Examples: {"default":"P30D","max":"P90D"}
+type DurationLimitResponse struct {
+	// Default Applied when a creation sets no policy; null for none.
+	//
+	// Examples: P30D
+	Default *openapi_types.Duration `json:"default,omitempty"`
+
+	// Max The longest allowed; when set, every grant (or agent) must have one.
+	//
+	// Examples: P90D
+	Max *openapi_types.Duration `json:"max,omitempty"`
+}
 
 // EditAgentRef Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}
 type EditAgentRef struct {
@@ -4665,6 +5178,151 @@ type EffectivePermission struct {
 	Name string `json:"name"`
 }
 
+// EndingSoonBindingListResponse Bindings that will soon reach their idle limit.
+//
+// Examples: {"data":[{"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"invoice-reconciler","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","ending":"end_date","ends_at":"2026-12-31T23:59:00Z","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","id":"acb_6968b3989a4f1c2e7d3b5a60","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-02-03T14:05:00Z","last_used_by_api":[{"api_name":"github","api_vendor":"github.com","last_used_at":"2026-02-03T14:05:00Z"}],"max_idle_period":"P14D","max_quota":1,"name":"Stripe production key","quota_remaining":1,"renewal_period":"P30D","renewed_at":"2026-12-31T23:59:00Z","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"suspended":false,"suspended_reason":"api_deleted"}]}
+type EndingSoonBindingListResponse struct {
+	// Data Bindings with the warning on that end soon, soonest first.
+	//
+	// Examples: [{"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"invoice-reconciler","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","ending":"end_date","ends_at":"2026-12-31T23:59:00Z","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","id":"acb_6968b3989a4f1c2e7d3b5a60","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-02-03T14:05:00Z","last_used_by_api":[{"api_name":"github","api_vendor":"github.com","last_used_at":"2026-02-03T14:05:00Z"}],"max_idle_period":"P14D","max_quota":1,"name":"Stripe production key","quota_remaining":1,"renewal_period":"P30D","renewed_at":"2026-12-31T23:59:00Z","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"suspended":false,"suspended_reason":"api_deleted"}]
+	Data []EndingSoonBindingResponse `json:"data"`
+}
+
+// EndingSoonBindingResponse A binding whose end date or idle limit will end it soon.
+//
+// Examples: {"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"invoice-reconciler","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","ending":"end_date","ends_at":"2026-12-31T23:59:00Z","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","id":"acb_6968b3989a4f1c2e7d3b5a60","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-02-03T14:05:00Z","last_used_by_api":[{"api_name":"github","api_vendor":"github.com","last_used_at":"2026-02-03T14:05:00Z"}],"max_idle_period":"P14D","max_quota":1,"name":"Stripe production key","quota_remaining":1,"renewal_period":"P30D","renewed_at":"2026-12-31T23:59:00Z","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"suspended":false,"suspended_reason":"api_deleted"}
+type EndingSoonBindingResponse struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
+	// AgentId ID of the agent the credential is bound to.
+	//
+	// Examples: agnt_6968b3984d1c238dbe7e2e29
+	AgentId string `json:"agent_id"`
+
+	// AgentName Name of the agent the credential is bound to.
+	//
+	// Examples: invoice-reconciler
+	AgentName string `json:"agent_name"`
+
+	// BoundAt When the credential was bound (RFC 3339).
+	//
+	// Examples: 2026-01-15T09:30:00Z
+	BoundAt time.Time `json:"bound_at"`
+
+	// CredentialId ID of the bound credential.
+	//
+	// Examples: cred_6968b39855d91a3561684b32
+	CredentialId string `json:"credential_id"`
+
+	// Ending Which limit ends it at `ends_at`: its end date (`end_date`) or its idle limit unless the agent uses it first (`idle`).
+	//
+	// Examples: end_date
+	Ending EndingSoonBindingResponseEnding `json:"ending"`
+
+	// EndsAt When the binding ends (RFC 3339): the nearer of its end date and its idle deadline, of those due a warning.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	EndsAt time.Time `json:"ends_at"`
+
+	// Expired Whether any limit of the binding has been reached (see `expired_reason`).
+	//
+	// Examples: false
+	Expired *bool `json:"expired,omitempty"`
+
+	// ExpiredReason Which limit ended the binding while `expired` is true: `end_date` (`expires_at` passed), `idle` (unused for `max_idle_period`) or `uses` (no uses left). Null while the binding holds.
+	//
+	// Examples: null
+	ExpiredReason *GrantEndReason `json:"expired_reason,omitempty"`
+
+	// ExpiresAt When the binding stops authorizing calls (RFC 3339); null if it never expires.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// Id Unique ID of the binding.
+	//
+	// Examples: acb_6968b3989a4f1c2e7d3b5a60
+	Id string `json:"id"`
+
+	// IdleExpiresAt When the idle limit ends the binding if it is not used before then (RFC 3339); null without an idle limit. Each use moves it later.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	IdleExpiresAt *time.Time `json:"idle_expires_at,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set.
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
+	// LastAttemptedUseAt When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
+	//
+	// Examples: 2026-02-03T14:05:00Z
+	LastAttemptedUseAt *time.Time `json:"last_attempted_use_at,omitempty"`
+
+	// LastUsedByApi `last_used_at` per API the agent called through this credential, most recent first (from the recorded calls); a vendor-wide credential has one entry per API used.
+	//
+	// Examples: [{"api_name":"github","api_vendor":"github.com","last_used_at":"2026-02-03T14:05:00Z"}]
+	LastUsedByApi *[]ApiLastUseResponse `json:"last_used_by_api,omitempty"`
+
+	// MaxIdlePeriod Idle limit, as an ISO 8601 duration of weeks, days, hours, minutes or seconds (P1D to P999D, e.g. P14D; no years or months): the binding ends once it has gone this long without a call, and the broker then refuses calls through it with 403 `credential_binding_expired`. Each attempted call restarts the clock (counted at most about hourly), and so does `:renew`; a binding that is never used ends one idle period after it was granted. Null when it has no idle limit.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the binding allows before it ends (1 is single use); each authorized call that goes out to the upstream takes one, whatever it answers (a call the permission rules refuse takes none), and `:renew` restores the count. Null for unlimited calls.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
+	// Name Name of the bound credential; null if it cannot be resolved.
+	//
+	// Examples: Stripe production key
+	Name *string `json:"name,omitempty"`
+
+	// QuotaRemaining How many calls the binding still allows; null without a use count.
+	//
+	// Examples: 1
+	QuotaRemaining *int `json:"quota_remaining,omitempty"`
+
+	// RenewalPeriod How long each renewal grants, as an ISO 8601 duration (PT1S to P999D): `:renew` moves `expires_at` to now plus this (never earlier than it already is, and capped at the org's maximum). Null: `:renew` cannot extend the end date.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
+
+	// RenewedAt When the binding was granted or last renewed with `:renew` (RFC 3339); the idle clock restarts at the later of this and `last_attempted_use_at`. PATCH never changes it.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	RenewedAt *time.Time `json:"renewed_at,omitempty"`
+
+	// RuleSetId ID of the shared permission rule set attached; null when inline rules apply.
+	//
+	// Examples: prs_6968b3987c22b63e87e79f05
+	RuleSetId *string `json:"rule_set_id,omitempty"`
+
+	// Serves The APIs the bound credential serves; empty if unresolvable.
+	//
+	// Examples: [{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}]
+	Serves *[]ServedApiRef `json:"serves,omitempty"`
+
+	// Suspended Whether the binding is suspended, cutting off the agent's access to it.
+	//
+	// Examples: false
+	Suspended bool `json:"suspended"`
+
+	// SuspendedReason Why the binding is suspended: null for a manual suspension, `api_deleted` when the API the credential serves was deleted; cleared on resume.
+	//
+	// Examples: api_deleted
+	SuspendedReason *string `json:"suspended_reason,omitempty"`
+}
+
+// EndingSoonBindingResponseEnding Which limit ends it at `ends_at`: its end date (`end_date`) or its idle limit unless the agent uses it first (`idle`).
+//
+// Examples: end_date
+type EndingSoonBindingResponseEnding string
+
 // ErrorItem A granular error detail entry within the errors[] array of a ProblemDetails response.
 //
 // At least one of pointer, parameter, or header SHOULD be present to identify the error source.
@@ -4983,8 +5641,13 @@ type ExecutionStatus string
 // When its OAuth grant lacks scopes the session asks for, the response is
 // the vendor challenge for them and the bind lands with the grant.
 //
-// Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","credential_id":"cred_6968b39855d91a3561684b32","digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","kind":"existing_credential","permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"revision_id":"csr_6968b3983b8b91c75627bee6"}
+// Examples: {"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","credential_id":"cred_6968b39855d91a3561684b32","digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","expires_at":"2026-12-31T23:59:00Z","expires_in":"P30D","idle_warning":false,"kind":"existing_credential","max_idle_period":"P14D","max_quota":1,"permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"renewal_period":"P30D","revision_id":"csr_6968b3983b8b91c75627bee6"}
 type ExistingCredentialConfirmSessionRequest struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew. Applies to the new binding.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
 	// AgentId Agent to bind when the session has none; ignored if the session already has one.
 	//
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
@@ -5005,15 +5668,45 @@ type ExistingCredentialConfirmSessionRequest struct {
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
 	ExpectedAgentId *string `json:"expected_agent_id,omitempty"`
 
+	// ExpiresAt When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExpiresIn How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	ExpiresIn *openapi_types.Duration `json:"expires_in,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set. Applies to the new binding.
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
 	// Kind Confirm variant; always `existing_credential`.
 	//
 	// Examples: existing_credential
 	Kind ExistingCredentialConfirmSessionRequestKind `json:"kind"`
 
+	// MaxIdlePeriod The new binding's idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D), as the approver chose it: the binding ends once it goes this long without a call. Null or absent sets none. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the new binding allows before it ends (1 is single use). Null or absent sets no count. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
 	// PermissionRules Permission rules to bind for the agent (at most 100).
 	//
 	// Examples: [{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}]
 	PermissionRules []PermissionRuleSchema `json:"permission_rules"`
+
+	// RenewalPeriod How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
 
 	// RevisionId The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
 	//
@@ -5034,8 +5727,13 @@ type ExistingCredentialConfirmSessionRequestKind string
 // them first (“needs_vendor_consent“), which widens the access of every
 // agent in “other_bound_agents“ too.
 //
-// Examples: {"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}
+// Examples: {"agent_binding":{"expired":false,"expires_at":"2026-12-31T23:59:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":1,"suspended":false},"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}
 type ExistingCredentialResponse struct {
+	// AgentBinding The session agent's own binding to this credential, when it already has one: confirming with it binds nothing new, so the binding keeps these limits.
+	//
+	// Examples: {"expired":false,"expires_at":"2026-12-31T23:59:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":1,"suspended":false}
+	AgentBinding *SessionAgentBindingResponse `json:"agent_binding,omitempty"`
+
 	// CanBind Whether this viewer may use it: its grant covers the request, or the missing scopes can be consented and the viewer may widen it.
 	//
 	// Examples: true
@@ -5072,6 +5770,14 @@ type ExistingCredentialResponse struct {
 	Type string `json:"type"`
 }
 
+// ExplainHeldExecutionRequest The filing agent's explanation of why it made a held call.
+//
+// Examples: {"reason":"Customer 4821 asked for a replacement order"}
+type ExplainHeldExecutionRequest struct {
+	// Reason One or two sentences on why the call is needed, shown to the reviewer as the agent's own claim. Control and text-direction characters are removed and the text is cut to 1024 characters.
+	Reason string `json:"reason"`
+}
+
 // GovernedHostsResponse The caller's governed host set (canonical order) with its change digest.
 //
 // **Hosts only, deliberately**: the set exists for interception scoping
@@ -5095,6 +5801,69 @@ type GovernedHostsResponse struct {
 	//
 	// Examples: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
 	Digest string `json:"digest"`
+}
+
+// GrantEndReason Which limit ended a grant, as binding responses and denials report it.
+type GrantEndReason string
+
+// GrantPolicyLimitsResponse The org's defaults and maximums for new grants.
+//
+// Examples: {"expires_in":{"default":"P30D","max":"P90D"},"idle_period":{"default":"P30D","max":"P90D"},"single_use_by_default":false}
+type GrantPolicyLimitsResponse struct {
+	// ExpiresIn A grant's end date, as a lifetime from when it is granted or renewed.
+	//
+	// Examples: {"default":"P30D","max":"P90D"}
+	ExpiresIn DurationLimitResponse `json:"expires_in"`
+
+	// IdlePeriod A grant's idle limit.
+	//
+	// Examples: {"default":"P30D","max":"P90D"}
+	IdlePeriod DurationLimitResponse `json:"idle_period"`
+
+	// SingleUseByDefault Whether a grant created with no policy allows a single call.
+	//
+	// Examples: false
+	SingleUseByDefault bool `json:"single_use_by_default"`
+}
+
+// GrantRenewalRequest Re-grant access for an ended binding: `:renew` it, then apply these overrides.
+//
+// Approving first renews the binding as its `:renew` endpoint does (restarting
+// the idle clock, restoring the uses, and moving the end date forward by its
+// `renewal_period`), then applies each limit sent as a PATCH would: it is set,
+// and null clears it where the field is nullable; a limit left out stays as the
+// renewal left it. An empty renewal is a plain `:renew`. If the binding would
+// still be ended (for example its end date has passed and it has no
+// `renewal_period`, so the reviewer must send `expires_at`), the decision is
+// 409 `held_execution_renewal_conflict`, nothing is written and the hold stays
+// pending.
+//
+// Examples: {"after_expiry":"hold","expires_at":"2026-02-15T09:30:00Z","idle_warning":false,"max_idle_period":"P14D","max_quota":1}
+type GrantRenewalRequest struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew. Left out, the binding keeps its own.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
+	// ExpiresAt New end date (RFC 3339, in the future); null for no end date. Left out, the end date is what the renewal gave it (its `renewal_period` from now, never earlier than it was).
+	//
+	// Examples: 2026-02-15T09:30:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends (its end date or idle limit). Left out, it stays as it is.
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
+	// MaxIdlePeriod New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D); null for none. Left out, the binding keeps its own.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota New use count (1 is single use); null for unlimited calls. Left out, the binding keeps its count (the renewal restored the uses left).
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
 }
 
 // GroupBy Grouping dimension for usage statistics.
@@ -5130,11 +5899,11 @@ type HealthResponse struct {
 
 // HeldExecutionDetailResponse A held execution with the agent context and the held request a reviewer decides on.
 //
-// Examples: {"_links":{"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"},"agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"billing-assistant","agent_owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10","created_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","decided_at":"2026-01-15T09:42:00Z","decided_by":"usr_6968b3987ee4c3ec0b4ee3b9","decision_reason":"Not this account","execution_id":"exec_6968b3982706c619fe73f0cf","execution_status":"held","expires_at":"2026-01-15T10:30:00Z","id":"held_6968b398a1c4e2d07b5f93c6","matched_rule_id":"apr_6968b398c4e1a2b3d5f60718","method":"POST","operation_id":"listCharges","path":"/v1/refunds","request":{"body":"charge=ch_3MmlLrLkdIwHu7ix0snN0B15","body_truncated":false,"method":"POST","url":"https://api.stripe.com/v1/refunds?expand[]=charge"},"review_url":"https://jentic.example.com/app/agents/approvals/held_6968b398a1c4e2d07b5f93c6","state":"pending","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","updated_at":"2026-01-15T09:42:00Z"}
+// Examples: {"_links":{"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","explain":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:explain","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"},"agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_name":"billing-assistant","agent_owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","agent_reason":"Customer 4821 asked for a replacement order","api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10","created_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","decided_at":"2026-01-15T09:42:00Z","decided_by":"usr_6968b3987ee4c3ec0b4ee3b9","decision_reason":"Not this account","execution_id":"exec_6968b3982706c619fe73f0cf","execution_status":"held","expires_at":"2026-01-15T10:30:00Z","id":"held_6968b398a1c4e2d07b5f93c6","kind":"execution","matched_rule_id":"apr_6968b398c4e1a2b3d5f60718","method":"POST","operation_id":"listCharges","path":"/v1/refunds","renewal":{"after_expiry":"hold","can_renew":true,"expired_reason":"idle","expires_at":"2026-01-10T00:00:00Z","idle_warning":false,"last_attempted_use_at":"2026-01-01T09:30:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":0,"renew_on_decide":true,"renewal_period":"P30D"},"request":{"body":"charge=ch_3MmlLrLkdIwHu7ix0snN0B15","body_truncated":false,"method":"POST","url":"https://api.stripe.com/v1/refunds?expand[]=charge"},"review_url":"https://jentic.example.com/app/agents/approvals/held_6968b398a1c4e2d07b5f93c6","state":"pending","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","updated_at":"2026-01-15T09:42:00Z"}
 type HeldExecutionDetailResponse struct {
 	// UnderscoreLinks HAL-style links for a held execution.
 	//
-	// Examples: {"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"}
+	// Examples: {"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","explain":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:explain","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"}
 	UnderscoreLinks HeldExecutionLinksResponse `json:"_links"`
 
 	// AgentId The agent whose call was held.
@@ -5151,6 +5920,11 @@ type HeldExecutionDetailResponse struct {
 	//
 	// Examples: usr_6968b3987ee4c3ec0b4ee3b9
 	AgentOwnerId *string `json:"agent_owner_id,omitempty"`
+
+	// AgentReason Why the agent says it made the call, in its own words, sent with `:explain` after the call was held. Unverified; null when the agent gave no reason.
+	//
+	// Examples: Customer 4821 asked for a replacement order
+	AgentReason *string `json:"agent_reason,omitempty"`
 
 	// ApiName Name of the API called.
 	//
@@ -5212,6 +5986,11 @@ type HeldExecutionDetailResponse struct {
 	// Examples: held_6968b398a1c4e2d07b5f93c6
 	Id string `json:"id"`
 
+	// Kind Why the call is held: `execution` (a require-approval rule matched) or `grant_renewal` (the agent's binding to the credential has ended; approving re-grants its access first).
+	//
+	// Examples: execution
+	Kind *HeldExecutionKind `json:"kind,omitempty"`
+
 	// MatchedRuleId The require-approval permission rule that held the call.
 	//
 	// Examples: apr_6968b398c4e1a2b3d5f60718
@@ -5231,6 +6010,11 @@ type HeldExecutionDetailResponse struct {
 	//
 	// Examples: /v1/refunds
 	Path string `json:"path"`
+
+	// Renewal For a `grant_renewal` hold: the binding it would renew.
+	//
+	// Examples: {"after_expiry":"hold","can_renew":true,"expired_reason":"idle","expires_at":"2026-01-10T00:00:00Z","idle_warning":false,"last_attempted_use_at":"2026-01-01T09:30:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":0,"renew_on_decide":true,"renewal_period":"P30D"}
+	Renewal *HeldRenewalContextResponse `json:"renewal,omitempty"`
 
 	// Request The held call.
 	//
@@ -5263,14 +6047,27 @@ type HeldExecutionDetailResponse struct {
 // Examples: held
 type HeldExecutionDetailResponseExecutionStatus string
 
+// HeldExecutionKind Why a call is held.
+//
+// “execution“: a “require-approval“ rule matched; approving runs it.
+// “grant_renewal“: the agent's binding to the credential has ended (its end
+// date, idle limit or uses); approving re-grants the binding first,
+// and may then run the call.
+type HeldExecutionKind string
+
 // HeldExecutionLinksResponse HAL-style links for a held execution.
 //
-// Examples: {"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"}
+// Examples: {"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","explain":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:explain","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"}
 type HeldExecutionLinksResponse struct {
 	// Execution The execution record, once the approved call has run.
 	//
 	// Examples: https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf
 	Execution *string `json:"execution,omitempty"`
+
+	// Explain Explain why the agent made the call, for the reviewer. Present while it is pending and not yet explained; only the agent that filed it may use it.
+	//
+	// Examples: https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:explain
+	Explain *string `json:"explain,omitempty"`
 
 	// Result The call's result: the upstream response, or why it never ran. Present once the call has finished.
 	//
@@ -5290,11 +6087,11 @@ type HeldExecutionLinksResponse struct {
 
 // HeldExecutionListResponse A page of held executions.
 //
-// Examples: {"data":[{"_links":{"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"},"agent_id":"agnt_6968b3984d1c238dbe7e2e29","api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10","created_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","decided_at":"2026-01-15T09:42:00Z","decided_by":"usr_6968b3987ee4c3ec0b4ee3b9","decision_reason":"Not this account","execution_id":"exec_6968b3982706c619fe73f0cf","execution_status":"held","expires_at":"2026-01-15T10:30:00Z","id":"held_6968b398a1c4e2d07b5f93c6","matched_rule_id":"apr_6968b398c4e1a2b3d5f60718","method":"POST","operation_id":"listCharges","path":"/v1/refunds","review_url":"https://jentic.example.com/app/agents/approvals/held_6968b398a1c4e2d07b5f93c6","state":"pending","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","updated_at":"2026-01-15T09:42:00Z"}],"has_more":true,"next_cursor":"eyJ0IjogIjIwMjYtMDEtMTVUMDk6MzA6MDArMDA6MDAiLCAiaWQiOiAiM2YyYjhjMWUtN2Q0YS00ZTliLWE2YzUtMWQyZTNmNGE1YjZjIn0="}
+// Examples: {"data":[{"_links":{"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","explain":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:explain","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"},"agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_reason":"Customer 4821 asked for a replacement order","api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10","created_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","decided_at":"2026-01-15T09:42:00Z","decided_by":"usr_6968b3987ee4c3ec0b4ee3b9","decision_reason":"Not this account","execution_id":"exec_6968b3982706c619fe73f0cf","execution_status":"held","expires_at":"2026-01-15T10:30:00Z","id":"held_6968b398a1c4e2d07b5f93c6","kind":"execution","matched_rule_id":"apr_6968b398c4e1a2b3d5f60718","method":"POST","operation_id":"listCharges","path":"/v1/refunds","review_url":"https://jentic.example.com/app/agents/approvals/held_6968b398a1c4e2d07b5f93c6","state":"pending","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","updated_at":"2026-01-15T09:42:00Z"}],"has_more":true,"next_cursor":"eyJ0IjogIjIwMjYtMDEtMTVUMDk6MzA6MDArMDA6MDAiLCAiaWQiOiAiM2YyYjhjMWUtN2Q0YS00ZTliLWE2YzUtMWQyZTNmNGE1YjZjIn0="}
 type HeldExecutionListResponse struct {
 	// Data The page of held executions.
 	//
-	// Examples: [{"_links":{"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"},"agent_id":"agnt_6968b3984d1c238dbe7e2e29","api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10","created_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","decided_at":"2026-01-15T09:42:00Z","decided_by":"usr_6968b3987ee4c3ec0b4ee3b9","decision_reason":"Not this account","execution_id":"exec_6968b3982706c619fe73f0cf","execution_status":"held","expires_at":"2026-01-15T10:30:00Z","id":"held_6968b398a1c4e2d07b5f93c6","matched_rule_id":"apr_6968b398c4e1a2b3d5f60718","method":"POST","operation_id":"listCharges","path":"/v1/refunds","review_url":"https://jentic.example.com/app/agents/approvals/held_6968b398a1c4e2d07b5f93c6","state":"pending","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","updated_at":"2026-01-15T09:42:00Z"}]
+	// Examples: [{"_links":{"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","explain":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:explain","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"},"agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_reason":"Customer 4821 asked for a replacement order","api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10","created_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","decided_at":"2026-01-15T09:42:00Z","decided_by":"usr_6968b3987ee4c3ec0b4ee3b9","decision_reason":"Not this account","execution_id":"exec_6968b3982706c619fe73f0cf","execution_status":"held","expires_at":"2026-01-15T10:30:00Z","id":"held_6968b398a1c4e2d07b5f93c6","kind":"execution","matched_rule_id":"apr_6968b398c4e1a2b3d5f60718","method":"POST","operation_id":"listCharges","path":"/v1/refunds","review_url":"https://jentic.example.com/app/agents/approvals/held_6968b398a1c4e2d07b5f93c6","state":"pending","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","updated_at":"2026-01-15T09:42:00Z"}]
 	Data []HeldExecutionResponse `json:"data"`
 
 	// HasMore Whether more results exist after this page.
@@ -5310,17 +6107,22 @@ type HeldExecutionListResponse struct {
 
 // HeldExecutionResponse A call held for a human decision, and where it stands.
 //
-// Examples: {"_links":{"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"},"agent_id":"agnt_6968b3984d1c238dbe7e2e29","api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10","created_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","decided_at":"2026-01-15T09:42:00Z","decided_by":"usr_6968b3987ee4c3ec0b4ee3b9","decision_reason":"Not this account","execution_id":"exec_6968b3982706c619fe73f0cf","execution_status":"held","expires_at":"2026-01-15T10:30:00Z","id":"held_6968b398a1c4e2d07b5f93c6","matched_rule_id":"apr_6968b398c4e1a2b3d5f60718","method":"POST","operation_id":"listCharges","path":"/v1/refunds","review_url":"https://jentic.example.com/app/agents/approvals/held_6968b398a1c4e2d07b5f93c6","state":"pending","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","updated_at":"2026-01-15T09:42:00Z"}
+// Examples: {"_links":{"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","explain":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:explain","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"},"agent_id":"agnt_6968b3984d1c238dbe7e2e29","agent_reason":"Customer 4821 asked for a replacement order","api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10","created_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","decided_at":"2026-01-15T09:42:00Z","decided_by":"usr_6968b3987ee4c3ec0b4ee3b9","decision_reason":"Not this account","execution_id":"exec_6968b3982706c619fe73f0cf","execution_status":"held","expires_at":"2026-01-15T10:30:00Z","id":"held_6968b398a1c4e2d07b5f93c6","kind":"execution","matched_rule_id":"apr_6968b398c4e1a2b3d5f60718","method":"POST","operation_id":"listCharges","path":"/v1/refunds","review_url":"https://jentic.example.com/app/agents/approvals/held_6968b398a1c4e2d07b5f93c6","state":"pending","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","updated_at":"2026-01-15T09:42:00Z"}
 type HeldExecutionResponse struct {
 	// UnderscoreLinks HAL-style links for a held execution.
 	//
-	// Examples: {"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"}
+	// Examples: {"execution":"https://jentic.example.com/executions/exec_6968b3982706c619fe73f0cf","explain":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:explain","result":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6/result","self":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6","withdraw":"https://jentic.example.com/executions/holds/held_6968b398a1c4e2d07b5f93c6:withdraw"}
 	UnderscoreLinks HeldExecutionLinksResponse `json:"_links"`
 
 	// AgentId The agent whose call was held.
 	//
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
 	AgentId string `json:"agent_id"`
+
+	// AgentReason Why the agent says it made the call, in its own words, sent with `:explain` after the call was held. Unverified; null when the agent gave no reason.
+	//
+	// Examples: Customer 4821 asked for a replacement order
+	AgentReason *string `json:"agent_reason,omitempty"`
 
 	// ApiName Name of the API called.
 	//
@@ -5381,6 +6183,11 @@ type HeldExecutionResponse struct {
 	//
 	// Examples: held_6968b398a1c4e2d07b5f93c6
 	Id string `json:"id"`
+
+	// Kind Why the call is held: `execution` (a require-approval rule matched) or `grant_renewal` (the agent's binding to the credential has ended; approving re-grants its access first).
+	//
+	// Examples: execution
+	Kind *HeldExecutionKind `json:"kind,omitempty"`
 
 	// MatchedRuleId The require-approval permission rule that held the call.
 	//
@@ -5467,6 +6274,66 @@ type HeldExecutionResultResponse struct {
 // HeldExecutionState Lifecycle of an execution approval; every state but “pending“ is terminal.
 type HeldExecutionState string
 
+// HeldRenewalContextResponse The binding a `grant_renewal` hold would renew, as it stands now.
+//
+// Examples: {"after_expiry":"hold","can_renew":true,"expired_reason":"idle","expires_at":"2026-01-10T00:00:00Z","idle_warning":false,"last_attempted_use_at":"2026-01-01T09:30:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":0,"renew_on_decide":true,"renewal_period":"P30D"}
+type HeldRenewalContextResponse struct {
+	// AfterExpiry What a call through it gets once it has ended: `hold` or `refuse`.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
+	// CanRenew Whether the caller may re-grant access (else it can only deny): a person who owns the agent and the credential, or an `org:admin`.
+	//
+	// Examples: true
+	CanRenew *bool `json:"can_renew,omitempty"`
+
+	// ExpiredReason Which limit ended it: `end_date`, `idle` or `uses`; null if it holds again (renewed since).
+	//
+	// Examples: idle
+	ExpiredReason *GrantEndReason `json:"expired_reason,omitempty"`
+
+	// ExpiresAt Its current end date.
+	//
+	// Examples: 2026-01-10T00:00:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// IdleWarning Whether its owner is warned before it ends (end date or idle limit).
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
+	// LastAttemptedUseAt When the agent last attempted a call through this binding, including calls refused by its permission rules or failed by token refresh or decryption (RFC 3339). Updated at most hourly, except on bindings with a use count, where every counted call updates it. Null if it never has.
+	//
+	// Examples: 2026-01-01T09:30:00Z
+	LastAttemptedUseAt *time.Time `json:"last_attempted_use_at,omitempty"`
+
+	// MaxIdlePeriod Its current idle limit, as an ISO 8601 duration.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota Its use count (1 is single use).
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
+	// QuotaRemaining Uses left under its count.
+	//
+	// Examples: 0
+	QuotaRemaining *int `json:"quota_remaining,omitempty"`
+
+	// RenewOnDecide Whether approving with `renewal` renews the binding here. False where this deployment's admin surface cannot renew (it runs apart from the control database), and `can_renew` is then unknown: renew the binding through `POST /agents/{agent_id}/credentials/{credential_id}:renew`, then approve without `renewal`.
+	//
+	// Examples: true
+	RenewOnDecide *bool `json:"renew_on_decide,omitempty"`
+
+	// RenewalPeriod How long a plain renewal grants (an ISO 8601 duration): approving moves the end date to now plus this, never earlier than it is. Null: a renewal cannot extend an end date that has passed, so the reviewer must set `expires_at`.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
+}
+
 // HeldRequestResponse The held call exactly as it runs if approved (credentials are injected at run time).
 //
 // Examples: {"body":"charge=ch_3MmlLrLkdIwHu7ix0snN0B15","body_truncated":false,"method":"POST","url":"https://api.stripe.com/v1/refunds?expand[]=charge"}
@@ -5548,7 +6415,7 @@ type InstanceIdentityResponseBackend string
 
 // IntegrationsConnectRequest Start connecting a credential for a vendor or a registry API.
 //
-// Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","api":{"name":"stripe","vendor":"stripe.com","version":"2024-04-10"},"auth_type":"oauth2","name":"GitHub (work)","oauth_app_registration_id":"oar_6968b39821e5f89a6975f501","preferred_flow":"authorization_code","reason":"Needs read access to triage issues in the platform repo.","requested_permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"requested_scopes":["repo","read:user"],"vendor":"github"}
+// Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","api":{"name":"stripe","vendor":"stripe.com","version":"2024-04-10"},"auth_type":"oauth2","name":"GitHub (work)","oauth_app_registration_id":"oar_6968b39821e5f89a6975f501","preferred_flow":"authorization_code","reason":"Needs read access to triage issues in the platform repo.","requested_expires_in":"P7D","requested_max_idle_period":"P14D","requested_permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"requested_scopes":["repo","read:user"],"vendor":"github"}
 type IntegrationsConnectRequest struct {
 	// AgentId ID of the agent to bind the credential to on confirm; it must be an active agent the caller owns and may approve for (`agents:write`), or any agent for `org:admin`. Agent callers must omit it, and when omitted by a user the credential connects unbound.
 	//
@@ -5584,6 +6451,16 @@ type IntegrationsConnectRequest struct {
 	//
 	// Examples: Needs read access to triage issues in the platform repo.
 	Reason *string `json:"reason,omitempty"`
+
+	// RequestedExpiresIn How long the requested access should last, as an ISO 8601 duration counted from approval (e.g. P7D or PT8H; at most P999D). Shown preselected on the review page; the approver decides the binding's actual end date. Omit to ask for nothing in particular.
+	//
+	// Examples: P7D
+	RequestedExpiresIn *openapi_types.Duration `json:"requested_expires_in,omitempty"`
+
+	// RequestedMaxIdlePeriod The idle limit to ask for, as an ISO 8601 duration (P1D to P999D, e.g. P14D): the access would end once it goes this long without a call. Shown on the review page; the approver decides.
+	//
+	// Examples: P14D
+	RequestedMaxIdlePeriod *openapi_types.Duration `json:"requested_max_idle_period,omitempty"`
 
 	// RequestedPermissionRules Permission rules proposed for the agent, shown pre-filled on the review page; nothing is bound until confirm.
 	//
@@ -5869,7 +6746,7 @@ type McpConfigRuntime string
 
 // MeAgent Identity response for an agent actor.
 //
-// Examples: {"approved_by":"usr_6968b3987ee4c3ec0b4ee3b9","credential_bindings":[{"bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","name":"Stripe production key","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"state":"pending","suspended":false,"suspended_reason":"api_deleted"}],"id":"agnt_6968b3984d1c238dbe7e2e29","name":"invoice-reconciler","parent_agent_id":"agnt_6968b3984d1c238dbe7e2e29","permissions":["apis:read","capabilities:execute"],"status":"active","token_permissions":["apis:read","capabilities:execute"],"type":"agent"}
+// Examples: {"approved_by":"usr_6968b3987ee4c3ec0b4ee3b9","credential_bindings":[{"after_expiry":"hold","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-11-20T10:00:00Z","max_idle_period":"P14D","max_quota":1,"name":"Stripe production key","quota_remaining":1,"renewal_period":"P30D","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"state":"pending","suspended":false,"suspended_reason":"api_deleted"}],"id":"agnt_6968b3984d1c238dbe7e2e29","name":"invoice-reconciler","parent_agent_id":"agnt_6968b3984d1c238dbe7e2e29","permissions":["apis:read","capabilities:execute"],"status":"active","token_permissions":["apis:read","capabilities:execute"],"type":"agent"}
 type MeAgent struct {
 	// ApprovedBy ID of the user who approved the agent; null if not approved.
 	//
@@ -5878,7 +6755,7 @@ type MeAgent struct {
 
 	// CredentialBindings Credentials bound directly to the agent.
 	//
-	// Examples: [{"bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","name":"Stripe production key","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"state":"pending","suspended":false,"suspended_reason":"api_deleted"}]
+	// Examples: [{"after_expiry":"hold","bound_at":"2026-01-15T09:30:00Z","credential_id":"cred_6968b39855d91a3561684b32","expired":false,"expired_reason":null,"expires_at":"2026-12-31T23:59:00Z","idle_expires_at":"2026-12-31T23:59:00Z","idle_warning":false,"last_attempted_use_at":"2026-11-20T10:00:00Z","max_idle_period":"P14D","max_quota":1,"name":"Stripe production key","quota_remaining":1,"renewal_period":"P30D","rule_set_id":"prs_6968b3987c22b63e87e79f05","serves":[{"api_name":"stripe","api_vendor":"stripe.com","api_version":"2024-04-10"}],"state":"pending","suspended":false,"suspended_reason":"api_deleted"}]
 	CredentialBindings *[]CredentialBindingEntry `json:"credential_bindings,omitempty"`
 
 	// Id Unique ID of the agent.
@@ -7021,8 +7898,13 @@ type OAuthClientUpdateRequest struct {
 //
 // The default variant — a body without “kind“ is this one.
 //
-// Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","confirmed_scopes":["repo","read:user"],"digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","kind":"oauth","permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"revision_id":"csr_6968b3983b8b91c75627bee6"}
+// Examples: {"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","confirmed_scopes":["repo","read:user"],"digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","expires_at":"2026-12-31T23:59:00Z","expires_in":"P30D","idle_warning":false,"kind":"oauth","max_idle_period":"P14D","max_quota":1,"permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"renewal_period":"P30D","revision_id":"csr_6968b3983b8b91c75627bee6"}
 type OAuthConfirmSessionRequest struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew. Applies to the new binding.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
 	// AgentId Agent to bind when the session has none; ignored if the session already has one.
 	//
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
@@ -7043,15 +7925,45 @@ type OAuthConfirmSessionRequest struct {
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
 	ExpectedAgentId *string `json:"expected_agent_id,omitempty"`
 
+	// ExpiresAt When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExpiresIn How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	ExpiresIn *openapi_types.Duration `json:"expires_in,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set. Applies to the new binding.
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
 	// Kind Confirm variant; `oauth` (the default when omitted).
 	//
 	// Examples: oauth
 	Kind *OAuthConfirmSessionRequestKind `json:"kind,omitempty"`
 
+	// MaxIdlePeriod The new binding's idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D), as the approver chose it: the binding ends once it goes this long without a call. Null or absent sets none. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the new binding allows before it ends (1 is single use). Null or absent sets no count. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
 	// PermissionRules Permission rules to bind for the agent (at most 100).
 	//
 	// Examples: [{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}]
 	PermissionRules *[]PermissionRuleSchema `json:"permission_rules,omitempty"`
+
+	// RenewalPeriod How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
 
 	// RevisionId The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
 	//
@@ -7762,8 +8674,13 @@ type OverlayUpdateRequest struct {
 // the spec may be agent-submitted and the token endpoint receives the
 // client secret.
 //
-// Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","authorize_url":"https://github.com/login/oauth/authorize","client_id":"Iv1.a1b2c3d4","client_secret":"example-secret","confirmed_scopes":["repo","read:user"],"digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","kind":"own_oauth_client","permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"revision_id":"csr_6968b3983b8b91c75627bee6","token_url":"https://github.com/login/oauth/access_token"}
+// Examples: {"after_expiry":"hold","agent_id":"agnt_6968b3984d1c238dbe7e2e29","authorize_url":"https://github.com/login/oauth/authorize","client_id":"Iv1.a1b2c3d4","client_secret":"example-secret","confirmed_scopes":["repo","read:user"],"digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","expected_agent_id":"agnt_6968b3984d1c238dbe7e2e29","expires_at":"2026-12-31T23:59:00Z","expires_in":"P30D","idle_warning":false,"kind":"own_oauth_client","max_idle_period":"P14D","max_quota":1,"permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"renewal_period":"P30D","revision_id":"csr_6968b3983b8b91c75627bee6","token_url":"https://github.com/login/oauth/access_token"}
 type OwnOAuthClientConfirmSessionRequest struct {
+	// AfterExpiry What a call through the binding gets once it has ended. `hold` (the default): the first such call is held as a `grant_renewal` for the agent's owner to renew the binding and run it; later calls get `403 credential_binding_expired` while that review is pending. `refuse`: every call gets `403 credential_binding_expired`, whose directive tells the agent to ask its owner to renew. Applies to the new binding.
+	//
+	// Examples: hold
+	AfterExpiry *AfterExpiry `json:"after_expiry,omitempty"`
+
 	// AgentId Agent to bind when the session has none; ignored if the session already has one.
 	//
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
@@ -7799,15 +8716,45 @@ type OwnOAuthClientConfirmSessionRequest struct {
 	// Examples: agnt_6968b3984d1c238dbe7e2e29
 	ExpectedAgentId *string `json:"expected_agent_id,omitempty"`
 
+	// ExpiresAt When the new binding stops authorizing calls (RFC 3339, in the future), as the approver chose it; worked out when the approver confirms. Null binds with no expiry (refused under an org maximum). A body that sets none of `expires_at`, `expires_in`, `max_idle_period` and `max_quota` gets the org's default policy. Prefer `expires_in`: with only `expires_at`, the binding's `renewal_period` is the time from the server's now to it. Not allowed with `expires_in`. Ignored when the agent is already bound to the credential: that binding keeps its own end date.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExpiresIn How long the new binding lasts from now, as an ISO 8601 duration (PT1S to P999D, e.g. P30D). Preferred over `expires_at`: the server sets `expires_at` to now plus this and the binding's `renewal_period` to this. Not nullable. Not allowed with `expires_at`. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	ExpiresIn *openapi_types.Duration `json:"expires_in,omitempty"`
+
+	// IdleWarning Warn the agent's owner before the binding ends: once a day a job raises a `credential_grant.expiring` event when its end date is within 48 hours (for a binding granted for 4 days or more), and a `credential_grant.idle_expiring` event when it will go idle within 48 hours (for idle limits of 4 days or more); each once per end date or idle period. Off unless set. Applies to the new binding.
+	//
+	// Examples: false
+	IdleWarning *bool `json:"idle_warning,omitempty"`
+
 	// Kind Confirm variant; always `own_oauth_client`.
 	//
 	// Examples: own_oauth_client
 	Kind OwnOAuthClientConfirmSessionRequestKind `json:"kind"`
 
+	// MaxIdlePeriod The new binding's idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D), as the approver chose it: the binding ends once it goes this long without a call. Null or absent sets none. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota How many calls the new binding allows before it ends (1 is single use). Null or absent sets no count. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
 	// PermissionRules Permission rules to bind for the agent (at most 100).
 	//
 	// Examples: [{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}]
 	PermissionRules []PermissionRuleSchema `json:"permission_rules"`
+
+	// RenewalPeriod How long each `:renew` of the new binding grants, as an ISO 8601 duration (PT1S to P999D). Defaults to `expires_in`, or the time from now to `expires_at`; send it to let a one-hour first grant renew for thirty days. Ignored when the agent is already bound to the credential.
+	//
+	// Examples: P30D
+	RenewalPeriod *openapi_types.Duration `json:"renewal_period,omitempty"`
 
 	// RevisionId The revision the approver reviewed (`revision.id`); required. Missing is 422 revision_required, a newer one 409 revision_changed.
 	//
@@ -8548,7 +9495,7 @@ type ReviewScopeResponse struct {
 // ReviewScopeResponseClassification Examples: write
 type ReviewScopeResponseClassification string
 
-// ReviewSessionResponse Examples: {"agent":{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","name":"Issue triage bot","owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","status":"active"},"api_reference":{"name":"stripe","vendor":"stripe.com","version":"2024-04-10"},"can_confirm":true,"digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","edit":{"binding":{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","credential_id":"cred_6968b39855d91a3561684b32"},"conflicts":[{"kind":"missing_rule","rule_id":"apr_1"}],"current":{"granted_scopes":["gmail.readonly"],"rule_set":{"created_by":"usr_6968b3987ee4c3ec0b4ee3b9","curated":false,"id":"prs_6968b3987c22b63e87e79f05","name":"Stripe read-only","rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}]},"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"suspended":false},"needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"result":{"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"scopes":["gmail.readonly","gmail.send"],"suspended":false,"target":"binding"},"revision":{"id":"csr_6968b3983b8b91c75627bee6","number":2},"widens_access":true},"existing_credentials":[{"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}],"last_rejected_at":"2026-01-10T16:45:00Z","pinned_hosts":["api.github.com"],"provenance":{"catalog_api_id":"stripe.com","origin":"catalog","revision_id":"3f2b8c1e-7d4a-4e9b-a6c5-1d2e3f4a5b6c","source_url":"https://raw.githubusercontent.com/stripe/openapi/master/spec3.json","submitted_by":"usr_6968b3987ee4c3ec0b4ee3b9"},"reason":"Needs read access to triage issues in the platform repo.","requested_by_actor_id":"agnt_6968b3984d1c238dbe7e2e29","requested_permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"requested_scopes":["repo","read:user"],"resolved_flow":"authorization_code","revision":{"id":"csr_6968b3983b8b91c75627bee6","number":2},"scheme":{"authorization_url":"https://github.com/login/oauth/authorize","field_name":"Authorization","location":"header","token_url":"https://github.com/login/oauth/access_token","type":"oauth2"},"scopes":[{"classification":"write","default":false,"description":"Full control of private repositories","name":"repo","requested":true}],"session_id":"cs_6968b3983b8b91c75627bee5","stale":false,"state":"created","target_kind":"vendor","vendor_display_name":"GitHub","vendor_key":"github"}
+// ReviewSessionResponse Examples: {"agent":{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","name":"Issue triage bot","owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","status":"active"},"api_reference":{"name":"stripe","vendor":"stripe.com","version":"2024-04-10"},"can_confirm":true,"digest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","edit":{"binding":{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","credential_id":"cred_6968b39855d91a3561684b32"},"conflicts":[{"kind":"missing_rule","rule_id":"apr_1"}],"current":{"granted_scopes":["gmail.readonly"],"rule_set":{"created_by":"usr_6968b3987ee4c3ec0b4ee3b9","curated":false,"id":"prs_6968b3987c22b63e87e79f05","name":"Stripe read-only","rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}]},"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"suspended":false},"needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"result":{"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"scopes":["gmail.readonly","gmail.send"],"suspended":false,"target":"binding"},"revision":{"id":"csr_6968b3983b8b91c75627bee6","number":2},"widens_access":true},"existing_credentials":[{"agent_binding":{"expired":false,"expires_at":"2026-12-31T23:59:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":1,"suspended":false},"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}],"last_rejected_at":"2026-01-10T16:45:00Z","pinned_hosts":["api.github.com"],"provenance":{"catalog_api_id":"stripe.com","origin":"catalog","revision_id":"3f2b8c1e-7d4a-4e9b-a6c5-1d2e3f4a5b6c","source_url":"https://raw.githubusercontent.com/stripe/openapi/master/spec3.json","submitted_by":"usr_6968b3987ee4c3ec0b4ee3b9"},"reason":"Needs read access to triage issues in the platform repo.","requested_by_actor_id":"agnt_6968b3984d1c238dbe7e2e29","requested_expires_in":"P7D","requested_max_idle_period":"P14D","requested_permission_rules":[{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}],"requested_scopes":["repo","read:user"],"resolved_flow":"authorization_code","revision":{"id":"csr_6968b3983b8b91c75627bee6","number":2},"scheme":{"authorization_url":"https://github.com/login/oauth/authorize","field_name":"Authorization","location":"header","token_url":"https://github.com/login/oauth/access_token","type":"oauth2"},"scopes":[{"classification":"write","default":false,"description":"Full control of private repositories","name":"repo","requested":true}],"session_id":"cs_6968b3983b8b91c75627bee5","stale":false,"state":"created","target_kind":"vendor","vendor_display_name":"GitHub","vendor_key":"github"}
 type ReviewSessionResponse struct {
 	// Agent Examples: {"agent_id":"agnt_6968b3984d1c238dbe7e2e29","name":"Issue triage bot","owner_id":"usr_6968b3987ee4c3ec0b4ee3b9","status":"active"}
 	Agent *ReviewAgentResponse `json:"agent,omitempty"`
@@ -8575,7 +9522,7 @@ type ReviewSessionResponse struct {
 	// Edit Examples: {"binding":{"agent_id":"agnt_6968b3984d1c238dbe7e2e29","credential_id":"cred_6968b39855d91a3561684b32"},"conflicts":[{"kind":"missing_rule","rule_id":"apr_1"}],"current":{"granted_scopes":["gmail.readonly"],"rule_set":{"created_by":"usr_6968b3987ee4c3ec0b4ee3b9","curated":false,"id":"prs_6968b3987c22b63e87e79f05","name":"Stripe read-only","rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}]},"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"suspended":false},"needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"result":{"rules":[{"added_by":"agnt_6968b3984d1c238dbe7e2e29","effect":"allow","id":"apr_6968b3987c22b63e87e79f06","match_mode":"prefix","methods":["GET"],"path":"/v1/charges"}],"scopes":["gmail.readonly","gmail.send"],"suspended":false,"target":"binding"},"revision":{"id":"csr_6968b3983b8b91c75627bee6","number":2},"widens_access":true}
 	Edit *ReviewEditResponse `json:"edit,omitempty"`
 
-	// ExistingCredentials Examples: [{"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}]
+	// ExistingCredentials Examples: [{"agent_binding":{"expired":false,"expires_at":"2026-12-31T23:59:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":1,"suspended":false},"can_bind":true,"credential_id":"cred_6968b39855d91a3561684b32","granted_scopes":["repo"],"missing_scopes":["read:user"],"name":"GitHub (work)","needs_vendor_consent":true,"other_bound_agents":[{"agent_id":"agnt_6968b3984d1c238dbe7e2e29"}],"other_bound_agents_truncated":false,"type":"oauth2"}]
 	ExistingCredentials *[]ExistingCredentialResponse `json:"existing_credentials,omitempty"`
 
 	// LastRejectedAt When a human last rejected this agent's request for the same target (or, for an edit, the same binding), within the last 30 days; null when none. Lets the reviewer see that a request repeats one already rejected.
@@ -8594,6 +9541,16 @@ type ReviewSessionResponse struct {
 
 	// RequestedByActorId Examples: agnt_6968b3984d1c238dbe7e2e29
 	RequestedByActorId string `json:"requested_by_actor_id"`
+
+	// RequestedExpiresIn How long the requester asked the access to last, as an ISO 8601 duration from approval; null when nothing was asked. The approver chooses the actual end date on confirm.
+	//
+	// Examples: P7D
+	RequestedExpiresIn *openapi_types.Duration `json:"requested_expires_in,omitempty"`
+
+	// RequestedMaxIdlePeriod The idle limit the requester asked for, as an ISO 8601 duration; null when none.
+	//
+	// Examples: P14D
+	RequestedMaxIdlePeriod *openapi_types.Duration `json:"requested_max_idle_period,omitempty"`
 
 	// RequestedPermissionRules Examples: [{"comment":"Lets the agent draft replies, never send them.","effect":"allow","match_mode":"prefix","methods":["GET"],"operations":["listCharges"],"path":"/v1/charges"}]
 	RequestedPermissionRules *[]PermissionRuleSchema `json:"requested_permission_rules,omitempty"`
@@ -9061,6 +10018,44 @@ type ServedApiRef struct {
 	//
 	// Examples: 2024-04-10
 	ApiVersion *string `json:"api_version,omitempty"`
+}
+
+// SessionAgentBindingResponse The session agent's own binding to a credential it already holds.
+//
+// Binding that credential again creates nothing: the binding keeps these
+// limits, and the limits chosen on the review do not apply to it.
+//
+// Examples: {"expired":false,"expires_at":"2026-12-31T23:59:00Z","max_idle_period":"P14D","max_quota":1,"quota_remaining":1,"suspended":false}
+type SessionAgentBindingResponse struct {
+	// Expired Whether one of its limits has been reached.
+	//
+	// Examples: false
+	Expired bool `json:"expired"`
+
+	// ExpiresAt When the binding stops authorizing calls (RFC 3339); null never expires.
+	//
+	// Examples: 2026-12-31T23:59:00Z
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// MaxIdlePeriod Its idle limit as an ISO 8601 duration; null without one.
+	//
+	// Examples: P14D
+	MaxIdlePeriod *openapi_types.Duration `json:"max_idle_period,omitempty"`
+
+	// MaxQuota Its use count (1 is single use); null without one.
+	//
+	// Examples: 1
+	MaxQuota *int `json:"max_quota,omitempty"`
+
+	// QuotaRemaining The uses it has left; null without a use count.
+	//
+	// Examples: 1
+	QuotaRemaining *int `json:"quota_remaining,omitempty"`
+
+	// Suspended Whether the binding is suspended.
+	//
+	// Examples: false
+	Suspended bool `json:"suspended"`
 }
 
 // SessionApiReferenceResponse Where the vendor's OpenAPI lives in the registry, as a connect session sees it.
@@ -9858,11 +10853,6 @@ type VersionResponse struct {
 //
 // Examples: stripe.com
 type PathApiId = string
-
-// PathCredentialId ID of the credential.
-//
-// Examples: cred_6968b39855d91a3561684b32
-type PathCredentialId = string
 
 // PathHeldExecutionId ID of the held execution.
 //
@@ -10723,6 +11713,9 @@ type UpdateAgentJSONRequestBody = AgentPatchRequest
 // BindAgentCredentialJSONRequestBody defines body for BindAgentCredential for application/json ContentType.
 type BindAgentCredentialJSONRequestBody = CredentialBindRequest
 
+// UpdateAgentCredentialBindingJSONRequestBody defines body for UpdateAgentCredentialBinding for application/json ContentType.
+type UpdateAgentCredentialBindingJSONRequestBody = CredentialBindingPatchRequest
+
 // UpdateAgentJwksJSONRequestBody defines body for UpdateAgentJwks for application/json ContentType.
 type UpdateAgentJwksJSONRequestBody = JwksUpdateRequest
 
@@ -10785,6 +11778,9 @@ type ConnectCredentialJSONRequestBody = ConnectRequestBody
 
 // DecideHeldExecutionJSONRequestBody defines body for DecideHeldExecution for application/json ContentType.
 type DecideHeldExecutionJSONRequestBody = DecideHeldExecutionRequest
+
+// ExplainHeldExecutionJSONRequestBody defines body for ExplainHeldExecution for application/json ContentType.
+type ExplainHeldExecutionJSONRequestBody = ExplainHeldExecutionRequest
 
 // IntegrationsConnectJSONRequestBody defines body for IntegrationsConnect for application/json ContentType.
 type IntegrationsConnectJSONRequestBody = IntegrationsConnectRequest
@@ -12546,6 +13542,35 @@ type ClientInterface interface {
 	// Corresponds with POST /agents (the `CreateAgent` operationId).
 	CreateAgent(ctx context.Context, body CreateAgentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListCredentialBindingsEndingSoon List credential bindings ending soon
+	//
+	// List bindings that will reach their end date or idle limit soon.
+	//
+	// Only bindings whose owner turned on the warning (`idle_warning`) and which
+	// have not been suspended or ended, where either the end date is within the
+	// next 48 hours (for a binding granted for 4 days or more) or the idle
+	// deadline (`idle_expires_at`) is (for an idle limit of 4 days or more).
+	// `ends_at` and `ending` give the nearer of the two. The same bindings get a
+	// `credential_grant.expiring` or `credential_grant.idle_expiring` event, once
+	// per end date or idle period. Soonest first. Scoped like the agents list: `org:admin` sees
+	// every agent's bindings, anyone else their own agents'.
+	//
+	// Corresponds with GET /agents/credentials:ending-soon (the `ListCredentialBindingsEndingSoon` operationId).
+	ListCredentialBindingsEndingSoon(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetGrantPolicyLimits Get the org's grant defaults and maximums
+	//
+	// The org's defaults and maximums for new credential grants.
+	//
+	// A default applies when a request creating a grant sets no
+	// policy; a maximum refuses (422 `grant_policy_limit_exceeded`) anything
+	// longer, or no limit at all, on every path that creates or renews one. The
+	// console preselects the defaults and disables choices above a maximum.
+	// Readable by any signed-in caller.
+	//
+	// Corresponds with GET /agents/credentials:policy (the `GetGrantPolicyLimits` operationId).
+	GetGrantPolicyLimits(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ArchiveAgent Archive an agent
 	//
 	// Archive an agent — or, with ``purge=true``, hard-delete it.
@@ -12647,11 +13672,12 @@ type ClientInterface interface {
 	// List the credentials bound directly to an agent.
 	//
 	// Each binding names the credential, the API it serves, when it was bound,
-	// whether it is `suspended` (and why), and any attached permission
-	// `rule_set_id`. Credential secrets are never returned. Readable like
-	// `GET /agents/{agent_id}`: by the agent itself, its owner, `org:admin`, and a
-	// caller holding `agents:read` (implied by `agents:write`); 404 otherwise.
-	// The list is not paginated.
+	// whether it is `suspended` (and why), any attached permission
+	// `rule_set_id`, and `last_attempted_use_at`: when the agent last attempted a
+	// call through the credential (null if never). Credential secrets are never
+	// returned. Readable like `GET /agents/{agent_id}`: by the agent itself, its
+	// owner, `org:admin`, and a caller holding `agents:read` (implied by
+	// `agents:write`); 404 otherwise. The list is not paginated.
 	//
 	// Corresponds with GET /agents/{agent_id}/credentials (the `ListAgentCredentials` operationId).
 	ListAgentCredentials(ctx context.Context, agentId string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -12666,7 +13692,22 @@ type ClientInterface interface {
 	// `org:admin`). A credential that does not exist or that the caller does
 	// not own returns 404; binding the same credential twice returns 409
 	// (`credential_binding_conflict`), and a credential managed by an extension
-	// returns 409 (`credential_managed`).
+	// returns 409 (`credential_managed`). An agent binding itself is refused with
+	// 409 while it holds a suspended (`credential_binding_suspended`) or expired
+	// (`credential_binding_expired`) binding for an API the credential also
+	// serves: only the operator lifts that cut-off, and a second binding would
+	// route around it (suspension is reported first). An optional `expires_in`
+	// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+	// ends the binding then; omit both for a binding that never expires. The
+	// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+	// by default, or the time from now to `expires_at`. An agent binding itself
+	// while it holds a live, limited binding for an API the credential also
+	// serves is held within it: a limit it leaves out takes the tighter of the
+	// existing one and the org default, and an end date or idle limit it sets
+	// looser than the existing one (or "none" beside one) is refused with 422
+	// (`grant_policy_limit_exceeded`). Beside a binding with a use count it is
+	// refused outright (422 on `max_quota`): a second binding's uses would add
+	// to it, so the agent asks its owner with a connection request instead.
 	// Returns the new binding.
 	//
 	// Takes any type of body and a specified content type.
@@ -12684,7 +13725,22 @@ type ClientInterface interface {
 	// `org:admin`). A credential that does not exist or that the caller does
 	// not own returns 404; binding the same credential twice returns 409
 	// (`credential_binding_conflict`), and a credential managed by an extension
-	// returns 409 (`credential_managed`).
+	// returns 409 (`credential_managed`). An agent binding itself is refused with
+	// 409 while it holds a suspended (`credential_binding_suspended`) or expired
+	// (`credential_binding_expired`) binding for an API the credential also
+	// serves: only the operator lifts that cut-off, and a second binding would
+	// route around it (suspension is reported first). An optional `expires_in`
+	// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+	// ends the binding then; omit both for a binding that never expires. The
+	// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+	// by default, or the time from now to `expires_at`. An agent binding itself
+	// while it holds a live, limited binding for an API the credential also
+	// serves is held within it: a limit it leaves out takes the tighter of the
+	// existing one and the org default, and an end date or idle limit it sets
+	// looser than the existing one (or "none" beside one) is refused with 422
+	// (`grant_policy_limit_exceeded`). Beside a binding with a use count it is
+	// refused outright (422 on `max_quota`): a second binding's uses would add
+	// to it, so the agent asks its owner with a connection request instead.
 	// Returns the new binding.
 	//
 	// Takes a body of the `application/json` content type.
@@ -12701,11 +13757,116 @@ type ClientInterface interface {
 	// `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
 	// With `purge=true` the binding and its inline permission rules are deleted
 	// outright, so a later re-bind starts from deny-all. An agent may suspend
-	// its own binding but not purge it. Both modes are audited. Returns 204; a
+	// its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
 	// missing binding returns 404.
 	//
 	// Corresponds with DELETE /agents/{agent_id}/credentials/{credential_id} (the `UnbindAgentCredential` operationId).
 	UnbindAgentCredential(ctx context.Context, agentId string, credentialId string, params *UnbindAgentCredentialParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateAgentCredentialBindingWithBody Edit a credential binding's limits
+	//
+	// Change exactly the limits sent; restarting a grant is `:renew`.
+	//
+	// A field left out is never touched, capped or defaulted; `null` clears
+	// `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+	// `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+	// now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+	// left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+	// date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+	// requires, is 422 `grant_policy_limit_exceeded`.
+	//
+	// PATCH never changes `renewed_at`, the idle clock, `suspended` or
+	// `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+	// that is live afterwards returns 200, including when this write ends it (a
+	// shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+	// A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+	// `quota_remaining` on an ended binding that stays ended is 409
+	// `credential_binding_still_expired` (`expired_reason` says which limit), and an
+	// empty body on an ended binding is the same 409, since nothing in it revives
+	// the binding: use `POST …:renew`. A body setting only `idle_warning`,
+	// `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+	// `expired: true`. Everything is checked and written in one transaction, so a
+	// refused PATCH writes nothing.
+	//
+	// It takes the same checks as `:resume`: the caller must own the credential (or
+	// hold `org:admin`) as well as see the agent. An agent cannot edit its own
+	// binding (403 `credential_binding_self_renewal`). A credential managed by an
+	// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+	// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
+	// broker may cache a denial until its binding-cache TTL elapses. Returns the
+	// binding.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /agents/{agent_id}/credentials/{credential_id} (the `UpdateAgentCredentialBinding` operationId).
+	UpdateAgentCredentialBindingWithBody(ctx context.Context, agentId string, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateAgentCredentialBinding Edit a credential binding's limits
+	//
+	// Change exactly the limits sent; restarting a grant is `:renew`.
+	//
+	// A field left out is never touched, capped or defaulted; `null` clears
+	// `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+	// `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+	// now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+	// left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+	// date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+	// requires, is 422 `grant_policy_limit_exceeded`.
+	//
+	// PATCH never changes `renewed_at`, the idle clock, `suspended` or
+	// `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+	// that is live afterwards returns 200, including when this write ends it (a
+	// shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+	// A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+	// `quota_remaining` on an ended binding that stays ended is 409
+	// `credential_binding_still_expired` (`expired_reason` says which limit), and an
+	// empty body on an ended binding is the same 409, since nothing in it revives
+	// the binding: use `POST …:renew`. A body setting only `idle_warning`,
+	// `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+	// `expired: true`. Everything is checked and written in one transaction, so a
+	// refused PATCH writes nothing.
+	//
+	// It takes the same checks as `:resume`: the caller must own the credential (or
+	// hold `org:admin`) as well as see the agent. An agent cannot edit its own
+	// binding (403 `credential_binding_self_renewal`). A credential managed by an
+	// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+	// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
+	// broker may cache a denial until its binding-cache TTL elapses. Returns the
+	// binding.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /agents/{agent_id}/credentials/{credential_id} (the `UpdateAgentCredentialBinding` operationId).
+	UpdateAgentCredentialBinding(ctx context.Context, agentId string, credentialId string, body UpdateAgentCredentialBindingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RenewAgentCredentialBinding Renew a credential binding
+	//
+	// Restart a binding's grant: the one action that does. Takes no body.
+	//
+	// In one transaction: `renewed_at` becomes now (restarting the idle clock),
+	// `quota_remaining` is restored to `max_quota`, and, when `renewal_period` is
+	// set, `expires_at` becomes the later of its current value and now plus
+	// `renewal_period`. Renewing never shortens a grant, so a binding that a PATCH
+	// extended to 90 days keeps its 90 days. Calling it again is safe: each call
+	// restarts the grant from now.
+	//
+	// If the org has lowered `max_expires_in` below the binding's `renewal_period`,
+	// the renewal is refused (422 `grant_policy_limit_exceeded`) and nothing is
+	// written, rather than granting less than the period says: PATCH a shorter
+	// `renewal_period`, then renew.
+	//
+	// It never changes `suspended`: a suspended binding is 409
+	// `credential_binding_suspended` (use `:resume`), since a 200 would read as
+	// "works again" while the broker still refuses every call. A binding whose end
+	// date has passed and that has no `renewal_period` is 409
+	// `credential_binding_no_renewal_period`: PATCH `expires_at` or
+	// `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
+	// renew its own binding (403 `credential_binding_self_renewal`). A credential
+	// managed by an extension is 409 `credential_managed`, as for bind and
+	// `:resume`. Audited; broker caches are invalidated. Returns the binding.
+	//
+	// Corresponds with POST /agents/{agent_id}/credentials/{credential_id}:renew (the `RenewAgentCredentialBinding` operationId).
+	RenewAgentCredentialBinding(ctx context.Context, agentId string, credentialId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ResumeAgentCredentialBinding Resume a suspended credential binding
 	//
@@ -13326,9 +14487,11 @@ type ClientInterface interface {
 	// ``must_change_password`` gate are re-read from the database at re-mint.
 	// Refusal modes: 401 ``session_expired`` once the original authentication is
 	// older than the absolute window (``admin.auth.session_ttl_seconds``), 401
-	// ``unauthorized`` from the auth gate for a disabled, deleted or unknown user,
-	// and 401 ``invalid_credentials`` for non-user tokens or opaque (non-JWT)
-	// credentials. Clients should then send the user back to login.
+	// ``unauthorized`` from the auth gate for a disabled, deleted or unknown user
+	// and for an ``actor_type: agent`` token whose subject is not an active agent,
+	// and 401 ``invalid_credentials`` for a token missing the ``auth_time``
+	// anchor, an active agent's token, or opaque (non-JWT) credentials. Clients
+	// should then send the user back to login.
 	//
 	// Corresponds with POST /auth/refresh (the `RefreshSession` operationId).
 	RefreshSession(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -13548,8 +14711,9 @@ type ClientInterface interface {
 	// free to hammer during a vendor incident. Gated like the review read
 	// (``poll_token`` or owner / ``org:admin``; 403 otherwise). An agent
 	// whose binding to a credential covering the session's API is suspended
-	// (including one picked at confirm) is refused with 409
-	// ``connect_session_binding_suspended``.
+	// or expired (including one picked at confirm) is refused with 409
+	// ``connect_session_binding_suspended`` or
+	// ``connect_session_binding_expired``.
 	//
 	// A response carrying an ``authorize_url`` also sets a short-lived
 	// ``HttpOnly`` cookie scoped to the OAuth callback path: the vendor
@@ -13579,8 +14743,9 @@ type ClientInterface interface {
 	// free to hammer during a vendor incident. Gated like the review read
 	// (``poll_token`` or owner / ``org:admin``; 403 otherwise). An agent
 	// whose binding to a credential covering the session's API is suspended
-	// (including one picked at confirm) is refused with 409
-	// ``connect_session_binding_suspended``.
+	// or expired (including one picked at confirm) is refused with 409
+	// ``connect_session_binding_suspended`` or
+	// ``connect_session_binding_expired``.
 	//
 	// A response carrying an ``authorize_url`` also sets a short-lived
 	// ``HttpOnly`` cookie scoped to the OAuth callback path: the vendor
@@ -13663,14 +14828,14 @@ type ClientInterface interface {
 	// `credential_managed` unless the caller holds `org:admin`.
 	//
 	// Corresponds with DELETE /credentials/{credential_id} (the `DeleteCredential` operationId).
-	DeleteCredential(ctx context.Context, credentialId PathCredentialId, reqEditors ...RequestEditorFn) (*http.Response, error)
+	DeleteCredential(ctx context.Context, credentialId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetCredential Get credential
 	//
 	// Get a single credential with redacted secrets.
 	//
 	// Corresponds with GET /credentials/{credential_id} (the `GetCredential` operationId).
-	GetCredential(ctx context.Context, credentialId PathCredentialId, reqEditors ...RequestEditorFn) (*http.Response, error)
+	GetCredential(ctx context.Context, credentialId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateCredentialWithBody Update or rotate credential
 	//
@@ -13682,7 +14847,7 @@ type ClientInterface interface {
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PATCH /credentials/{credential_id} (the `UpdateCredential` operationId).
-	UpdateCredentialWithBody(ctx context.Context, credentialId PathCredentialId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UpdateCredentialWithBody(ctx context.Context, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateCredential Update or rotate credential
 	//
@@ -13694,7 +14859,7 @@ type ClientInterface interface {
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PATCH /credentials/{credential_id} (the `UpdateCredential` operationId).
-	UpdateCredential(ctx context.Context, credentialId PathCredentialId, body UpdateCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UpdateCredential(ctx context.Context, credentialId string, body UpdateCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListCredentialAgents List agents bound to credential
 	//
@@ -13705,9 +14870,13 @@ type ClientInterface interface {
 	// the caller may see.
 	// Suspended bindings are included with their flag set and, when known, the
 	// reason (`api_deleted` when the credential's API was deleted).
+	// Expired bindings are included too, with `expires_at` and `expired` set.
+	// Each row carries `last_attempted_use_at`: when that agent last attempted a
+	// call through this credential (null if never), and `renewal_period`: what
+	// `:renew` would grant.
 	//
 	// Corresponds with GET /credentials/{credential_id}/agents (the `ListCredentialAgents` operationId).
-	ListCredentialAgents(ctx context.Context, credentialId PathCredentialId, params *ListCredentialAgentsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListCredentialAgents(ctx context.Context, credentialId string, params *ListCredentialAgentsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListAgentCredentialPermissions List binding permission rules
 	//
@@ -13719,7 +14888,7 @@ type ClientInterface interface {
 	// suspended. The bound agent can read its own binding.
 	//
 	// Corresponds with GET /credentials/{credential_id}/agents/{agent_id}/permissions (the `ListAgentCredentialPermissions` operationId).
-	ListAgentCredentialPermissions(ctx context.Context, credentialId PathCredentialId, agentId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListAgentCredentialPermissions(ctx context.Context, credentialId string, agentId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PatchAgentCredentialPermissionsWithBody Patch binding permission rules
 	//
@@ -13728,7 +14897,7 @@ type ClientInterface interface {
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PATCH /credentials/{credential_id}/agents/{agent_id}/permissions (the `PatchAgentCredentialPermissions` operationId).
-	PatchAgentCredentialPermissionsWithBody(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	PatchAgentCredentialPermissionsWithBody(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PatchAgentCredentialPermissions Patch binding permission rules
 	//
@@ -13737,7 +14906,7 @@ type ClientInterface interface {
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PATCH /credentials/{credential_id}/agents/{agent_id}/permissions (the `PatchAgentCredentialPermissions` operationId).
-	PatchAgentCredentialPermissions(ctx context.Context, credentialId PathCredentialId, agentId string, body PatchAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	PatchAgentCredentialPermissions(ctx context.Context, credentialId string, agentId string, body PatchAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReplaceAgentCredentialPermissionsWithBody Replace binding permission rules
 	//
@@ -13746,7 +14915,7 @@ type ClientInterface interface {
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/permissions (the `ReplaceAgentCredentialPermissions` operationId).
-	ReplaceAgentCredentialPermissionsWithBody(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ReplaceAgentCredentialPermissionsWithBody(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReplaceAgentCredentialPermissions Replace binding permission rules
 	//
@@ -13755,7 +14924,7 @@ type ClientInterface interface {
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/permissions (the `ReplaceAgentCredentialPermissions` operationId).
-	ReplaceAgentCredentialPermissions(ctx context.Context, credentialId PathCredentialId, agentId string, body ReplaceAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ReplaceAgentCredentialPermissions(ctx context.Context, credentialId string, agentId string, body ReplaceAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// TestAgentCredentialPermissionsWithBody Dry-run permission evaluation
 	//
@@ -13768,7 +14937,7 @@ type ClientInterface interface {
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /credentials/{credential_id}/agents/{agent_id}/permissions:test (the `TestAgentCredentialPermissions` operationId).
-	TestAgentCredentialPermissionsWithBody(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	TestAgentCredentialPermissionsWithBody(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// TestAgentCredentialPermissions Dry-run permission evaluation
 	//
@@ -13781,7 +14950,7 @@ type ClientInterface interface {
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /credentials/{credential_id}/agents/{agent_id}/permissions:test (the `TestAgentCredentialPermissions` operationId).
-	TestAgentCredentialPermissions(ctx context.Context, credentialId PathCredentialId, agentId string, body TestAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	TestAgentCredentialPermissions(ctx context.Context, credentialId string, agentId string, body TestAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DetachAgentCredentialRuleSet Detach rule set from binding
 	//
@@ -13790,7 +14959,7 @@ type ClientInterface interface {
 	// Idempotent: detaching a binding already on inline rules is a no-op 204.
 	//
 	// Corresponds with DELETE /credentials/{credential_id}/agents/{agent_id}/rule-set (the `DetachAgentCredentialRuleSet` operationId).
-	DetachAgentCredentialRuleSet(ctx context.Context, credentialId PathCredentialId, agentId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	DetachAgentCredentialRuleSet(ctx context.Context, credentialId string, agentId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AttachAgentCredentialRuleSetWithBody Attach rule set to binding
 	//
@@ -13807,7 +14976,7 @@ type ClientInterface interface {
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/rule-set (the `AttachAgentCredentialRuleSet` operationId).
-	AttachAgentCredentialRuleSetWithBody(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AttachAgentCredentialRuleSetWithBody(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AttachAgentCredentialRuleSet Attach rule set to binding
 	//
@@ -13824,7 +14993,7 @@ type ClientInterface interface {
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/rule-set (the `AttachAgentCredentialRuleSet` operationId).
-	AttachAgentCredentialRuleSet(ctx context.Context, credentialId PathCredentialId, agentId string, body AttachAgentCredentialRuleSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AttachAgentCredentialRuleSet(ctx context.Context, credentialId string, agentId string, body AttachAgentCredentialRuleSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ConnectCredentialWithBody Begin OAuth connect flow
 	//
@@ -13852,7 +15021,7 @@ type ClientInterface interface {
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /credentials/{credential_id}/connect (the `ConnectCredential` operationId).
-	ConnectCredentialWithBody(ctx context.Context, credentialId PathCredentialId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ConnectCredentialWithBody(ctx context.Context, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ConnectCredential Begin OAuth connect flow
 	//
@@ -13880,14 +15049,14 @@ type ClientInterface interface {
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /credentials/{credential_id}/connect (the `ConnectCredential` operationId).
-	ConnectCredential(ctx context.Context, credentialId PathCredentialId, body ConnectCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ConnectCredential(ctx context.Context, credentialId string, body ConnectCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetConnectFlowStatus Read OAuth connect flow status
 	//
 	// Read one flow's committed outcome, not a credential-wide timestamp.
 	//
 	// Corresponds with GET /credentials/{credential_id}/connect/{flow_id}/status (the `GetConnectFlowStatus` operationId).
-	GetConnectFlowStatus(ctx context.Context, credentialId PathCredentialId, flowId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	GetConnectFlowStatus(ctx context.Context, credentialId string, flowId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ErrorPage Get a browser authorization error
 	//
@@ -13986,6 +15155,17 @@ type ClientInterface interface {
 	// one that is no longer pending (or has expired) answers ``409``. An agent
 	// caller is always refused (``403``), whatever its permissions.
 	//
+	// A ``grant_renewal`` hold (the agent's binding ended) is approved with
+	// ``renewal``, the binding's fresh policy, which replaces its old one; with
+	// ``run: false`` the binding is renewed and the call fails instead of
+	// running. Only a reviewer who may renew the binding directly (a person who
+	// owns the agent and the credential, or an ``org:admin``) can approve one
+	// (``403 held_execution_renewal_forbidden`` otherwise); anyone who can
+	// decide may deny it. ``renewal`` on any other hold is a ``422``. Where this
+	// deployment cannot renew from a hold (``renewal.renew_on_decide`` is false on
+	// the hold), renew the binding through its own endpoint first, then approve
+	// without ``renewal``; that is accepted once the binding is live again.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /executions/holds/{held_execution_id}:decide (the `DecideHeldExecution` operationId).
@@ -14000,19 +15180,61 @@ type ClientInterface interface {
 	// one that is no longer pending (or has expired) answers ``409``. An agent
 	// caller is always refused (``403``), whatever its permissions.
 	//
+	// A ``grant_renewal`` hold (the agent's binding ended) is approved with
+	// ``renewal``, the binding's fresh policy, which replaces its old one; with
+	// ``run: false`` the binding is renewed and the call fails instead of
+	// running. Only a reviewer who may renew the binding directly (a person who
+	// owns the agent and the credential, or an ``org:admin``) can approve one
+	// (``403 held_execution_renewal_forbidden`` otherwise); anyone who can
+	// decide may deny it. ``renewal`` on any other hold is a ``422``. Where this
+	// deployment cannot renew from a hold (``renewal.renew_on_decide`` is false on
+	// the hold), renew the binding through its own endpoint first, then approve
+	// without ``renewal``; that is accepted once the binding is live again.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /executions/holds/{held_execution_id}:decide (the `DecideHeldExecution` operationId).
 	DecideHeldExecution(ctx context.Context, heldExecutionId PathHeldExecutionId, body DecideHeldExecutionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ExplainHeldExecutionWithBody Explain a held execution
+	//
+	// Say why a held call is needed — the agent that filed it only, once.
+	//
+	// The reviewer sees the reason beside the request, as the agent's own claim.
+	// Its owner or an ``org:admin`` gets ``403``; any caller who cannot see the
+	// call gets ``404``, as if it did not exist. A call that is no longer
+	// pending, or one already explained, answers ``409``. A reason with no
+	// readable text left once cleaned answers ``400``.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /executions/holds/{held_execution_id}:explain (the `ExplainHeldExecution` operationId).
+	ExplainHeldExecutionWithBody(ctx context.Context, heldExecutionId PathHeldExecutionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ExplainHeldExecution Explain a held execution
+	//
+	// Say why a held call is needed — the agent that filed it only, once.
+	//
+	// The reviewer sees the reason beside the request, as the agent's own claim.
+	// Its owner or an ``org:admin`` gets ``403``; any caller who cannot see the
+	// call gets ``404``, as if it did not exist. A call that is no longer
+	// pending, or one already explained, answers ``409``. A reason with no
+	// readable text left once cleaned answers ``400``.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /executions/holds/{held_execution_id}:explain (the `ExplainHeldExecution` operationId).
+	ExplainHeldExecution(ctx context.Context, heldExecutionId PathHeldExecutionId, body ExplainHeldExecutionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// WithdrawHeldExecution Withdraw a held execution
 	//
 	// Abandon a held execution — the agent that filed it only.
 	//
-	// The call becomes ``withdrawn`` and never runs; no result is written. Any
-	// other caller gets ``404``, as if it did not exist; one that is no longer
-	// pending (decided, expired or already withdrawn) answers ``409``. Owners and
-	// admins use ``:decide`` with ``deny`` instead.
+	// The call becomes ``withdrawn`` and never runs; no result is written. Its
+	// owner or an ``org:admin`` gets ``403`` and denies it with ``:decide``
+	// instead; any caller who cannot see the call gets ``404``, as if it did not
+	// exist. One that is no longer pending (decided, expired or already
+	// withdrawn) answers ``409``.
 	//
 	// Corresponds with POST /executions/holds/{held_execution_id}:withdraw (the `WithdrawHeldExecution` operationId).
 	WithdrawHeldExecution(ctx context.Context, heldExecutionId PathHeldExecutionId, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -14110,11 +15332,12 @@ type ClientInterface interface {
 	// (403 `connect_session_confirmation_forbidden` otherwise), and an active
 	// agent (409 `connect_session_agent_inactive` otherwise). An agent whose
 	// binding to a credential covering the requested API is suspended gets
-	// 409 `connect_session_binding_suspended`: only the operator can resume
-	// that binding, so a new connect for the same API is refused. When
-	// named, confirm creates the direct agent-credential binding + permission
-	// rules; when omitted, the credential connects unbound and an agent can
-	// be bound later through the credentials API.
+	// 409 `connect_session_binding_suspended`, and one whose binding has
+	// expired gets 409 `connect_session_binding_expired`: only the operator
+	// can resume or renew that binding, so a new connect for the same API is
+	// refused. When named, confirm creates the direct agent-credential
+	// binding + permission rules; when omitted, the credential connects
+	// unbound and an agent can be bound later through the credentials API.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -14135,11 +15358,12 @@ type ClientInterface interface {
 	// (403 `connect_session_confirmation_forbidden` otherwise), and an active
 	// agent (409 `connect_session_agent_inactive` otherwise). An agent whose
 	// binding to a credential covering the requested API is suspended gets
-	// 409 `connect_session_binding_suspended`: only the operator can resume
-	// that binding, so a new connect for the same API is refused. When
-	// named, confirm creates the direct agent-credential binding + permission
-	// rules; when omitted, the credential connects unbound and an agent can
-	// be bound later through the credentials API.
+	// 409 `connect_session_binding_suspended`, and one whose binding has
+	// expired gets 409 `connect_session_binding_expired`: only the operator
+	// can resume or renew that binding, so a new connect for the same API is
+	// refused. When named, confirm creates the direct agent-credential
+	// binding + permission rules; when omitted, the credential connects
+	// unbound and an agent can be bound later through the credentials API.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -15841,6 +17065,55 @@ func (c *Client) CreateAgent(ctx context.Context, body CreateAgentJSONRequestBod
 	return c.Client.Do(req)
 }
 
+// ListCredentialBindingsEndingSoon List credential bindings ending soon
+//
+// List bindings that will reach their end date or idle limit soon.
+//
+// Only bindings whose owner turned on the warning (`idle_warning`) and which
+// have not been suspended or ended, where either the end date is within the
+// next 48 hours (for a binding granted for 4 days or more) or the idle
+// deadline (`idle_expires_at`) is (for an idle limit of 4 days or more).
+// `ends_at` and `ending` give the nearer of the two. The same bindings get a
+// `credential_grant.expiring` or `credential_grant.idle_expiring` event, once
+// per end date or idle period. Soonest first. Scoped like the agents list: `org:admin` sees
+// every agent's bindings, anyone else their own agents'.
+//
+// Corresponds with GET /agents/credentials:ending-soon (the `ListCredentialBindingsEndingSoon` operationId).
+func (c *Client) ListCredentialBindingsEndingSoon(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListCredentialBindingsEndingSoonRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetGrantPolicyLimits Get the org's grant defaults and maximums
+//
+// The org's defaults and maximums for new credential grants.
+//
+// A default applies when a request creating a grant sets no
+// policy; a maximum refuses (422 `grant_policy_limit_exceeded`) anything
+// longer, or no limit at all, on every path that creates or renews one. The
+// console preselects the defaults and disables choices above a maximum.
+// Readable by any signed-in caller.
+//
+// Corresponds with GET /agents/credentials:policy (the `GetGrantPolicyLimits` operationId).
+func (c *Client) GetGrantPolicyLimits(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetGrantPolicyLimitsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ArchiveAgent Archive an agent
 //
 // Archive an agent — or, with “purge=true“, hard-delete it.
@@ -16002,11 +17275,12 @@ func (c *Client) GetAgentApiKeyHistory(ctx context.Context, agentId string, reqE
 // List the credentials bound directly to an agent.
 //
 // Each binding names the credential, the API it serves, when it was bound,
-// whether it is `suspended` (and why), and any attached permission
-// `rule_set_id`. Credential secrets are never returned. Readable like
-// `GET /agents/{agent_id}`: by the agent itself, its owner, `org:admin`, and a
-// caller holding `agents:read` (implied by `agents:write`); 404 otherwise.
-// The list is not paginated.
+// whether it is `suspended` (and why), any attached permission
+// `rule_set_id`, and `last_attempted_use_at`: when the agent last attempted a
+// call through the credential (null if never). Credential secrets are never
+// returned. Readable like `GET /agents/{agent_id}`: by the agent itself, its
+// owner, `org:admin`, and a caller holding `agents:read` (implied by
+// `agents:write`); 404 otherwise. The list is not paginated.
 //
 // Corresponds with GET /agents/{agent_id}/credentials (the `ListAgentCredentials` operationId).
 func (c *Client) ListAgentCredentials(ctx context.Context, agentId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -16031,7 +17305,22 @@ func (c *Client) ListAgentCredentials(ctx context.Context, agentId string, reqEd
 // `org:admin`). A credential that does not exist or that the caller does
 // not own returns 404; binding the same credential twice returns 409
 // (`credential_binding_conflict`), and a credential managed by an extension
-// returns 409 (`credential_managed`).
+// returns 409 (`credential_managed`). An agent binding itself is refused with
+// 409 while it holds a suspended (`credential_binding_suspended`) or expired
+// (`credential_binding_expired`) binding for an API the credential also
+// serves: only the operator lifts that cut-off, and a second binding would
+// route around it (suspension is reported first). An optional `expires_in`
+// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+// ends the binding then; omit both for a binding that never expires. The
+// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+// by default, or the time from now to `expires_at`. An agent binding itself
+// while it holds a live, limited binding for an API the credential also
+// serves is held within it: a limit it leaves out takes the tighter of the
+// existing one and the org default, and an end date or idle limit it sets
+// looser than the existing one (or "none" beside one) is refused with 422
+// (`grant_policy_limit_exceeded`). Beside a binding with a use count it is
+// refused outright (422 on `max_quota`): a second binding's uses would add
+// to it, so the agent asks its owner with a connection request instead.
 // Returns the new binding.
 //
 // Takes any type of body and a specified content type.
@@ -16059,7 +17348,22 @@ func (c *Client) BindAgentCredentialWithBody(ctx context.Context, agentId string
 // `org:admin`). A credential that does not exist or that the caller does
 // not own returns 404; binding the same credential twice returns 409
 // (`credential_binding_conflict`), and a credential managed by an extension
-// returns 409 (`credential_managed`).
+// returns 409 (`credential_managed`). An agent binding itself is refused with
+// 409 while it holds a suspended (`credential_binding_suspended`) or expired
+// (`credential_binding_expired`) binding for an API the credential also
+// serves: only the operator lifts that cut-off, and a second binding would
+// route around it (suspension is reported first). An optional `expires_in`
+// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+// ends the binding then; omit both for a binding that never expires. The
+// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+// by default, or the time from now to `expires_at`. An agent binding itself
+// while it holds a live, limited binding for an API the credential also
+// serves is held within it: a limit it leaves out takes the tighter of the
+// existing one and the org default, and an end date or idle limit it sets
+// looser than the existing one (or "none" beside one) is refused with 422
+// (`grant_policy_limit_exceeded`). Beside a binding with a use count it is
+// refused outright (422 on `max_quota`): a second binding's uses would add
+// to it, so the agent asks its owner with a connection request instead.
 // Returns the new binding.
 //
 // Takes a body of the `application/json` content type.
@@ -16086,12 +17390,147 @@ func (c *Client) BindAgentCredential(ctx context.Context, agentId string, body B
 // `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
 // With `purge=true` the binding and its inline permission rules are deleted
 // outright, so a later re-bind starts from deny-all. An agent may suspend
-// its own binding but not purge it. Both modes are audited. Returns 204; a
+// its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
 // missing binding returns 404.
 //
 // Corresponds with DELETE /agents/{agent_id}/credentials/{credential_id} (the `UnbindAgentCredential` operationId).
 func (c *Client) UnbindAgentCredential(ctx context.Context, agentId string, credentialId string, params *UnbindAgentCredentialParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUnbindAgentCredentialRequest(c.Server, agentId, credentialId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateAgentCredentialBindingWithBody Edit a credential binding's limits
+//
+// Change exactly the limits sent; restarting a grant is `:renew`.
+//
+// A field left out is never touched, capped or defaulted; `null` clears
+// `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+// `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+// now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+// left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+// date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+// requires, is 422 `grant_policy_limit_exceeded`.
+//
+// PATCH never changes `renewed_at`, the idle clock, `suspended` or
+// `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+// that is live afterwards returns 200, including when this write ends it (a
+// shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+// A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+// `quota_remaining` on an ended binding that stays ended is 409
+// `credential_binding_still_expired` (`expired_reason` says which limit), and an
+// empty body on an ended binding is the same 409, since nothing in it revives
+// the binding: use `POST …:renew`. A body setting only `idle_warning`,
+// `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+// `expired: true`. Everything is checked and written in one transaction, so a
+// refused PATCH writes nothing.
+//
+// It takes the same checks as `:resume`: the caller must own the credential (or
+// hold `org:admin`) as well as see the agent. An agent cannot edit its own
+// binding (403 `credential_binding_self_renewal`). A credential managed by an
+// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
+// broker may cache a denial until its binding-cache TTL elapses. Returns the
+// binding.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /agents/{agent_id}/credentials/{credential_id} (the `UpdateAgentCredentialBinding` operationId).
+func (c *Client) UpdateAgentCredentialBindingWithBody(ctx context.Context, agentId string, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateAgentCredentialBindingRequestWithBody(c.Server, agentId, credentialId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateAgentCredentialBinding Edit a credential binding's limits
+//
+// Change exactly the limits sent; restarting a grant is `:renew`.
+//
+// A field left out is never touched, capped or defaulted; `null` clears
+// `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+// `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+// now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+// left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+// date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+// requires, is 422 `grant_policy_limit_exceeded`.
+//
+// PATCH never changes `renewed_at`, the idle clock, `suspended` or
+// `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+// that is live afterwards returns 200, including when this write ends it (a
+// shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+// A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+// `quota_remaining` on an ended binding that stays ended is 409
+// `credential_binding_still_expired` (`expired_reason` says which limit), and an
+// empty body on an ended binding is the same 409, since nothing in it revives
+// the binding: use `POST …:renew`. A body setting only `idle_warning`,
+// `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+// `expired: true`. Everything is checked and written in one transaction, so a
+// refused PATCH writes nothing.
+//
+// It takes the same checks as `:resume`: the caller must own the credential (or
+// hold `org:admin`) as well as see the agent. An agent cannot edit its own
+// binding (403 `credential_binding_self_renewal`). A credential managed by an
+// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
+// broker may cache a denial until its binding-cache TTL elapses. Returns the
+// binding.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /agents/{agent_id}/credentials/{credential_id} (the `UpdateAgentCredentialBinding` operationId).
+func (c *Client) UpdateAgentCredentialBinding(ctx context.Context, agentId string, credentialId string, body UpdateAgentCredentialBindingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateAgentCredentialBindingRequest(c.Server, agentId, credentialId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RenewAgentCredentialBinding Renew a credential binding
+//
+// Restart a binding's grant: the one action that does. Takes no body.
+//
+// In one transaction: `renewed_at` becomes now (restarting the idle clock),
+// `quota_remaining` is restored to `max_quota`, and, when `renewal_period` is
+// set, `expires_at` becomes the later of its current value and now plus
+// `renewal_period`. Renewing never shortens a grant, so a binding that a PATCH
+// extended to 90 days keeps its 90 days. Calling it again is safe: each call
+// restarts the grant from now.
+//
+// If the org has lowered `max_expires_in` below the binding's `renewal_period`,
+// the renewal is refused (422 `grant_policy_limit_exceeded`) and nothing is
+// written, rather than granting less than the period says: PATCH a shorter
+// `renewal_period`, then renew.
+//
+// It never changes `suspended`: a suspended binding is 409
+// `credential_binding_suspended` (use `:resume`), since a 200 would read as
+// "works again" while the broker still refuses every call. A binding whose end
+// date has passed and that has no `renewal_period` is 409
+// `credential_binding_no_renewal_period`: PATCH `expires_at` or
+// `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
+// renew its own binding (403 `credential_binding_self_renewal`). A credential
+// managed by an extension is 409 `credential_managed`, as for bind and
+// `:resume`. Audited; broker caches are invalidated. Returns the binding.
+//
+// Corresponds with POST /agents/{agent_id}/credentials/{credential_id}:renew (the `RenewAgentCredentialBinding` operationId).
+func (c *Client) RenewAgentCredentialBinding(ctx context.Context, agentId string, credentialId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRenewAgentCredentialBindingRequest(c.Server, agentId, credentialId)
 	if err != nil {
 		return nil, err
 	}
@@ -17201,9 +18640,11 @@ func (c *Client) Login(ctx context.Context, body LoginJSONRequestBody, reqEditor
 // “must_change_password“ gate are re-read from the database at re-mint.
 // Refusal modes: 401 “session_expired“ once the original authentication is
 // older than the absolute window (“admin.auth.session_ttl_seconds“), 401
-// “unauthorized“ from the auth gate for a disabled, deleted or unknown user,
-// and 401 “invalid_credentials“ for non-user tokens or opaque (non-JWT)
-// credentials. Clients should then send the user back to login.
+// “unauthorized“ from the auth gate for a disabled, deleted or unknown user
+// and for an “actor_type: agent“ token whose subject is not an active agent,
+// and 401 “invalid_credentials“ for a token missing the “auth_time“
+// anchor, an active agent's token, or opaque (non-JWT) credentials. Clients
+// should then send the user back to login.
 //
 // Corresponds with POST /auth/refresh (the `RefreshSession` operationId).
 func (c *Client) RefreshSession(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -17583,8 +19024,9 @@ func (c *Client) CancelConnectSession(ctx context.Context, sessionId PathSession
 // free to hammer during a vendor incident. Gated like the review read
 // (“poll_token“ or owner / “org:admin“; 403 otherwise). An agent
 // whose binding to a credential covering the session's API is suspended
-// (including one picked at confirm) is refused with 409
-// “connect_session_binding_suspended“.
+// or expired (including one picked at confirm) is refused with 409
+// “connect_session_binding_suspended“ or
+// “connect_session_binding_expired“.
 //
 // A response carrying an “authorize_url“ also sets a short-lived
 // “HttpOnly“ cookie scoped to the OAuth callback path: the vendor
@@ -17624,8 +19066,9 @@ func (c *Client) ConfirmConnectSessionWithBody(ctx context.Context, sessionId Pa
 // free to hammer during a vendor incident. Gated like the review read
 // (“poll_token“ or owner / “org:admin“; 403 otherwise). An agent
 // whose binding to a credential covering the session's API is suspended
-// (including one picked at confirm) is refused with 409
-// “connect_session_binding_suspended“.
+// or expired (including one picked at confirm) is refused with 409
+// “connect_session_binding_suspended“ or
+// “connect_session_binding_expired“.
 //
 // A response carrying an “authorize_url“ also sets a short-lived
 // “HttpOnly“ cookie scoped to the OAuth callback path: the vendor
@@ -17778,7 +19221,7 @@ func (c *Client) ListProviders(ctx context.Context, reqEditors ...RequestEditorF
 // `credential_managed` unless the caller holds `org:admin`.
 //
 // Corresponds with DELETE /credentials/{credential_id} (the `DeleteCredential` operationId).
-func (c *Client) DeleteCredential(ctx context.Context, credentialId PathCredentialId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) DeleteCredential(ctx context.Context, credentialId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteCredentialRequest(c.Server, credentialId)
 	if err != nil {
 		return nil, err
@@ -17795,7 +19238,7 @@ func (c *Client) DeleteCredential(ctx context.Context, credentialId PathCredenti
 // Get a single credential with redacted secrets.
 //
 // Corresponds with GET /credentials/{credential_id} (the `GetCredential` operationId).
-func (c *Client) GetCredential(ctx context.Context, credentialId PathCredentialId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) GetCredential(ctx context.Context, credentialId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetCredentialRequest(c.Server, credentialId)
 	if err != nil {
 		return nil, err
@@ -17817,7 +19260,7 @@ func (c *Client) GetCredential(ctx context.Context, credentialId PathCredentialI
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PATCH /credentials/{credential_id} (the `UpdateCredential` operationId).
-func (c *Client) UpdateCredentialWithBody(ctx context.Context, credentialId PathCredentialId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) UpdateCredentialWithBody(ctx context.Context, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateCredentialRequestWithBody(c.Server, credentialId, contentType, body)
 	if err != nil {
 		return nil, err
@@ -17839,7 +19282,7 @@ func (c *Client) UpdateCredentialWithBody(ctx context.Context, credentialId Path
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PATCH /credentials/{credential_id} (the `UpdateCredential` operationId).
-func (c *Client) UpdateCredential(ctx context.Context, credentialId PathCredentialId, body UpdateCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) UpdateCredential(ctx context.Context, credentialId string, body UpdateCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateCredentialRequest(c.Server, credentialId, body)
 	if err != nil {
 		return nil, err
@@ -17860,9 +19303,13 @@ func (c *Client) UpdateCredential(ctx context.Context, credentialId PathCredenti
 // the caller may see.
 // Suspended bindings are included with their flag set and, when known, the
 // reason (`api_deleted` when the credential's API was deleted).
+// Expired bindings are included too, with `expires_at` and `expired` set.
+// Each row carries `last_attempted_use_at`: when that agent last attempted a
+// call through this credential (null if never), and `renewal_period`: what
+// `:renew` would grant.
 //
 // Corresponds with GET /credentials/{credential_id}/agents (the `ListCredentialAgents` operationId).
-func (c *Client) ListCredentialAgents(ctx context.Context, credentialId PathCredentialId, params *ListCredentialAgentsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) ListCredentialAgents(ctx context.Context, credentialId string, params *ListCredentialAgentsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListCredentialAgentsRequest(c.Server, credentialId, params)
 	if err != nil {
 		return nil, err
@@ -17884,7 +19331,7 @@ func (c *Client) ListCredentialAgents(ctx context.Context, credentialId PathCred
 // suspended. The bound agent can read its own binding.
 //
 // Corresponds with GET /credentials/{credential_id}/agents/{agent_id}/permissions (the `ListAgentCredentialPermissions` operationId).
-func (c *Client) ListAgentCredentialPermissions(ctx context.Context, credentialId PathCredentialId, agentId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) ListAgentCredentialPermissions(ctx context.Context, credentialId string, agentId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListAgentCredentialPermissionsRequest(c.Server, credentialId, agentId)
 	if err != nil {
 		return nil, err
@@ -17903,7 +19350,7 @@ func (c *Client) ListAgentCredentialPermissions(ctx context.Context, credentialI
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PATCH /credentials/{credential_id}/agents/{agent_id}/permissions (the `PatchAgentCredentialPermissions` operationId).
-func (c *Client) PatchAgentCredentialPermissionsWithBody(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) PatchAgentCredentialPermissionsWithBody(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPatchAgentCredentialPermissionsRequestWithBody(c.Server, credentialId, agentId, contentType, body)
 	if err != nil {
 		return nil, err
@@ -17922,7 +19369,7 @@ func (c *Client) PatchAgentCredentialPermissionsWithBody(ctx context.Context, cr
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PATCH /credentials/{credential_id}/agents/{agent_id}/permissions (the `PatchAgentCredentialPermissions` operationId).
-func (c *Client) PatchAgentCredentialPermissions(ctx context.Context, credentialId PathCredentialId, agentId string, body PatchAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) PatchAgentCredentialPermissions(ctx context.Context, credentialId string, agentId string, body PatchAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPatchAgentCredentialPermissionsRequest(c.Server, credentialId, agentId, body)
 	if err != nil {
 		return nil, err
@@ -17941,7 +19388,7 @@ func (c *Client) PatchAgentCredentialPermissions(ctx context.Context, credential
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/permissions (the `ReplaceAgentCredentialPermissions` operationId).
-func (c *Client) ReplaceAgentCredentialPermissionsWithBody(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) ReplaceAgentCredentialPermissionsWithBody(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewReplaceAgentCredentialPermissionsRequestWithBody(c.Server, credentialId, agentId, contentType, body)
 	if err != nil {
 		return nil, err
@@ -17960,7 +19407,7 @@ func (c *Client) ReplaceAgentCredentialPermissionsWithBody(ctx context.Context, 
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/permissions (the `ReplaceAgentCredentialPermissions` operationId).
-func (c *Client) ReplaceAgentCredentialPermissions(ctx context.Context, credentialId PathCredentialId, agentId string, body ReplaceAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) ReplaceAgentCredentialPermissions(ctx context.Context, credentialId string, agentId string, body ReplaceAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewReplaceAgentCredentialPermissionsRequest(c.Server, credentialId, agentId, body)
 	if err != nil {
 		return nil, err
@@ -17983,7 +19430,7 @@ func (c *Client) ReplaceAgentCredentialPermissions(ctx context.Context, credenti
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /credentials/{credential_id}/agents/{agent_id}/permissions:test (the `TestAgentCredentialPermissions` operationId).
-func (c *Client) TestAgentCredentialPermissionsWithBody(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) TestAgentCredentialPermissionsWithBody(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewTestAgentCredentialPermissionsRequestWithBody(c.Server, credentialId, agentId, contentType, body)
 	if err != nil {
 		return nil, err
@@ -18006,7 +19453,7 @@ func (c *Client) TestAgentCredentialPermissionsWithBody(ctx context.Context, cre
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /credentials/{credential_id}/agents/{agent_id}/permissions:test (the `TestAgentCredentialPermissions` operationId).
-func (c *Client) TestAgentCredentialPermissions(ctx context.Context, credentialId PathCredentialId, agentId string, body TestAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) TestAgentCredentialPermissions(ctx context.Context, credentialId string, agentId string, body TestAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewTestAgentCredentialPermissionsRequest(c.Server, credentialId, agentId, body)
 	if err != nil {
 		return nil, err
@@ -18025,7 +19472,7 @@ func (c *Client) TestAgentCredentialPermissions(ctx context.Context, credentialI
 // Idempotent: detaching a binding already on inline rules is a no-op 204.
 //
 // Corresponds with DELETE /credentials/{credential_id}/agents/{agent_id}/rule-set (the `DetachAgentCredentialRuleSet` operationId).
-func (c *Client) DetachAgentCredentialRuleSet(ctx context.Context, credentialId PathCredentialId, agentId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) DetachAgentCredentialRuleSet(ctx context.Context, credentialId string, agentId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDetachAgentCredentialRuleSetRequest(c.Server, credentialId, agentId)
 	if err != nil {
 		return nil, err
@@ -18052,7 +19499,7 @@ func (c *Client) DetachAgentCredentialRuleSet(ctx context.Context, credentialId 
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/rule-set (the `AttachAgentCredentialRuleSet` operationId).
-func (c *Client) AttachAgentCredentialRuleSetWithBody(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) AttachAgentCredentialRuleSetWithBody(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAttachAgentCredentialRuleSetRequestWithBody(c.Server, credentialId, agentId, contentType, body)
 	if err != nil {
 		return nil, err
@@ -18079,7 +19526,7 @@ func (c *Client) AttachAgentCredentialRuleSetWithBody(ctx context.Context, crede
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/rule-set (the `AttachAgentCredentialRuleSet` operationId).
-func (c *Client) AttachAgentCredentialRuleSet(ctx context.Context, credentialId PathCredentialId, agentId string, body AttachAgentCredentialRuleSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) AttachAgentCredentialRuleSet(ctx context.Context, credentialId string, agentId string, body AttachAgentCredentialRuleSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAttachAgentCredentialRuleSetRequest(c.Server, credentialId, agentId, body)
 	if err != nil {
 		return nil, err
@@ -18117,7 +19564,7 @@ func (c *Client) AttachAgentCredentialRuleSet(ctx context.Context, credentialId 
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /credentials/{credential_id}/connect (the `ConnectCredential` operationId).
-func (c *Client) ConnectCredentialWithBody(ctx context.Context, credentialId PathCredentialId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) ConnectCredentialWithBody(ctx context.Context, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewConnectCredentialRequestWithBody(c.Server, credentialId, contentType, body)
 	if err != nil {
 		return nil, err
@@ -18155,7 +19602,7 @@ func (c *Client) ConnectCredentialWithBody(ctx context.Context, credentialId Pat
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /credentials/{credential_id}/connect (the `ConnectCredential` operationId).
-func (c *Client) ConnectCredential(ctx context.Context, credentialId PathCredentialId, body ConnectCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) ConnectCredential(ctx context.Context, credentialId string, body ConnectCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewConnectCredentialRequest(c.Server, credentialId, body)
 	if err != nil {
 		return nil, err
@@ -18172,7 +19619,7 @@ func (c *Client) ConnectCredential(ctx context.Context, credentialId PathCredent
 // Read one flow's committed outcome, not a credential-wide timestamp.
 //
 // Corresponds with GET /credentials/{credential_id}/connect/{flow_id}/status (the `GetConnectFlowStatus` operationId).
-func (c *Client) GetConnectFlowStatus(ctx context.Context, credentialId PathCredentialId, flowId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+func (c *Client) GetConnectFlowStatus(ctx context.Context, credentialId string, flowId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetConnectFlowStatusRequest(c.Server, credentialId, flowId)
 	if err != nil {
 		return nil, err
@@ -18361,6 +19808,17 @@ func (c *Client) GetHeldExecutionResult(ctx context.Context, heldExecutionId Pat
 // one that is no longer pending (or has expired) answers “409“. An agent
 // caller is always refused (“403“), whatever its permissions.
 //
+// A “grant_renewal“ hold (the agent's binding ended) is approved with
+// “renewal“, the binding's fresh policy, which replaces its old one; with
+// “run: false“ the binding is renewed and the call fails instead of
+// running. Only a reviewer who may renew the binding directly (a person who
+// owns the agent and the credential, or an “org:admin“) can approve one
+// (“403 held_execution_renewal_forbidden“ otherwise); anyone who can
+// decide may deny it. “renewal“ on any other hold is a “422“. Where this
+// deployment cannot renew from a hold (“renewal.renew_on_decide“ is false on
+// the hold), renew the binding through its own endpoint first, then approve
+// without “renewal“; that is accepted once the binding is live again.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /executions/holds/{held_execution_id}:decide (the `DecideHeldExecution` operationId).
@@ -18385,6 +19843,17 @@ func (c *Client) DecideHeldExecutionWithBody(ctx context.Context, heldExecutionI
 // one that is no longer pending (or has expired) answers “409“. An agent
 // caller is always refused (“403“), whatever its permissions.
 //
+// A “grant_renewal“ hold (the agent's binding ended) is approved with
+// “renewal“, the binding's fresh policy, which replaces its old one; with
+// “run: false“ the binding is renewed and the call fails instead of
+// running. Only a reviewer who may renew the binding directly (a person who
+// owns the agent and the credential, or an “org:admin“) can approve one
+// (“403 held_execution_renewal_forbidden“ otherwise); anyone who can
+// decide may deny it. “renewal“ on any other hold is a “422“. Where this
+// deployment cannot renew from a hold (“renewal.renew_on_decide“ is false on
+// the hold), renew the binding through its own endpoint first, then approve
+// without “renewal“; that is accepted once the binding is live again.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /executions/holds/{held_execution_id}:decide (the `DecideHeldExecution` operationId).
@@ -18400,14 +19869,65 @@ func (c *Client) DecideHeldExecution(ctx context.Context, heldExecutionId PathHe
 	return c.Client.Do(req)
 }
 
+// ExplainHeldExecutionWithBody Explain a held execution
+//
+// Say why a held call is needed — the agent that filed it only, once.
+//
+// The reviewer sees the reason beside the request, as the agent's own claim.
+// Its owner or an “org:admin“ gets “403“; any caller who cannot see the
+// call gets “404“, as if it did not exist. A call that is no longer
+// pending, or one already explained, answers “409“. A reason with no
+// readable text left once cleaned answers “400“.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /executions/holds/{held_execution_id}:explain (the `ExplainHeldExecution` operationId).
+func (c *Client) ExplainHeldExecutionWithBody(ctx context.Context, heldExecutionId PathHeldExecutionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewExplainHeldExecutionRequestWithBody(c.Server, heldExecutionId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ExplainHeldExecution Explain a held execution
+//
+// Say why a held call is needed — the agent that filed it only, once.
+//
+// The reviewer sees the reason beside the request, as the agent's own claim.
+// Its owner or an “org:admin“ gets “403“; any caller who cannot see the
+// call gets “404“, as if it did not exist. A call that is no longer
+// pending, or one already explained, answers “409“. A reason with no
+// readable text left once cleaned answers “400“.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /executions/holds/{held_execution_id}:explain (the `ExplainHeldExecution` operationId).
+func (c *Client) ExplainHeldExecution(ctx context.Context, heldExecutionId PathHeldExecutionId, body ExplainHeldExecutionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewExplainHeldExecutionRequest(c.Server, heldExecutionId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // WithdrawHeldExecution Withdraw a held execution
 //
 // Abandon a held execution — the agent that filed it only.
 //
-// The call becomes “withdrawn“ and never runs; no result is written. Any
-// other caller gets “404“, as if it did not exist; one that is no longer
-// pending (decided, expired or already withdrawn) answers “409“. Owners and
-// admins use “:decide“ with “deny“ instead.
+// The call becomes “withdrawn“ and never runs; no result is written. Its
+// owner or an “org:admin“ gets “403“ and denies it with “:decide“
+// instead; any caller who cannot see the call gets “404“, as if it did not
+// exist. One that is no longer pending (decided, expired or already
+// withdrawn) answers “409“.
 //
 // Corresponds with POST /executions/holds/{held_execution_id}:withdraw (the `WithdrawHeldExecution` operationId).
 func (c *Client) WithdrawHeldExecution(ctx context.Context, heldExecutionId PathHeldExecutionId, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -18575,11 +20095,12 @@ func (c *Client) IntegrationsConnectOptions(ctx context.Context, vendor string, 
 // (403 `connect_session_confirmation_forbidden` otherwise), and an active
 // agent (409 `connect_session_agent_inactive` otherwise). An agent whose
 // binding to a credential covering the requested API is suspended gets
-// 409 `connect_session_binding_suspended`: only the operator can resume
-// that binding, so a new connect for the same API is refused. When
-// named, confirm creates the direct agent-credential binding + permission
-// rules; when omitted, the credential connects unbound and an agent can
-// be bound later through the credentials API.
+// 409 `connect_session_binding_suspended`, and one whose binding has
+// expired gets 409 `connect_session_binding_expired`: only the operator
+// can resume or renew that binding, so a new connect for the same API is
+// refused. When named, confirm creates the direct agent-credential
+// binding + permission rules; when omitted, the credential connects
+// unbound and an agent can be bound later through the credentials API.
 //
 // Takes any type of body and a specified content type.
 //
@@ -18610,11 +20131,12 @@ func (c *Client) IntegrationsConnectWithBody(ctx context.Context, contentType st
 // (403 `connect_session_confirmation_forbidden` otherwise), and an active
 // agent (409 `connect_session_agent_inactive` otherwise). An agent whose
 // binding to a credential covering the requested API is suspended gets
-// 409 `connect_session_binding_suspended`: only the operator can resume
-// that binding, so a new connect for the same API is refused. When
-// named, confirm creates the direct agent-credential binding + permission
-// rules; when omitted, the credential connects unbound and an agent can
-// be bound later through the credentials API.
+// 409 `connect_session_binding_suspended`, and one whose binding has
+// expired gets 409 `connect_session_binding_expired`: only the operator
+// can resume or renew that binding, so a new connect for the same API is
+// refused. When named, confirm creates the direct agent-credential
+// binding + permission rules; when omitted, the credential connects
+// unbound and an agent can be bound later through the credentials API.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -21502,6 +23024,60 @@ func NewCreateAgentRequestWithBody(server string, contentType string, body io.Re
 	return req, nil
 }
 
+// NewListCredentialBindingsEndingSoonRequest constructs an http.Request for the ListCredentialBindingsEndingSoon method
+func NewListCredentialBindingsEndingSoonRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/agents/credentials:ending-soon")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetGrantPolicyLimitsRequest constructs an http.Request for the GetGrantPolicyLimits method
+func NewGetGrantPolicyLimitsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/agents/credentials:policy")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewArchiveAgentRequest constructs an http.Request for the ArchiveAgent method
 func NewArchiveAgentRequest(server string, agentId string, params *ArchiveAgentParams) (*http.Request, error) {
 	var err error
@@ -21854,6 +23430,101 @@ func NewUnbindAgentCredentialRequest(server string, agentId string, credentialId
 	}
 
 	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateAgentCredentialBindingRequest calls the generic UpdateAgentCredentialBinding builder with application/json body
+func NewUpdateAgentCredentialBindingRequest(server string, agentId string, credentialId string, body UpdateAgentCredentialBindingJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateAgentCredentialBindingRequestWithBody(server, agentId, credentialId, "application/json", bodyReader)
+}
+
+// NewUpdateAgentCredentialBindingRequestWithBody constructs an http.Request for the UpdateAgentCredentialBinding method, with any body, and a specified content type
+func NewUpdateAgentCredentialBindingRequestWithBody(server string, agentId string, credentialId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "agent_id", agentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "credential_id", credentialId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/agents/%s/credentials/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewRenewAgentCredentialBindingRequest constructs an http.Request for the RenewAgentCredentialBinding method
+func NewRenewAgentCredentialBindingRequest(server string, agentId string, credentialId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "agent_id", agentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "credential_id", credentialId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/agents/%s/credentials/%s:renew", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -25205,7 +26876,7 @@ func NewListProvidersRequest(server string) (*http.Request, error) {
 }
 
 // NewDeleteCredentialRequest constructs an http.Request for the DeleteCredential method
-func NewDeleteCredentialRequest(server string, credentialId PathCredentialId) (*http.Request, error) {
+func NewDeleteCredentialRequest(server string, credentialId string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25239,7 +26910,7 @@ func NewDeleteCredentialRequest(server string, credentialId PathCredentialId) (*
 }
 
 // NewGetCredentialRequest constructs an http.Request for the GetCredential method
-func NewGetCredentialRequest(server string, credentialId PathCredentialId) (*http.Request, error) {
+func NewGetCredentialRequest(server string, credentialId string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25273,7 +26944,7 @@ func NewGetCredentialRequest(server string, credentialId PathCredentialId) (*htt
 }
 
 // NewUpdateCredentialRequest calls the generic UpdateCredential builder with application/json body
-func NewUpdateCredentialRequest(server string, credentialId PathCredentialId, body UpdateCredentialJSONRequestBody) (*http.Request, error) {
+func NewUpdateCredentialRequest(server string, credentialId string, body UpdateCredentialJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
@@ -25284,7 +26955,7 @@ func NewUpdateCredentialRequest(server string, credentialId PathCredentialId, bo
 }
 
 // NewUpdateCredentialRequestWithBody constructs an http.Request for the UpdateCredential method, with any body, and a specified content type
-func NewUpdateCredentialRequestWithBody(server string, credentialId PathCredentialId, contentType string, body io.Reader) (*http.Request, error) {
+func NewUpdateCredentialRequestWithBody(server string, credentialId string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25320,7 +26991,7 @@ func NewUpdateCredentialRequestWithBody(server string, credentialId PathCredenti
 }
 
 // NewListCredentialAgentsRequest constructs an http.Request for the ListCredentialAgents method
-func NewListCredentialAgentsRequest(server string, credentialId PathCredentialId, params *ListCredentialAgentsParams) (*http.Request, error) {
+func NewListCredentialAgentsRequest(server string, credentialId string, params *ListCredentialAgentsParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25393,7 +27064,7 @@ func NewListCredentialAgentsRequest(server string, credentialId PathCredentialId
 }
 
 // NewListAgentCredentialPermissionsRequest constructs an http.Request for the ListAgentCredentialPermissions method
-func NewListAgentCredentialPermissionsRequest(server string, credentialId PathCredentialId, agentId string) (*http.Request, error) {
+func NewListAgentCredentialPermissionsRequest(server string, credentialId string, agentId string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25434,7 +27105,7 @@ func NewListAgentCredentialPermissionsRequest(server string, credentialId PathCr
 }
 
 // NewPatchAgentCredentialPermissionsRequest calls the generic PatchAgentCredentialPermissions builder with application/json body
-func NewPatchAgentCredentialPermissionsRequest(server string, credentialId PathCredentialId, agentId string, body PatchAgentCredentialPermissionsJSONRequestBody) (*http.Request, error) {
+func NewPatchAgentCredentialPermissionsRequest(server string, credentialId string, agentId string, body PatchAgentCredentialPermissionsJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
@@ -25445,7 +27116,7 @@ func NewPatchAgentCredentialPermissionsRequest(server string, credentialId PathC
 }
 
 // NewPatchAgentCredentialPermissionsRequestWithBody constructs an http.Request for the PatchAgentCredentialPermissions method, with any body, and a specified content type
-func NewPatchAgentCredentialPermissionsRequestWithBody(server string, credentialId PathCredentialId, agentId string, contentType string, body io.Reader) (*http.Request, error) {
+func NewPatchAgentCredentialPermissionsRequestWithBody(server string, credentialId string, agentId string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25488,7 +27159,7 @@ func NewPatchAgentCredentialPermissionsRequestWithBody(server string, credential
 }
 
 // NewReplaceAgentCredentialPermissionsRequest calls the generic ReplaceAgentCredentialPermissions builder with application/json body
-func NewReplaceAgentCredentialPermissionsRequest(server string, credentialId PathCredentialId, agentId string, body ReplaceAgentCredentialPermissionsJSONRequestBody) (*http.Request, error) {
+func NewReplaceAgentCredentialPermissionsRequest(server string, credentialId string, agentId string, body ReplaceAgentCredentialPermissionsJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
@@ -25499,7 +27170,7 @@ func NewReplaceAgentCredentialPermissionsRequest(server string, credentialId Pat
 }
 
 // NewReplaceAgentCredentialPermissionsRequestWithBody constructs an http.Request for the ReplaceAgentCredentialPermissions method, with any body, and a specified content type
-func NewReplaceAgentCredentialPermissionsRequestWithBody(server string, credentialId PathCredentialId, agentId string, contentType string, body io.Reader) (*http.Request, error) {
+func NewReplaceAgentCredentialPermissionsRequestWithBody(server string, credentialId string, agentId string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25542,7 +27213,7 @@ func NewReplaceAgentCredentialPermissionsRequestWithBody(server string, credenti
 }
 
 // NewTestAgentCredentialPermissionsRequest calls the generic TestAgentCredentialPermissions builder with application/json body
-func NewTestAgentCredentialPermissionsRequest(server string, credentialId PathCredentialId, agentId string, body TestAgentCredentialPermissionsJSONRequestBody) (*http.Request, error) {
+func NewTestAgentCredentialPermissionsRequest(server string, credentialId string, agentId string, body TestAgentCredentialPermissionsJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
@@ -25553,7 +27224,7 @@ func NewTestAgentCredentialPermissionsRequest(server string, credentialId PathCr
 }
 
 // NewTestAgentCredentialPermissionsRequestWithBody constructs an http.Request for the TestAgentCredentialPermissions method, with any body, and a specified content type
-func NewTestAgentCredentialPermissionsRequestWithBody(server string, credentialId PathCredentialId, agentId string, contentType string, body io.Reader) (*http.Request, error) {
+func NewTestAgentCredentialPermissionsRequestWithBody(server string, credentialId string, agentId string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25596,7 +27267,7 @@ func NewTestAgentCredentialPermissionsRequestWithBody(server string, credentialI
 }
 
 // NewDetachAgentCredentialRuleSetRequest constructs an http.Request for the DetachAgentCredentialRuleSet method
-func NewDetachAgentCredentialRuleSetRequest(server string, credentialId PathCredentialId, agentId string) (*http.Request, error) {
+func NewDetachAgentCredentialRuleSetRequest(server string, credentialId string, agentId string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25637,7 +27308,7 @@ func NewDetachAgentCredentialRuleSetRequest(server string, credentialId PathCred
 }
 
 // NewAttachAgentCredentialRuleSetRequest calls the generic AttachAgentCredentialRuleSet builder with application/json body
-func NewAttachAgentCredentialRuleSetRequest(server string, credentialId PathCredentialId, agentId string, body AttachAgentCredentialRuleSetJSONRequestBody) (*http.Request, error) {
+func NewAttachAgentCredentialRuleSetRequest(server string, credentialId string, agentId string, body AttachAgentCredentialRuleSetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
@@ -25648,7 +27319,7 @@ func NewAttachAgentCredentialRuleSetRequest(server string, credentialId PathCred
 }
 
 // NewAttachAgentCredentialRuleSetRequestWithBody constructs an http.Request for the AttachAgentCredentialRuleSet method, with any body, and a specified content type
-func NewAttachAgentCredentialRuleSetRequestWithBody(server string, credentialId PathCredentialId, agentId string, contentType string, body io.Reader) (*http.Request, error) {
+func NewAttachAgentCredentialRuleSetRequestWithBody(server string, credentialId string, agentId string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25691,7 +27362,7 @@ func NewAttachAgentCredentialRuleSetRequestWithBody(server string, credentialId 
 }
 
 // NewConnectCredentialRequest calls the generic ConnectCredential builder with application/json body
-func NewConnectCredentialRequest(server string, credentialId PathCredentialId, body ConnectCredentialJSONRequestBody) (*http.Request, error) {
+func NewConnectCredentialRequest(server string, credentialId string, body ConnectCredentialJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
@@ -25702,7 +27373,7 @@ func NewConnectCredentialRequest(server string, credentialId PathCredentialId, b
 }
 
 // NewConnectCredentialRequestWithBody constructs an http.Request for the ConnectCredential method, with any body, and a specified content type
-func NewConnectCredentialRequestWithBody(server string, credentialId PathCredentialId, contentType string, body io.Reader) (*http.Request, error) {
+func NewConnectCredentialRequestWithBody(server string, credentialId string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -25738,7 +27409,7 @@ func NewConnectCredentialRequestWithBody(server string, credentialId PathCredent
 }
 
 // NewGetConnectFlowStatusRequest constructs an http.Request for the GetConnectFlowStatus method
-func NewGetConnectFlowStatusRequest(server string, credentialId PathCredentialId, flowId string) (*http.Request, error) {
+func NewGetConnectFlowStatusRequest(server string, credentialId string, flowId string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -26505,6 +28176,53 @@ func NewDecideHeldExecutionRequestWithBody(server string, heldExecutionId PathHe
 	}
 
 	operationPath := fmt.Sprintf("/executions/holds/%s:decide", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewExplainHeldExecutionRequest calls the generic ExplainHeldExecution builder with application/json body
+func NewExplainHeldExecutionRequest(server string, heldExecutionId PathHeldExecutionId, body ExplainHeldExecutionJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewExplainHeldExecutionRequestWithBody(server, heldExecutionId, "application/json", bodyReader)
+}
+
+// NewExplainHeldExecutionRequestWithBody constructs an http.Request for the ExplainHeldExecution method, with any body, and a specified content type
+func NewExplainHeldExecutionRequestWithBody(server string, heldExecutionId PathHeldExecutionId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "held_execution_id", heldExecutionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/executions/holds/%s:explain", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -29911,6 +31629,39 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /agents (the `CreateAgent` operationId).
 	CreateAgentWithResponse(ctx context.Context, body CreateAgentJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateAgentHTTPResp, error)
 
+	// ListCredentialBindingsEndingSoonWithResponse List credential bindings ending soon
+	//
+	// List bindings that will reach their end date or idle limit soon.
+	//
+	// Only bindings whose owner turned on the warning (`idle_warning`) and which
+	// have not been suspended or ended, where either the end date is within the
+	// next 48 hours (for a binding granted for 4 days or more) or the idle
+	// deadline (`idle_expires_at`) is (for an idle limit of 4 days or more).
+	// `ends_at` and `ending` give the nearer of the two. The same bindings get a
+	// `credential_grant.expiring` or `credential_grant.idle_expiring` event, once
+	// per end date or idle period. Soonest first. Scoped like the agents list: `org:admin` sees
+	// every agent's bindings, anyone else their own agents'.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /agents/credentials:ending-soon (the `ListCredentialBindingsEndingSoon` operationId).
+	ListCredentialBindingsEndingSoonWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListCredentialBindingsEndingSoonHTTPResp, error)
+
+	// GetGrantPolicyLimitsWithResponse Get the org's grant defaults and maximums
+	//
+	// The org's defaults and maximums for new credential grants.
+	//
+	// A default applies when a request creating a grant sets no
+	// policy; a maximum refuses (422 `grant_policy_limit_exceeded`) anything
+	// longer, or no limit at all, on every path that creates or renews one. The
+	// console preselects the defaults and disables choices above a maximum.
+	// Readable by any signed-in caller.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /agents/credentials:policy (the `GetGrantPolicyLimits` operationId).
+	GetGrantPolicyLimitsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetGrantPolicyLimitsHTTPResp, error)
+
 	// ArchiveAgentWithResponse Archive an agent
 	//
 	// Archive an agent — or, with ``purge=true``, hard-delete it.
@@ -30020,11 +31771,12 @@ type ClientWithResponsesInterface interface {
 	// List the credentials bound directly to an agent.
 	//
 	// Each binding names the credential, the API it serves, when it was bound,
-	// whether it is `suspended` (and why), and any attached permission
-	// `rule_set_id`. Credential secrets are never returned. Readable like
-	// `GET /agents/{agent_id}`: by the agent itself, its owner, `org:admin`, and a
-	// caller holding `agents:read` (implied by `agents:write`); 404 otherwise.
-	// The list is not paginated.
+	// whether it is `suspended` (and why), any attached permission
+	// `rule_set_id`, and `last_attempted_use_at`: when the agent last attempted a
+	// call through the credential (null if never). Credential secrets are never
+	// returned. Readable like `GET /agents/{agent_id}`: by the agent itself, its
+	// owner, `org:admin`, and a caller holding `agents:read` (implied by
+	// `agents:write`); 404 otherwise. The list is not paginated.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -30041,7 +31793,22 @@ type ClientWithResponsesInterface interface {
 	// `org:admin`). A credential that does not exist or that the caller does
 	// not own returns 404; binding the same credential twice returns 409
 	// (`credential_binding_conflict`), and a credential managed by an extension
-	// returns 409 (`credential_managed`).
+	// returns 409 (`credential_managed`). An agent binding itself is refused with
+	// 409 while it holds a suspended (`credential_binding_suspended`) or expired
+	// (`credential_binding_expired`) binding for an API the credential also
+	// serves: only the operator lifts that cut-off, and a second binding would
+	// route around it (suspension is reported first). An optional `expires_in`
+	// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+	// ends the binding then; omit both for a binding that never expires. The
+	// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+	// by default, or the time from now to `expires_at`. An agent binding itself
+	// while it holds a live, limited binding for an API the credential also
+	// serves is held within it: a limit it leaves out takes the tighter of the
+	// existing one and the org default, and an end date or idle limit it sets
+	// looser than the existing one (or "none" beside one) is refused with 422
+	// (`grant_policy_limit_exceeded`). Beside a binding with a use count it is
+	// refused outright (422 on `max_quota`): a second binding's uses would add
+	// to it, so the agent asks its owner with a connection request instead.
 	// Returns the new binding.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -30059,7 +31826,22 @@ type ClientWithResponsesInterface interface {
 	// `org:admin`). A credential that does not exist or that the caller does
 	// not own returns 404; binding the same credential twice returns 409
 	// (`credential_binding_conflict`), and a credential managed by an extension
-	// returns 409 (`credential_managed`).
+	// returns 409 (`credential_managed`). An agent binding itself is refused with
+	// 409 while it holds a suspended (`credential_binding_suspended`) or expired
+	// (`credential_binding_expired`) binding for an API the credential also
+	// serves: only the operator lifts that cut-off, and a second binding would
+	// route around it (suspension is reported first). An optional `expires_in`
+	// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+	// ends the binding then; omit both for a binding that never expires. The
+	// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+	// by default, or the time from now to `expires_at`. An agent binding itself
+	// while it holds a live, limited binding for an API the credential also
+	// serves is held within it: a limit it leaves out takes the tighter of the
+	// existing one and the org default, and an end date or idle limit it sets
+	// looser than the existing one (or "none" beside one) is refused with 422
+	// (`grant_policy_limit_exceeded`). Beside a binding with a use count it is
+	// refused outright (422 on `max_quota`): a second binding's uses would add
+	// to it, so the agent asks its owner with a connection request instead.
 	// Returns the new binding.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
@@ -30076,13 +31858,120 @@ type ClientWithResponsesInterface interface {
 	// `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
 	// With `purge=true` the binding and its inline permission rules are deleted
 	// outright, so a later re-bind starts from deny-all. An agent may suspend
-	// its own binding but not purge it. Both modes are audited. Returns 204; a
+	// its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
 	// missing binding returns 404.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /agents/{agent_id}/credentials/{credential_id} (the `UnbindAgentCredential` operationId).
 	UnbindAgentCredentialWithResponse(ctx context.Context, agentId string, credentialId string, params *UnbindAgentCredentialParams, reqEditors ...RequestEditorFn) (*UnbindAgentCredentialHTTPResp, error)
+
+	// UpdateAgentCredentialBindingWithBodyWithResponse Edit a credential binding's limits
+	//
+	// Change exactly the limits sent; restarting a grant is `:renew`.
+	//
+	// A field left out is never touched, capped or defaulted; `null` clears
+	// `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+	// `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+	// now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+	// left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+	// date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+	// requires, is 422 `grant_policy_limit_exceeded`.
+	//
+	// PATCH never changes `renewed_at`, the idle clock, `suspended` or
+	// `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+	// that is live afterwards returns 200, including when this write ends it (a
+	// shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+	// A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+	// `quota_remaining` on an ended binding that stays ended is 409
+	// `credential_binding_still_expired` (`expired_reason` says which limit), and an
+	// empty body on an ended binding is the same 409, since nothing in it revives
+	// the binding: use `POST …:renew`. A body setting only `idle_warning`,
+	// `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+	// `expired: true`. Everything is checked and written in one transaction, so a
+	// refused PATCH writes nothing.
+	//
+	// It takes the same checks as `:resume`: the caller must own the credential (or
+	// hold `org:admin`) as well as see the agent. An agent cannot edit its own
+	// binding (403 `credential_binding_self_renewal`). A credential managed by an
+	// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+	// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
+	// broker may cache a denial until its binding-cache TTL elapses. Returns the
+	// binding.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /agents/{agent_id}/credentials/{credential_id} (the `UpdateAgentCredentialBinding` operationId).
+	UpdateAgentCredentialBindingWithBodyWithResponse(ctx context.Context, agentId string, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateAgentCredentialBindingHTTPResp, error)
+
+	// UpdateAgentCredentialBindingWithResponse Edit a credential binding's limits
+	//
+	// Change exactly the limits sent; restarting a grant is `:renew`.
+	//
+	// A field left out is never touched, capped or defaulted; `null` clears
+	// `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+	// `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+	// now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+	// left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+	// date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+	// requires, is 422 `grant_policy_limit_exceeded`.
+	//
+	// PATCH never changes `renewed_at`, the idle clock, `suspended` or
+	// `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+	// that is live afterwards returns 200, including when this write ends it (a
+	// shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+	// A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+	// `quota_remaining` on an ended binding that stays ended is 409
+	// `credential_binding_still_expired` (`expired_reason` says which limit), and an
+	// empty body on an ended binding is the same 409, since nothing in it revives
+	// the binding: use `POST …:renew`. A body setting only `idle_warning`,
+	// `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+	// `expired: true`. Everything is checked and written in one transaction, so a
+	// refused PATCH writes nothing.
+	//
+	// It takes the same checks as `:resume`: the caller must own the credential (or
+	// hold `org:admin`) as well as see the agent. An agent cannot edit its own
+	// binding (403 `credential_binding_self_renewal`). A credential managed by an
+	// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+	// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
+	// broker may cache a denial until its binding-cache TTL elapses. Returns the
+	// binding.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /agents/{agent_id}/credentials/{credential_id} (the `UpdateAgentCredentialBinding` operationId).
+	UpdateAgentCredentialBindingWithResponse(ctx context.Context, agentId string, credentialId string, body UpdateAgentCredentialBindingJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateAgentCredentialBindingHTTPResp, error)
+
+	// RenewAgentCredentialBindingWithResponse Renew a credential binding
+	//
+	// Restart a binding's grant: the one action that does. Takes no body.
+	//
+	// In one transaction: `renewed_at` becomes now (restarting the idle clock),
+	// `quota_remaining` is restored to `max_quota`, and, when `renewal_period` is
+	// set, `expires_at` becomes the later of its current value and now plus
+	// `renewal_period`. Renewing never shortens a grant, so a binding that a PATCH
+	// extended to 90 days keeps its 90 days. Calling it again is safe: each call
+	// restarts the grant from now.
+	//
+	// If the org has lowered `max_expires_in` below the binding's `renewal_period`,
+	// the renewal is refused (422 `grant_policy_limit_exceeded`) and nothing is
+	// written, rather than granting less than the period says: PATCH a shorter
+	// `renewal_period`, then renew.
+	//
+	// It never changes `suspended`: a suspended binding is 409
+	// `credential_binding_suspended` (use `:resume`), since a 200 would read as
+	// "works again" while the broker still refuses every call. A binding whose end
+	// date has passed and that has no `renewal_period` is 409
+	// `credential_binding_no_renewal_period`: PATCH `expires_at` or
+	// `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
+	// renew its own binding (403 `credential_binding_self_renewal`). A credential
+	// managed by an extension is 409 `credential_managed`, as for bind and
+	// `:resume`. Audited; broker caches are invalidated. Returns the binding.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /agents/{agent_id}/credentials/{credential_id}:renew (the `RenewAgentCredentialBinding` operationId).
+	RenewAgentCredentialBindingWithResponse(ctx context.Context, agentId string, credentialId string, reqEditors ...RequestEditorFn) (*RenewAgentCredentialBindingHTTPResp, error)
 
 	// ResumeAgentCredentialBindingWithResponse Resume a suspended credential binding
 	//
@@ -30759,9 +32648,11 @@ type ClientWithResponsesInterface interface {
 	// ``must_change_password`` gate are re-read from the database at re-mint.
 	// Refusal modes: 401 ``session_expired`` once the original authentication is
 	// older than the absolute window (``admin.auth.session_ttl_seconds``), 401
-	// ``unauthorized`` from the auth gate for a disabled, deleted or unknown user,
-	// and 401 ``invalid_credentials`` for non-user tokens or opaque (non-JWT)
-	// credentials. Clients should then send the user back to login.
+	// ``unauthorized`` from the auth gate for a disabled, deleted or unknown user
+	// and for an ``actor_type: agent`` token whose subject is not an active agent,
+	// and 401 ``invalid_credentials`` for a token missing the ``auth_time``
+	// anchor, an active agent's token, or opaque (non-JWT) credentials. Clients
+	// should then send the user back to login.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -31005,8 +32896,9 @@ type ClientWithResponsesInterface interface {
 	// free to hammer during a vendor incident. Gated like the review read
 	// (``poll_token`` or owner / ``org:admin``; 403 otherwise). An agent
 	// whose binding to a credential covering the session's API is suspended
-	// (including one picked at confirm) is refused with 409
-	// ``connect_session_binding_suspended``.
+	// or expired (including one picked at confirm) is refused with 409
+	// ``connect_session_binding_suspended`` or
+	// ``connect_session_binding_expired``.
 	//
 	// A response carrying an ``authorize_url`` also sets a short-lived
 	// ``HttpOnly`` cookie scoped to the OAuth callback path: the vendor
@@ -31036,8 +32928,9 @@ type ClientWithResponsesInterface interface {
 	// free to hammer during a vendor incident. Gated like the review read
 	// (``poll_token`` or owner / ``org:admin``; 403 otherwise). An agent
 	// whose binding to a credential covering the session's API is suspended
-	// (including one picked at confirm) is refused with 409
-	// ``connect_session_binding_suspended``.
+	// or expired (including one picked at confirm) is refused with 409
+	// ``connect_session_binding_suspended`` or
+	// ``connect_session_binding_expired``.
 	//
 	// A response carrying an ``authorize_url`` also sets a short-lived
 	// ``HttpOnly`` cookie scoped to the OAuth callback path: the vendor
@@ -31130,7 +33023,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /credentials/{credential_id} (the `DeleteCredential` operationId).
-	DeleteCredentialWithResponse(ctx context.Context, credentialId PathCredentialId, reqEditors ...RequestEditorFn) (*DeleteCredentialHTTPResp, error)
+	DeleteCredentialWithResponse(ctx context.Context, credentialId string, reqEditors ...RequestEditorFn) (*DeleteCredentialHTTPResp, error)
 
 	// GetCredentialWithResponse Get credential
 	//
@@ -31139,7 +33032,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /credentials/{credential_id} (the `GetCredential` operationId).
-	GetCredentialWithResponse(ctx context.Context, credentialId PathCredentialId, reqEditors ...RequestEditorFn) (*GetCredentialHTTPResp, error)
+	GetCredentialWithResponse(ctx context.Context, credentialId string, reqEditors ...RequestEditorFn) (*GetCredentialHTTPResp, error)
 
 	// UpdateCredentialWithBodyWithResponse Update or rotate credential
 	//
@@ -31151,7 +33044,7 @@ type ClientWithResponsesInterface interface {
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /credentials/{credential_id} (the `UpdateCredential` operationId).
-	UpdateCredentialWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateCredentialHTTPResp, error)
+	UpdateCredentialWithBodyWithResponse(ctx context.Context, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateCredentialHTTPResp, error)
 
 	// UpdateCredentialWithResponse Update or rotate credential
 	//
@@ -31163,7 +33056,7 @@ type ClientWithResponsesInterface interface {
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /credentials/{credential_id} (the `UpdateCredential` operationId).
-	UpdateCredentialWithResponse(ctx context.Context, credentialId PathCredentialId, body UpdateCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateCredentialHTTPResp, error)
+	UpdateCredentialWithResponse(ctx context.Context, credentialId string, body UpdateCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateCredentialHTTPResp, error)
 
 	// ListCredentialAgentsWithResponse List agents bound to credential
 	//
@@ -31174,11 +33067,15 @@ type ClientWithResponsesInterface interface {
 	// the caller may see.
 	// Suspended bindings are included with their flag set and, when known, the
 	// reason (`api_deleted` when the credential's API was deleted).
+	// Expired bindings are included too, with `expires_at` and `expired` set.
+	// Each row carries `last_attempted_use_at`: when that agent last attempted a
+	// call through this credential (null if never), and `renewal_period`: what
+	// `:renew` would grant.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /credentials/{credential_id}/agents (the `ListCredentialAgents` operationId).
-	ListCredentialAgentsWithResponse(ctx context.Context, credentialId PathCredentialId, params *ListCredentialAgentsParams, reqEditors ...RequestEditorFn) (*ListCredentialAgentsHTTPResp, error)
+	ListCredentialAgentsWithResponse(ctx context.Context, credentialId string, params *ListCredentialAgentsParams, reqEditors ...RequestEditorFn) (*ListCredentialAgentsHTTPResp, error)
 
 	// ListAgentCredentialPermissionsWithResponse List binding permission rules
 	//
@@ -31192,7 +33089,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /credentials/{credential_id}/agents/{agent_id}/permissions (the `ListAgentCredentialPermissions` operationId).
-	ListAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, reqEditors ...RequestEditorFn) (*ListAgentCredentialPermissionsHTTPResp, error)
+	ListAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId string, agentId string, reqEditors ...RequestEditorFn) (*ListAgentCredentialPermissionsHTTPResp, error)
 
 	// PatchAgentCredentialPermissionsWithBodyWithResponse Patch binding permission rules
 	//
@@ -31201,7 +33098,7 @@ type ClientWithResponsesInterface interface {
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /credentials/{credential_id}/agents/{agent_id}/permissions (the `PatchAgentCredentialPermissions` operationId).
-	PatchAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PatchAgentCredentialPermissionsHTTPResp, error)
+	PatchAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PatchAgentCredentialPermissionsHTTPResp, error)
 
 	// PatchAgentCredentialPermissionsWithResponse Patch binding permission rules
 	//
@@ -31210,7 +33107,7 @@ type ClientWithResponsesInterface interface {
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /credentials/{credential_id}/agents/{agent_id}/permissions (the `PatchAgentCredentialPermissions` operationId).
-	PatchAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, body PatchAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*PatchAgentCredentialPermissionsHTTPResp, error)
+	PatchAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId string, agentId string, body PatchAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*PatchAgentCredentialPermissionsHTTPResp, error)
 
 	// ReplaceAgentCredentialPermissionsWithBodyWithResponse Replace binding permission rules
 	//
@@ -31219,7 +33116,7 @@ type ClientWithResponsesInterface interface {
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/permissions (the `ReplaceAgentCredentialPermissions` operationId).
-	ReplaceAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplaceAgentCredentialPermissionsHTTPResp, error)
+	ReplaceAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplaceAgentCredentialPermissionsHTTPResp, error)
 
 	// ReplaceAgentCredentialPermissionsWithResponse Replace binding permission rules
 	//
@@ -31228,7 +33125,7 @@ type ClientWithResponsesInterface interface {
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/permissions (the `ReplaceAgentCredentialPermissions` operationId).
-	ReplaceAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, body ReplaceAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceAgentCredentialPermissionsHTTPResp, error)
+	ReplaceAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId string, agentId string, body ReplaceAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceAgentCredentialPermissionsHTTPResp, error)
 
 	// TestAgentCredentialPermissionsWithBodyWithResponse Dry-run permission evaluation
 	//
@@ -31241,7 +33138,7 @@ type ClientWithResponsesInterface interface {
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /credentials/{credential_id}/agents/{agent_id}/permissions:test (the `TestAgentCredentialPermissions` operationId).
-	TestAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TestAgentCredentialPermissionsHTTPResp, error)
+	TestAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TestAgentCredentialPermissionsHTTPResp, error)
 
 	// TestAgentCredentialPermissionsWithResponse Dry-run permission evaluation
 	//
@@ -31254,7 +33151,7 @@ type ClientWithResponsesInterface interface {
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /credentials/{credential_id}/agents/{agent_id}/permissions:test (the `TestAgentCredentialPermissions` operationId).
-	TestAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, body TestAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*TestAgentCredentialPermissionsHTTPResp, error)
+	TestAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId string, agentId string, body TestAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*TestAgentCredentialPermissionsHTTPResp, error)
 
 	// DetachAgentCredentialRuleSetWithResponse Detach rule set from binding
 	//
@@ -31265,7 +33162,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /credentials/{credential_id}/agents/{agent_id}/rule-set (the `DetachAgentCredentialRuleSet` operationId).
-	DetachAgentCredentialRuleSetWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, reqEditors ...RequestEditorFn) (*DetachAgentCredentialRuleSetHTTPResp, error)
+	DetachAgentCredentialRuleSetWithResponse(ctx context.Context, credentialId string, agentId string, reqEditors ...RequestEditorFn) (*DetachAgentCredentialRuleSetHTTPResp, error)
 
 	// AttachAgentCredentialRuleSetWithBodyWithResponse Attach rule set to binding
 	//
@@ -31282,7 +33179,7 @@ type ClientWithResponsesInterface interface {
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/rule-set (the `AttachAgentCredentialRuleSet` operationId).
-	AttachAgentCredentialRuleSetWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AttachAgentCredentialRuleSetHTTPResp, error)
+	AttachAgentCredentialRuleSetWithBodyWithResponse(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AttachAgentCredentialRuleSetHTTPResp, error)
 
 	// AttachAgentCredentialRuleSetWithResponse Attach rule set to binding
 	//
@@ -31299,7 +33196,7 @@ type ClientWithResponsesInterface interface {
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/rule-set (the `AttachAgentCredentialRuleSet` operationId).
-	AttachAgentCredentialRuleSetWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, body AttachAgentCredentialRuleSetJSONRequestBody, reqEditors ...RequestEditorFn) (*AttachAgentCredentialRuleSetHTTPResp, error)
+	AttachAgentCredentialRuleSetWithResponse(ctx context.Context, credentialId string, agentId string, body AttachAgentCredentialRuleSetJSONRequestBody, reqEditors ...RequestEditorFn) (*AttachAgentCredentialRuleSetHTTPResp, error)
 
 	// ConnectCredentialWithBodyWithResponse Begin OAuth connect flow
 	//
@@ -31327,7 +33224,7 @@ type ClientWithResponsesInterface interface {
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /credentials/{credential_id}/connect (the `ConnectCredential` operationId).
-	ConnectCredentialWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConnectCredentialHTTPResp, error)
+	ConnectCredentialWithBodyWithResponse(ctx context.Context, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConnectCredentialHTTPResp, error)
 
 	// ConnectCredentialWithResponse Begin OAuth connect flow
 	//
@@ -31355,7 +33252,7 @@ type ClientWithResponsesInterface interface {
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /credentials/{credential_id}/connect (the `ConnectCredential` operationId).
-	ConnectCredentialWithResponse(ctx context.Context, credentialId PathCredentialId, body ConnectCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*ConnectCredentialHTTPResp, error)
+	ConnectCredentialWithResponse(ctx context.Context, credentialId string, body ConnectCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*ConnectCredentialHTTPResp, error)
 
 	// GetConnectFlowStatusWithResponse Read OAuth connect flow status
 	//
@@ -31364,7 +33261,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /credentials/{credential_id}/connect/{flow_id}/status (the `GetConnectFlowStatus` operationId).
-	GetConnectFlowStatusWithResponse(ctx context.Context, credentialId PathCredentialId, flowId string, reqEditors ...RequestEditorFn) (*GetConnectFlowStatusHTTPResp, error)
+	GetConnectFlowStatusWithResponse(ctx context.Context, credentialId string, flowId string, reqEditors ...RequestEditorFn) (*GetConnectFlowStatusHTTPResp, error)
 
 	// ErrorPageWithResponse Get a browser authorization error
 	//
@@ -31479,6 +33376,17 @@ type ClientWithResponsesInterface interface {
 	// one that is no longer pending (or has expired) answers ``409``. An agent
 	// caller is always refused (``403``), whatever its permissions.
 	//
+	// A ``grant_renewal`` hold (the agent's binding ended) is approved with
+	// ``renewal``, the binding's fresh policy, which replaces its old one; with
+	// ``run: false`` the binding is renewed and the call fails instead of
+	// running. Only a reviewer who may renew the binding directly (a person who
+	// owns the agent and the credential, or an ``org:admin``) can approve one
+	// (``403 held_execution_renewal_forbidden`` otherwise); anyone who can
+	// decide may deny it. ``renewal`` on any other hold is a ``422``. Where this
+	// deployment cannot renew from a hold (``renewal.renew_on_decide`` is false on
+	// the hold), renew the binding through its own endpoint first, then approve
+	// without ``renewal``; that is accepted once the binding is live again.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /executions/holds/{held_execution_id}:decide (the `DecideHeldExecution` operationId).
@@ -31493,19 +33401,61 @@ type ClientWithResponsesInterface interface {
 	// one that is no longer pending (or has expired) answers ``409``. An agent
 	// caller is always refused (``403``), whatever its permissions.
 	//
+	// A ``grant_renewal`` hold (the agent's binding ended) is approved with
+	// ``renewal``, the binding's fresh policy, which replaces its old one; with
+	// ``run: false`` the binding is renewed and the call fails instead of
+	// running. Only a reviewer who may renew the binding directly (a person who
+	// owns the agent and the credential, or an ``org:admin``) can approve one
+	// (``403 held_execution_renewal_forbidden`` otherwise); anyone who can
+	// decide may deny it. ``renewal`` on any other hold is a ``422``. Where this
+	// deployment cannot renew from a hold (``renewal.renew_on_decide`` is false on
+	// the hold), renew the binding through its own endpoint first, then approve
+	// without ``renewal``; that is accepted once the binding is live again.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /executions/holds/{held_execution_id}:decide (the `DecideHeldExecution` operationId).
 	DecideHeldExecutionWithResponse(ctx context.Context, heldExecutionId PathHeldExecutionId, body DecideHeldExecutionJSONRequestBody, reqEditors ...RequestEditorFn) (*DecideHeldExecutionHTTPResp, error)
 
+	// ExplainHeldExecutionWithBodyWithResponse Explain a held execution
+	//
+	// Say why a held call is needed — the agent that filed it only, once.
+	//
+	// The reviewer sees the reason beside the request, as the agent's own claim.
+	// Its owner or an ``org:admin`` gets ``403``; any caller who cannot see the
+	// call gets ``404``, as if it did not exist. A call that is no longer
+	// pending, or one already explained, answers ``409``. A reason with no
+	// readable text left once cleaned answers ``400``.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /executions/holds/{held_execution_id}:explain (the `ExplainHeldExecution` operationId).
+	ExplainHeldExecutionWithBodyWithResponse(ctx context.Context, heldExecutionId PathHeldExecutionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ExplainHeldExecutionHTTPResp, error)
+
+	// ExplainHeldExecutionWithResponse Explain a held execution
+	//
+	// Say why a held call is needed — the agent that filed it only, once.
+	//
+	// The reviewer sees the reason beside the request, as the agent's own claim.
+	// Its owner or an ``org:admin`` gets ``403``; any caller who cannot see the
+	// call gets ``404``, as if it did not exist. A call that is no longer
+	// pending, or one already explained, answers ``409``. A reason with no
+	// readable text left once cleaned answers ``400``.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /executions/holds/{held_execution_id}:explain (the `ExplainHeldExecution` operationId).
+	ExplainHeldExecutionWithResponse(ctx context.Context, heldExecutionId PathHeldExecutionId, body ExplainHeldExecutionJSONRequestBody, reqEditors ...RequestEditorFn) (*ExplainHeldExecutionHTTPResp, error)
+
 	// WithdrawHeldExecutionWithResponse Withdraw a held execution
 	//
 	// Abandon a held execution — the agent that filed it only.
 	//
-	// The call becomes ``withdrawn`` and never runs; no result is written. Any
-	// other caller gets ``404``, as if it did not exist; one that is no longer
-	// pending (decided, expired or already withdrawn) answers ``409``. Owners and
-	// admins use ``:decide`` with ``deny`` instead.
+	// The call becomes ``withdrawn`` and never runs; no result is written. Its
+	// owner or an ``org:admin`` gets ``403`` and denies it with ``:decide``
+	// instead; any caller who cannot see the call gets ``404``, as if it did not
+	// exist. One that is no longer pending (decided, expired or already
+	// withdrawn) answers ``409``.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -31617,11 +33567,12 @@ type ClientWithResponsesInterface interface {
 	// (403 `connect_session_confirmation_forbidden` otherwise), and an active
 	// agent (409 `connect_session_agent_inactive` otherwise). An agent whose
 	// binding to a credential covering the requested API is suspended gets
-	// 409 `connect_session_binding_suspended`: only the operator can resume
-	// that binding, so a new connect for the same API is refused. When
-	// named, confirm creates the direct agent-credential binding + permission
-	// rules; when omitted, the credential connects unbound and an agent can
-	// be bound later through the credentials API.
+	// 409 `connect_session_binding_suspended`, and one whose binding has
+	// expired gets 409 `connect_session_binding_expired`: only the operator
+	// can resume or renew that binding, so a new connect for the same API is
+	// refused. When named, confirm creates the direct agent-credential
+	// binding + permission rules; when omitted, the credential connects
+	// unbound and an agent can be bound later through the credentials API.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -31642,11 +33593,12 @@ type ClientWithResponsesInterface interface {
 	// (403 `connect_session_confirmation_forbidden` otherwise), and an active
 	// agent (409 `connect_session_agent_inactive` otherwise). An agent whose
 	// binding to a credential covering the requested API is suspended gets
-	// 409 `connect_session_binding_suspended`: only the operator can resume
-	// that binding, so a new connect for the same API is refused. When
-	// named, confirm creates the direct agent-credential binding + permission
-	// rules; when omitted, the credential connects unbound and an agent can
-	// be bound later through the credentials API.
+	// 409 `connect_session_binding_suspended`, and one whose binding has
+	// expired gets 409 `connect_session_binding_expired`: only the operator
+	// can resume or renew that binding, so a new connect for the same API is
+	// refused. When named, confirm creates the direct agent-credential
+	// binding + permission rules; when omitted, the credential connects
+	// unbound and an agent can be bound later through the credentials API.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -34542,6 +36494,186 @@ func (r CreateAgentHTTPResp) ContentType() string {
 	return ""
 }
 
+type ListCredentialBindingsEndingSoonHTTPResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *EndingSoonBindingListResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *UnprocessableEntity
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *InternalServerError
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ServiceUnavailable
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *UnexpectedError
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListCredentialBindingsEndingSoonHTTPResp) GetJSON200() *EndingSoonBindingListResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListCredentialBindingsEndingSoonHTTPResp) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListCredentialBindingsEndingSoonHTTPResp) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListCredentialBindingsEndingSoonHTTPResp) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListCredentialBindingsEndingSoonHTTPResp) GetApplicationproblemJSON422() *UnprocessableEntity {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListCredentialBindingsEndingSoonHTTPResp) GetApplicationproblemJSON500() *InternalServerError {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListCredentialBindingsEndingSoonHTTPResp) GetApplicationproblemJSON503() *ServiceUnavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r ListCredentialBindingsEndingSoonHTTPResp) GetApplicationproblemJSONDefault() *UnexpectedError {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ListCredentialBindingsEndingSoonHTTPResp) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListCredentialBindingsEndingSoonHTTPResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListCredentialBindingsEndingSoonHTTPResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListCredentialBindingsEndingSoonHTTPResp) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetGrantPolicyLimitsHTTPResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *GrantPolicyLimitsResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *UnprocessableEntity
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *InternalServerError
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ServiceUnavailable
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *UnexpectedError
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetGrantPolicyLimitsHTTPResp) GetJSON200() *GrantPolicyLimitsResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetGrantPolicyLimitsHTTPResp) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetGrantPolicyLimitsHTTPResp) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetGrantPolicyLimitsHTTPResp) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetGrantPolicyLimitsHTTPResp) GetApplicationproblemJSON422() *UnprocessableEntity {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetGrantPolicyLimitsHTTPResp) GetApplicationproblemJSON500() *InternalServerError {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetGrantPolicyLimitsHTTPResp) GetApplicationproblemJSON503() *ServiceUnavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r GetGrantPolicyLimitsHTTPResp) GetApplicationproblemJSONDefault() *UnexpectedError {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetGrantPolicyLimitsHTTPResp) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetGrantPolicyLimitsHTTPResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetGrantPolicyLimitsHTTPResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetGrantPolicyLimitsHTTPResp) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ArchiveAgentHTTPResp struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -35298,6 +37430,214 @@ func (r UnbindAgentCredentialHTTPResp) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r UnbindAgentCredentialHTTPResp) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type UpdateAgentCredentialBindingHTTPResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *CredentialBindingResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ProblemDetail
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ProblemDetail
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ProblemDetail
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *UnprocessableEntity
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *InternalServerError
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ServiceUnavailable
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *UnexpectedError
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UpdateAgentCredentialBindingHTTPResp) GetJSON200() *CredentialBindingResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r UpdateAgentCredentialBindingHTTPResp) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r UpdateAgentCredentialBindingHTTPResp) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r UpdateAgentCredentialBindingHTTPResp) GetApplicationproblemJSON403() *ProblemDetail {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r UpdateAgentCredentialBindingHTTPResp) GetApplicationproblemJSON404() *ProblemDetail {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r UpdateAgentCredentialBindingHTTPResp) GetApplicationproblemJSON409() *ProblemDetail {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r UpdateAgentCredentialBindingHTTPResp) GetApplicationproblemJSON422() *UnprocessableEntity {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r UpdateAgentCredentialBindingHTTPResp) GetApplicationproblemJSON500() *InternalServerError {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r UpdateAgentCredentialBindingHTTPResp) GetApplicationproblemJSON503() *ServiceUnavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r UpdateAgentCredentialBindingHTTPResp) GetApplicationproblemJSONDefault() *UnexpectedError {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdateAgentCredentialBindingHTTPResp) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateAgentCredentialBindingHTTPResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateAgentCredentialBindingHTTPResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateAgentCredentialBindingHTTPResp) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RenewAgentCredentialBindingHTTPResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *CredentialBindingResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ProblemDetail
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ProblemDetail
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ProblemDetail
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ProblemDetail
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *InternalServerError
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ServiceUnavailable
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *UnexpectedError
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RenewAgentCredentialBindingHTTPResp) GetJSON200() *CredentialBindingResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r RenewAgentCredentialBindingHTTPResp) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RenewAgentCredentialBindingHTTPResp) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RenewAgentCredentialBindingHTTPResp) GetApplicationproblemJSON403() *ProblemDetail {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r RenewAgentCredentialBindingHTTPResp) GetApplicationproblemJSON404() *ProblemDetail {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r RenewAgentCredentialBindingHTTPResp) GetApplicationproblemJSON409() *ProblemDetail {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r RenewAgentCredentialBindingHTTPResp) GetApplicationproblemJSON422() *ProblemDetail {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r RenewAgentCredentialBindingHTTPResp) GetApplicationproblemJSON500() *InternalServerError {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r RenewAgentCredentialBindingHTTPResp) GetApplicationproblemJSON503() *ServiceUnavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r RenewAgentCredentialBindingHTTPResp) GetApplicationproblemJSONDefault() *UnexpectedError {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r RenewAgentCredentialBindingHTTPResp) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RenewAgentCredentialBindingHTTPResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RenewAgentCredentialBindingHTTPResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RenewAgentCredentialBindingHTTPResp) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -42772,6 +45112,110 @@ func (r DecideHeldExecutionHTTPResp) ContentType() string {
 	return ""
 }
 
+type ExplainHeldExecutionHTTPResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *HeldExecutionResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *UnprocessableEntity
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *InternalServerError
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ServiceUnavailable
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *UnexpectedError
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ExplainHeldExecutionHTTPResp) GetJSON200() *HeldExecutionResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ExplainHeldExecutionHTTPResp) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ExplainHeldExecutionHTTPResp) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ExplainHeldExecutionHTTPResp) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ExplainHeldExecutionHTTPResp) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ExplainHeldExecutionHTTPResp) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ExplainHeldExecutionHTTPResp) GetApplicationproblemJSON422() *UnprocessableEntity {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ExplainHeldExecutionHTTPResp) GetApplicationproblemJSON500() *InternalServerError {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ExplainHeldExecutionHTTPResp) GetApplicationproblemJSON503() *ServiceUnavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r ExplainHeldExecutionHTTPResp) GetApplicationproblemJSONDefault() *UnexpectedError {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ExplainHeldExecutionHTTPResp) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ExplainHeldExecutionHTTPResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ExplainHeldExecutionHTTPResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ExplainHeldExecutionHTTPResp) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type WithdrawHeldExecutionHTTPResp struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -49224,6 +51668,51 @@ func (c *ClientWithResponses) CreateAgentWithResponse(ctx context.Context, body 
 	return ParseCreateAgentHTTPResp(rsp)
 }
 
+// ListCredentialBindingsEndingSoonWithResponse List credential bindings ending soon
+//
+// List bindings that will reach their end date or idle limit soon.
+//
+// Only bindings whose owner turned on the warning (`idle_warning`) and which
+// have not been suspended or ended, where either the end date is within the
+// next 48 hours (for a binding granted for 4 days or more) or the idle
+// deadline (`idle_expires_at`) is (for an idle limit of 4 days or more).
+// `ends_at` and `ending` give the nearer of the two. The same bindings get a
+// `credential_grant.expiring` or `credential_grant.idle_expiring` event, once
+// per end date or idle period. Soonest first. Scoped like the agents list: `org:admin` sees
+// every agent's bindings, anyone else their own agents'.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /agents/credentials:ending-soon (the `ListCredentialBindingsEndingSoon` operationId).
+func (c *ClientWithResponses) ListCredentialBindingsEndingSoonWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListCredentialBindingsEndingSoonHTTPResp, error) {
+	rsp, err := c.ListCredentialBindingsEndingSoon(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListCredentialBindingsEndingSoonHTTPResp(rsp)
+}
+
+// GetGrantPolicyLimitsWithResponse Get the org's grant defaults and maximums
+//
+// The org's defaults and maximums for new credential grants.
+//
+// A default applies when a request creating a grant sets no
+// policy; a maximum refuses (422 `grant_policy_limit_exceeded`) anything
+// longer, or no limit at all, on every path that creates or renews one. The
+// console preselects the defaults and disables choices above a maximum.
+// Readable by any signed-in caller.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /agents/credentials:policy (the `GetGrantPolicyLimits` operationId).
+func (c *ClientWithResponses) GetGrantPolicyLimitsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetGrantPolicyLimitsHTTPResp, error) {
+	rsp, err := c.GetGrantPolicyLimits(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetGrantPolicyLimitsHTTPResp(rsp)
+}
+
 // ArchiveAgentWithResponse Archive an agent
 //
 // Archive an agent — or, with “purge=true“, hard-delete it.
@@ -49369,11 +51858,12 @@ func (c *ClientWithResponses) GetAgentApiKeyHistoryWithResponse(ctx context.Cont
 // List the credentials bound directly to an agent.
 //
 // Each binding names the credential, the API it serves, when it was bound,
-// whether it is `suspended` (and why), and any attached permission
-// `rule_set_id`. Credential secrets are never returned. Readable like
-// `GET /agents/{agent_id}`: by the agent itself, its owner, `org:admin`, and a
-// caller holding `agents:read` (implied by `agents:write`); 404 otherwise.
-// The list is not paginated.
+// whether it is `suspended` (and why), any attached permission
+// `rule_set_id`, and `last_attempted_use_at`: when the agent last attempted a
+// call through the credential (null if never). Credential secrets are never
+// returned. Readable like `GET /agents/{agent_id}`: by the agent itself, its
+// owner, `org:admin`, and a caller holding `agents:read` (implied by
+// `agents:write`); 404 otherwise. The list is not paginated.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -49396,7 +51886,22 @@ func (c *ClientWithResponses) ListAgentCredentialsWithResponse(ctx context.Conte
 // `org:admin`). A credential that does not exist or that the caller does
 // not own returns 404; binding the same credential twice returns 409
 // (`credential_binding_conflict`), and a credential managed by an extension
-// returns 409 (`credential_managed`).
+// returns 409 (`credential_managed`). An agent binding itself is refused with
+// 409 while it holds a suspended (`credential_binding_suspended`) or expired
+// (`credential_binding_expired`) binding for an API the credential also
+// serves: only the operator lifts that cut-off, and a second binding would
+// route around it (suspension is reported first). An optional `expires_in`
+// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+// ends the binding then; omit both for a binding that never expires. The
+// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+// by default, or the time from now to `expires_at`. An agent binding itself
+// while it holds a live, limited binding for an API the credential also
+// serves is held within it: a limit it leaves out takes the tighter of the
+// existing one and the org default, and an end date or idle limit it sets
+// looser than the existing one (or "none" beside one) is refused with 422
+// (`grant_policy_limit_exceeded`). Beside a binding with a use count it is
+// refused outright (422 on `max_quota`): a second binding's uses would add
+// to it, so the agent asks its owner with a connection request instead.
 // Returns the new binding.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -49420,7 +51925,22 @@ func (c *ClientWithResponses) BindAgentCredentialWithBodyWithResponse(ctx contex
 // `org:admin`). A credential that does not exist or that the caller does
 // not own returns 404; binding the same credential twice returns 409
 // (`credential_binding_conflict`), and a credential managed by an extension
-// returns 409 (`credential_managed`).
+// returns 409 (`credential_managed`). An agent binding itself is refused with
+// 409 while it holds a suspended (`credential_binding_suspended`) or expired
+// (`credential_binding_expired`) binding for an API the credential also
+// serves: only the operator lifts that cut-off, and a second binding would
+// route around it (suspension is reported first). An optional `expires_in`
+// (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+// ends the binding then; omit both for a binding that never expires. The
+// binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+// by default, or the time from now to `expires_at`. An agent binding itself
+// while it holds a live, limited binding for an API the credential also
+// serves is held within it: a limit it leaves out takes the tighter of the
+// existing one and the org default, and an end date or idle limit it sets
+// looser than the existing one (or "none" beside one) is refused with 422
+// (`grant_policy_limit_exceeded`). Beside a binding with a use count it is
+// refused outright (422 on `max_quota`): a second binding's uses would add
+// to it, so the agent asks its owner with a connection request instead.
 // Returns the new binding.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
@@ -49443,7 +51963,7 @@ func (c *ClientWithResponses) BindAgentCredentialWithResponse(ctx context.Contex
 // `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
 // With `purge=true` the binding and its inline permission rules are deleted
 // outright, so a later re-bind starts from deny-all. An agent may suspend
-// its own binding but not purge it. Both modes are audited. Returns 204; a
+// its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
 // missing binding returns 404.
 //
 // Returns a wrapper object for the known response body format(s).
@@ -49455,6 +51975,131 @@ func (c *ClientWithResponses) UnbindAgentCredentialWithResponse(ctx context.Cont
 		return nil, err
 	}
 	return ParseUnbindAgentCredentialHTTPResp(rsp)
+}
+
+// UpdateAgentCredentialBindingWithBodyWithResponse Edit a credential binding's limits
+//
+// Change exactly the limits sent; restarting a grant is `:renew`.
+//
+// A field left out is never touched, capped or defaulted; `null` clears
+// `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+// `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+// now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+// left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+// date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+// requires, is 422 `grant_policy_limit_exceeded`.
+//
+// PATCH never changes `renewed_at`, the idle clock, `suspended` or
+// `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+// that is live afterwards returns 200, including when this write ends it (a
+// shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+// A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+// `quota_remaining` on an ended binding that stays ended is 409
+// `credential_binding_still_expired` (`expired_reason` says which limit), and an
+// empty body on an ended binding is the same 409, since nothing in it revives
+// the binding: use `POST …:renew`. A body setting only `idle_warning`,
+// `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+// `expired: true`. Everything is checked and written in one transaction, so a
+// refused PATCH writes nothing.
+//
+// It takes the same checks as `:resume`: the caller must own the credential (or
+// hold `org:admin`) as well as see the agent. An agent cannot edit its own
+// binding (403 `credential_binding_self_renewal`). A credential managed by an
+// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
+// broker may cache a denial until its binding-cache TTL elapses. Returns the
+// binding.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /agents/{agent_id}/credentials/{credential_id} (the `UpdateAgentCredentialBinding` operationId).
+func (c *ClientWithResponses) UpdateAgentCredentialBindingWithBodyWithResponse(ctx context.Context, agentId string, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateAgentCredentialBindingHTTPResp, error) {
+	rsp, err := c.UpdateAgentCredentialBindingWithBody(ctx, agentId, credentialId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateAgentCredentialBindingHTTPResp(rsp)
+}
+
+// UpdateAgentCredentialBindingWithResponse Edit a credential binding's limits
+//
+// Change exactly the limits sent; restarting a grant is `:renew`.
+//
+// A field left out is never touched, capped or defaulted; `null` clears
+// `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+// `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+// now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+// left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+// date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+// requires, is 422 `grant_policy_limit_exceeded`.
+//
+// PATCH never changes `renewed_at`, the idle clock, `suspended` or
+// `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+// that is live afterwards returns 200, including when this write ends it (a
+// shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+// A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+// `quota_remaining` on an ended binding that stays ended is 409
+// `credential_binding_still_expired` (`expired_reason` says which limit), and an
+// empty body on an ended binding is the same 409, since nothing in it revives
+// the binding: use `POST …:renew`. A body setting only `idle_warning`,
+// `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+// `expired: true`. Everything is checked and written in one transaction, so a
+// refused PATCH writes nothing.
+//
+// It takes the same checks as `:resume`: the caller must own the credential (or
+// hold `org:admin`) as well as see the agent. An agent cannot edit its own
+// binding (403 `credential_binding_self_renewal`). A credential managed by an
+// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
+// broker may cache a denial until its binding-cache TTL elapses. Returns the
+// binding.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /agents/{agent_id}/credentials/{credential_id} (the `UpdateAgentCredentialBinding` operationId).
+func (c *ClientWithResponses) UpdateAgentCredentialBindingWithResponse(ctx context.Context, agentId string, credentialId string, body UpdateAgentCredentialBindingJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateAgentCredentialBindingHTTPResp, error) {
+	rsp, err := c.UpdateAgentCredentialBinding(ctx, agentId, credentialId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateAgentCredentialBindingHTTPResp(rsp)
+}
+
+// RenewAgentCredentialBindingWithResponse Renew a credential binding
+//
+// Restart a binding's grant: the one action that does. Takes no body.
+//
+// In one transaction: `renewed_at` becomes now (restarting the idle clock),
+// `quota_remaining` is restored to `max_quota`, and, when `renewal_period` is
+// set, `expires_at` becomes the later of its current value and now plus
+// `renewal_period`. Renewing never shortens a grant, so a binding that a PATCH
+// extended to 90 days keeps its 90 days. Calling it again is safe: each call
+// restarts the grant from now.
+//
+// If the org has lowered `max_expires_in` below the binding's `renewal_period`,
+// the renewal is refused (422 `grant_policy_limit_exceeded`) and nothing is
+// written, rather than granting less than the period says: PATCH a shorter
+// `renewal_period`, then renew.
+//
+// It never changes `suspended`: a suspended binding is 409
+// `credential_binding_suspended` (use `:resume`), since a 200 would read as
+// "works again" while the broker still refuses every call. A binding whose end
+// date has passed and that has no `renewal_period` is 409
+// `credential_binding_no_renewal_period`: PATCH `expires_at` or
+// `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
+// renew its own binding (403 `credential_binding_self_renewal`). A credential
+// managed by an extension is 409 `credential_managed`, as for bind and
+// `:resume`. Audited; broker caches are invalidated. Returns the binding.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /agents/{agent_id}/credentials/{credential_id}:renew (the `RenewAgentCredentialBinding` operationId).
+func (c *ClientWithResponses) RenewAgentCredentialBindingWithResponse(ctx context.Context, agentId string, credentialId string, reqEditors ...RequestEditorFn) (*RenewAgentCredentialBindingHTTPResp, error) {
+	rsp, err := c.RenewAgentCredentialBinding(ctx, agentId, credentialId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRenewAgentCredentialBindingHTTPResp(rsp)
 }
 
 // ResumeAgentCredentialBindingWithResponse Resume a suspended credential binding
@@ -50420,9 +53065,11 @@ func (c *ClientWithResponses) LoginWithResponse(ctx context.Context, body LoginJ
 // “must_change_password“ gate are re-read from the database at re-mint.
 // Refusal modes: 401 “session_expired“ once the original authentication is
 // older than the absolute window (“admin.auth.session_ttl_seconds“), 401
-// “unauthorized“ from the auth gate for a disabled, deleted or unknown user,
-// and 401 “invalid_credentials“ for non-user tokens or opaque (non-JWT)
-// credentials. Clients should then send the user back to login.
+// “unauthorized“ from the auth gate for a disabled, deleted or unknown user
+// and for an “actor_type: agent“ token whose subject is not an active agent,
+// and 401 “invalid_credentials“ for a token missing the “auth_time“
+// anchor, an active agent's token, or opaque (non-JWT) credentials. Clients
+// should then send the user back to login.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -50762,8 +53409,9 @@ func (c *ClientWithResponses) CancelConnectSessionWithResponse(ctx context.Conte
 // free to hammer during a vendor incident. Gated like the review read
 // (“poll_token“ or owner / “org:admin“; 403 otherwise). An agent
 // whose binding to a credential covering the session's API is suspended
-// (including one picked at confirm) is refused with 409
-// “connect_session_binding_suspended“.
+// or expired (including one picked at confirm) is refused with 409
+// “connect_session_binding_suspended“ or
+// “connect_session_binding_expired“.
 //
 // A response carrying an “authorize_url“ also sets a short-lived
 // “HttpOnly“ cookie scoped to the OAuth callback path: the vendor
@@ -50799,8 +53447,9 @@ func (c *ClientWithResponses) ConfirmConnectSessionWithBodyWithResponse(ctx cont
 // free to hammer during a vendor incident. Gated like the review read
 // (“poll_token“ or owner / “org:admin“; 403 otherwise). An agent
 // whose binding to a credential covering the session's API is suspended
-// (including one picked at confirm) is refused with 409
-// “connect_session_binding_suspended“.
+// or expired (including one picked at confirm) is refused with 409
+// “connect_session_binding_suspended“ or
+// “connect_session_binding_expired“.
 //
 // A response carrying an “authorize_url“ also sets a short-lived
 // “HttpOnly“ cookie scoped to the OAuth callback path: the vendor
@@ -50935,7 +53584,7 @@ func (c *ClientWithResponses) ListProvidersWithResponse(ctx context.Context, req
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with DELETE /credentials/{credential_id} (the `DeleteCredential` operationId).
-func (c *ClientWithResponses) DeleteCredentialWithResponse(ctx context.Context, credentialId PathCredentialId, reqEditors ...RequestEditorFn) (*DeleteCredentialHTTPResp, error) {
+func (c *ClientWithResponses) DeleteCredentialWithResponse(ctx context.Context, credentialId string, reqEditors ...RequestEditorFn) (*DeleteCredentialHTTPResp, error) {
 	rsp, err := c.DeleteCredential(ctx, credentialId, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -50950,7 +53599,7 @@ func (c *ClientWithResponses) DeleteCredentialWithResponse(ctx context.Context, 
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /credentials/{credential_id} (the `GetCredential` operationId).
-func (c *ClientWithResponses) GetCredentialWithResponse(ctx context.Context, credentialId PathCredentialId, reqEditors ...RequestEditorFn) (*GetCredentialHTTPResp, error) {
+func (c *ClientWithResponses) GetCredentialWithResponse(ctx context.Context, credentialId string, reqEditors ...RequestEditorFn) (*GetCredentialHTTPResp, error) {
 	rsp, err := c.GetCredential(ctx, credentialId, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -50968,7 +53617,7 @@ func (c *ClientWithResponses) GetCredentialWithResponse(ctx context.Context, cre
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /credentials/{credential_id} (the `UpdateCredential` operationId).
-func (c *ClientWithResponses) UpdateCredentialWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateCredentialHTTPResp, error) {
+func (c *ClientWithResponses) UpdateCredentialWithBodyWithResponse(ctx context.Context, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateCredentialHTTPResp, error) {
 	rsp, err := c.UpdateCredentialWithBody(ctx, credentialId, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -50986,7 +53635,7 @@ func (c *ClientWithResponses) UpdateCredentialWithBodyWithResponse(ctx context.C
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /credentials/{credential_id} (the `UpdateCredential` operationId).
-func (c *ClientWithResponses) UpdateCredentialWithResponse(ctx context.Context, credentialId PathCredentialId, body UpdateCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateCredentialHTTPResp, error) {
+func (c *ClientWithResponses) UpdateCredentialWithResponse(ctx context.Context, credentialId string, body UpdateCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateCredentialHTTPResp, error) {
 	rsp, err := c.UpdateCredential(ctx, credentialId, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51003,11 +53652,15 @@ func (c *ClientWithResponses) UpdateCredentialWithResponse(ctx context.Context, 
 // the caller may see.
 // Suspended bindings are included with their flag set and, when known, the
 // reason (`api_deleted` when the credential's API was deleted).
+// Expired bindings are included too, with `expires_at` and `expired` set.
+// Each row carries `last_attempted_use_at`: when that agent last attempted a
+// call through this credential (null if never), and `renewal_period`: what
+// `:renew` would grant.
 //
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /credentials/{credential_id}/agents (the `ListCredentialAgents` operationId).
-func (c *ClientWithResponses) ListCredentialAgentsWithResponse(ctx context.Context, credentialId PathCredentialId, params *ListCredentialAgentsParams, reqEditors ...RequestEditorFn) (*ListCredentialAgentsHTTPResp, error) {
+func (c *ClientWithResponses) ListCredentialAgentsWithResponse(ctx context.Context, credentialId string, params *ListCredentialAgentsParams, reqEditors ...RequestEditorFn) (*ListCredentialAgentsHTTPResp, error) {
 	rsp, err := c.ListCredentialAgents(ctx, credentialId, params, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51027,7 +53680,7 @@ func (c *ClientWithResponses) ListCredentialAgentsWithResponse(ctx context.Conte
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /credentials/{credential_id}/agents/{agent_id}/permissions (the `ListAgentCredentialPermissions` operationId).
-func (c *ClientWithResponses) ListAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, reqEditors ...RequestEditorFn) (*ListAgentCredentialPermissionsHTTPResp, error) {
+func (c *ClientWithResponses) ListAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId string, agentId string, reqEditors ...RequestEditorFn) (*ListAgentCredentialPermissionsHTTPResp, error) {
 	rsp, err := c.ListAgentCredentialPermissions(ctx, credentialId, agentId, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51042,7 +53695,7 @@ func (c *ClientWithResponses) ListAgentCredentialPermissionsWithResponse(ctx con
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /credentials/{credential_id}/agents/{agent_id}/permissions (the `PatchAgentCredentialPermissions` operationId).
-func (c *ClientWithResponses) PatchAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PatchAgentCredentialPermissionsHTTPResp, error) {
+func (c *ClientWithResponses) PatchAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PatchAgentCredentialPermissionsHTTPResp, error) {
 	rsp, err := c.PatchAgentCredentialPermissionsWithBody(ctx, credentialId, agentId, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51057,7 +53710,7 @@ func (c *ClientWithResponses) PatchAgentCredentialPermissionsWithBodyWithRespons
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /credentials/{credential_id}/agents/{agent_id}/permissions (the `PatchAgentCredentialPermissions` operationId).
-func (c *ClientWithResponses) PatchAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, body PatchAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*PatchAgentCredentialPermissionsHTTPResp, error) {
+func (c *ClientWithResponses) PatchAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId string, agentId string, body PatchAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*PatchAgentCredentialPermissionsHTTPResp, error) {
 	rsp, err := c.PatchAgentCredentialPermissions(ctx, credentialId, agentId, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51072,7 +53725,7 @@ func (c *ClientWithResponses) PatchAgentCredentialPermissionsWithResponse(ctx co
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/permissions (the `ReplaceAgentCredentialPermissions` operationId).
-func (c *ClientWithResponses) ReplaceAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplaceAgentCredentialPermissionsHTTPResp, error) {
+func (c *ClientWithResponses) ReplaceAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplaceAgentCredentialPermissionsHTTPResp, error) {
 	rsp, err := c.ReplaceAgentCredentialPermissionsWithBody(ctx, credentialId, agentId, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51087,7 +53740,7 @@ func (c *ClientWithResponses) ReplaceAgentCredentialPermissionsWithBodyWithRespo
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/permissions (the `ReplaceAgentCredentialPermissions` operationId).
-func (c *ClientWithResponses) ReplaceAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, body ReplaceAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceAgentCredentialPermissionsHTTPResp, error) {
+func (c *ClientWithResponses) ReplaceAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId string, agentId string, body ReplaceAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceAgentCredentialPermissionsHTTPResp, error) {
 	rsp, err := c.ReplaceAgentCredentialPermissions(ctx, credentialId, agentId, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51106,7 +53759,7 @@ func (c *ClientWithResponses) ReplaceAgentCredentialPermissionsWithResponse(ctx 
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /credentials/{credential_id}/agents/{agent_id}/permissions:test (the `TestAgentCredentialPermissions` operationId).
-func (c *ClientWithResponses) TestAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TestAgentCredentialPermissionsHTTPResp, error) {
+func (c *ClientWithResponses) TestAgentCredentialPermissionsWithBodyWithResponse(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TestAgentCredentialPermissionsHTTPResp, error) {
 	rsp, err := c.TestAgentCredentialPermissionsWithBody(ctx, credentialId, agentId, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51125,7 +53778,7 @@ func (c *ClientWithResponses) TestAgentCredentialPermissionsWithBodyWithResponse
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /credentials/{credential_id}/agents/{agent_id}/permissions:test (the `TestAgentCredentialPermissions` operationId).
-func (c *ClientWithResponses) TestAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, body TestAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*TestAgentCredentialPermissionsHTTPResp, error) {
+func (c *ClientWithResponses) TestAgentCredentialPermissionsWithResponse(ctx context.Context, credentialId string, agentId string, body TestAgentCredentialPermissionsJSONRequestBody, reqEditors ...RequestEditorFn) (*TestAgentCredentialPermissionsHTTPResp, error) {
 	rsp, err := c.TestAgentCredentialPermissions(ctx, credentialId, agentId, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51142,7 +53795,7 @@ func (c *ClientWithResponses) TestAgentCredentialPermissionsWithResponse(ctx con
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with DELETE /credentials/{credential_id}/agents/{agent_id}/rule-set (the `DetachAgentCredentialRuleSet` operationId).
-func (c *ClientWithResponses) DetachAgentCredentialRuleSetWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, reqEditors ...RequestEditorFn) (*DetachAgentCredentialRuleSetHTTPResp, error) {
+func (c *ClientWithResponses) DetachAgentCredentialRuleSetWithResponse(ctx context.Context, credentialId string, agentId string, reqEditors ...RequestEditorFn) (*DetachAgentCredentialRuleSetHTTPResp, error) {
 	rsp, err := c.DetachAgentCredentialRuleSet(ctx, credentialId, agentId, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51165,7 +53818,7 @@ func (c *ClientWithResponses) DetachAgentCredentialRuleSetWithResponse(ctx conte
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/rule-set (the `AttachAgentCredentialRuleSet` operationId).
-func (c *ClientWithResponses) AttachAgentCredentialRuleSetWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AttachAgentCredentialRuleSetHTTPResp, error) {
+func (c *ClientWithResponses) AttachAgentCredentialRuleSetWithBodyWithResponse(ctx context.Context, credentialId string, agentId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AttachAgentCredentialRuleSetHTTPResp, error) {
 	rsp, err := c.AttachAgentCredentialRuleSetWithBody(ctx, credentialId, agentId, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51188,7 +53841,7 @@ func (c *ClientWithResponses) AttachAgentCredentialRuleSetWithBodyWithResponse(c
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /credentials/{credential_id}/agents/{agent_id}/rule-set (the `AttachAgentCredentialRuleSet` operationId).
-func (c *ClientWithResponses) AttachAgentCredentialRuleSetWithResponse(ctx context.Context, credentialId PathCredentialId, agentId string, body AttachAgentCredentialRuleSetJSONRequestBody, reqEditors ...RequestEditorFn) (*AttachAgentCredentialRuleSetHTTPResp, error) {
+func (c *ClientWithResponses) AttachAgentCredentialRuleSetWithResponse(ctx context.Context, credentialId string, agentId string, body AttachAgentCredentialRuleSetJSONRequestBody, reqEditors ...RequestEditorFn) (*AttachAgentCredentialRuleSetHTTPResp, error) {
 	rsp, err := c.AttachAgentCredentialRuleSet(ctx, credentialId, agentId, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51222,7 +53875,7 @@ func (c *ClientWithResponses) AttachAgentCredentialRuleSetWithResponse(ctx conte
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /credentials/{credential_id}/connect (the `ConnectCredential` operationId).
-func (c *ClientWithResponses) ConnectCredentialWithBodyWithResponse(ctx context.Context, credentialId PathCredentialId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConnectCredentialHTTPResp, error) {
+func (c *ClientWithResponses) ConnectCredentialWithBodyWithResponse(ctx context.Context, credentialId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConnectCredentialHTTPResp, error) {
 	rsp, err := c.ConnectCredentialWithBody(ctx, credentialId, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51256,7 +53909,7 @@ func (c *ClientWithResponses) ConnectCredentialWithBodyWithResponse(ctx context.
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /credentials/{credential_id}/connect (the `ConnectCredential` operationId).
-func (c *ClientWithResponses) ConnectCredentialWithResponse(ctx context.Context, credentialId PathCredentialId, body ConnectCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*ConnectCredentialHTTPResp, error) {
+func (c *ClientWithResponses) ConnectCredentialWithResponse(ctx context.Context, credentialId string, body ConnectCredentialJSONRequestBody, reqEditors ...RequestEditorFn) (*ConnectCredentialHTTPResp, error) {
 	rsp, err := c.ConnectCredential(ctx, credentialId, body, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51271,7 +53924,7 @@ func (c *ClientWithResponses) ConnectCredentialWithResponse(ctx context.Context,
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /credentials/{credential_id}/connect/{flow_id}/status (the `GetConnectFlowStatus` operationId).
-func (c *ClientWithResponses) GetConnectFlowStatusWithResponse(ctx context.Context, credentialId PathCredentialId, flowId string, reqEditors ...RequestEditorFn) (*GetConnectFlowStatusHTTPResp, error) {
+func (c *ClientWithResponses) GetConnectFlowStatusWithResponse(ctx context.Context, credentialId string, flowId string, reqEditors ...RequestEditorFn) (*GetConnectFlowStatusHTTPResp, error) {
 	rsp, err := c.GetConnectFlowStatus(ctx, credentialId, flowId, reqEditors...)
 	if err != nil {
 		return nil, err
@@ -51440,6 +54093,17 @@ func (c *ClientWithResponses) GetHeldExecutionResultWithResponse(ctx context.Con
 // one that is no longer pending (or has expired) answers “409“. An agent
 // caller is always refused (“403“), whatever its permissions.
 //
+// A “grant_renewal“ hold (the agent's binding ended) is approved with
+// “renewal“, the binding's fresh policy, which replaces its old one; with
+// “run: false“ the binding is renewed and the call fails instead of
+// running. Only a reviewer who may renew the binding directly (a person who
+// owns the agent and the credential, or an “org:admin“) can approve one
+// (“403 held_execution_renewal_forbidden“ otherwise); anyone who can
+// decide may deny it. “renewal“ on any other hold is a “422“. Where this
+// deployment cannot renew from a hold (“renewal.renew_on_decide“ is false on
+// the hold), renew the binding through its own endpoint first, then approve
+// without “renewal“; that is accepted once the binding is live again.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /executions/holds/{held_execution_id}:decide (the `DecideHeldExecution` operationId).
@@ -51460,6 +54124,17 @@ func (c *ClientWithResponses) DecideHeldExecutionWithBodyWithResponse(ctx contex
 // one that is no longer pending (or has expired) answers “409“. An agent
 // caller is always refused (“403“), whatever its permissions.
 //
+// A “grant_renewal“ hold (the agent's binding ended) is approved with
+// “renewal“, the binding's fresh policy, which replaces its old one; with
+// “run: false“ the binding is renewed and the call fails instead of
+// running. Only a reviewer who may renew the binding directly (a person who
+// owns the agent and the credential, or an “org:admin“) can approve one
+// (“403 held_execution_renewal_forbidden“ otherwise); anyone who can
+// decide may deny it. “renewal“ on any other hold is a “422“. Where this
+// deployment cannot renew from a hold (“renewal.renew_on_decide“ is false on
+// the hold), renew the binding through its own endpoint first, then approve
+// without “renewal“; that is accepted once the binding is live again.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /executions/holds/{held_execution_id}:decide (the `DecideHeldExecution` operationId).
@@ -51471,14 +54146,57 @@ func (c *ClientWithResponses) DecideHeldExecutionWithResponse(ctx context.Contex
 	return ParseDecideHeldExecutionHTTPResp(rsp)
 }
 
+// ExplainHeldExecutionWithBodyWithResponse Explain a held execution
+//
+// Say why a held call is needed — the agent that filed it only, once.
+//
+// The reviewer sees the reason beside the request, as the agent's own claim.
+// Its owner or an “org:admin“ gets “403“; any caller who cannot see the
+// call gets “404“, as if it did not exist. A call that is no longer
+// pending, or one already explained, answers “409“. A reason with no
+// readable text left once cleaned answers “400“.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /executions/holds/{held_execution_id}:explain (the `ExplainHeldExecution` operationId).
+func (c *ClientWithResponses) ExplainHeldExecutionWithBodyWithResponse(ctx context.Context, heldExecutionId PathHeldExecutionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ExplainHeldExecutionHTTPResp, error) {
+	rsp, err := c.ExplainHeldExecutionWithBody(ctx, heldExecutionId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseExplainHeldExecutionHTTPResp(rsp)
+}
+
+// ExplainHeldExecutionWithResponse Explain a held execution
+//
+// Say why a held call is needed — the agent that filed it only, once.
+//
+// The reviewer sees the reason beside the request, as the agent's own claim.
+// Its owner or an “org:admin“ gets “403“; any caller who cannot see the
+// call gets “404“, as if it did not exist. A call that is no longer
+// pending, or one already explained, answers “409“. A reason with no
+// readable text left once cleaned answers “400“.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /executions/holds/{held_execution_id}:explain (the `ExplainHeldExecution` operationId).
+func (c *ClientWithResponses) ExplainHeldExecutionWithResponse(ctx context.Context, heldExecutionId PathHeldExecutionId, body ExplainHeldExecutionJSONRequestBody, reqEditors ...RequestEditorFn) (*ExplainHeldExecutionHTTPResp, error) {
+	rsp, err := c.ExplainHeldExecution(ctx, heldExecutionId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseExplainHeldExecutionHTTPResp(rsp)
+}
+
 // WithdrawHeldExecutionWithResponse Withdraw a held execution
 //
 // Abandon a held execution — the agent that filed it only.
 //
-// The call becomes “withdrawn“ and never runs; no result is written. Any
-// other caller gets “404“, as if it did not exist; one that is no longer
-// pending (decided, expired or already withdrawn) answers “409“. Owners and
-// admins use “:decide“ with “deny“ instead.
+// The call becomes “withdrawn“ and never runs; no result is written. Its
+// owner or an “org:admin“ gets “403“ and denies it with “:decide“
+// instead; any caller who cannot see the call gets “404“, as if it did not
+// exist. One that is no longer pending (decided, expired or already
+// withdrawn) answers “409“.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -51632,11 +54350,12 @@ func (c *ClientWithResponses) IntegrationsConnectOptionsWithResponse(ctx context
 // (403 `connect_session_confirmation_forbidden` otherwise), and an active
 // agent (409 `connect_session_agent_inactive` otherwise). An agent whose
 // binding to a credential covering the requested API is suspended gets
-// 409 `connect_session_binding_suspended`: only the operator can resume
-// that binding, so a new connect for the same API is refused. When
-// named, confirm creates the direct agent-credential binding + permission
-// rules; when omitted, the credential connects unbound and an agent can
-// be bound later through the credentials API.
+// 409 `connect_session_binding_suspended`, and one whose binding has
+// expired gets 409 `connect_session_binding_expired`: only the operator
+// can resume or renew that binding, so a new connect for the same API is
+// refused. When named, confirm creates the direct agent-credential
+// binding + permission rules; when omitted, the credential connects
+// unbound and an agent can be bound later through the credentials API.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -51663,11 +54382,12 @@ func (c *ClientWithResponses) IntegrationsConnectWithBodyWithResponse(ctx contex
 // (403 `connect_session_confirmation_forbidden` otherwise), and an active
 // agent (409 `connect_session_agent_inactive` otherwise). An agent whose
 // binding to a credential covering the requested API is suspended gets
-// 409 `connect_session_binding_suspended`: only the operator can resume
-// that binding, so a new connect for the same API is refused. When
-// named, confirm creates the direct agent-credential binding + permission
-// rules; when omitted, the credential connects unbound and an agent can
-// be bound later through the credentials API.
+// 409 `connect_session_binding_suspended`, and one whose binding has
+// expired gets 409 `connect_session_binding_expired`: only the operator
+// can resume or renew that binding, so a new connect for the same API is
+// refused. When named, confirm creates the direct agent-credential
+// binding + permission rules; when omitted, the credential connects
+// unbound and an agent can be bound later through the credentials API.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -54808,6 +57528,156 @@ func ParseCreateAgentHTTPResp(rsp *http.Response) (*CreateAgentHTTPResp, error) 
 	return response, nil
 }
 
+// ParseListCredentialBindingsEndingSoonHTTPResp parses an HTTP response from a ListCredentialBindingsEndingSoonWithResponse call
+func ParseListCredentialBindingsEndingSoonHTTPResp(rsp *http.Response) (*ListCredentialBindingsEndingSoonHTTPResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListCredentialBindingsEndingSoonHTTPResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest EndingSoonBindingListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest UnprocessableEntity
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalServerError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest UnexpectedError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetGrantPolicyLimitsHTTPResp parses an HTTP response from a GetGrantPolicyLimitsWithResponse call
+func ParseGetGrantPolicyLimitsHTTPResp(rsp *http.Response) (*GetGrantPolicyLimitsHTTPResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetGrantPolicyLimitsHTTPResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest GrantPolicyLimitsResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest UnprocessableEntity
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalServerError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest UnexpectedError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseArchiveAgentHTTPResp parses an HTTP response from a ArchiveAgentWithResponse call
 func ParseArchiveAgentHTTPResp(rsp *http.Response) (*ArchiveAgentHTTPResp, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -55425,6 +58295,184 @@ func ParseUnbindAgentCredentialHTTPResp(rsp *http.Response) (*UnbindAgentCredent
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest UnprocessableEntity
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalServerError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest UnexpectedError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateAgentCredentialBindingHTTPResp parses an HTTP response from a UpdateAgentCredentialBindingWithResponse call
+func ParseUpdateAgentCredentialBindingHTTPResp(rsp *http.Response) (*UpdateAgentCredentialBindingHTTPResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateAgentCredentialBindingHTTPResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CredentialBindingResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ProblemDetail
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ProblemDetail
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ProblemDetail
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest UnprocessableEntity
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalServerError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest UnexpectedError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRenewAgentCredentialBindingHTTPResp parses an HTTP response from a RenewAgentCredentialBindingWithResponse call
+func ParseRenewAgentCredentialBindingHTTPResp(rsp *http.Response) (*RenewAgentCredentialBindingHTTPResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RenewAgentCredentialBindingHTTPResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CredentialBindingResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ProblemDetail
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ProblemDetail
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ProblemDetail
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ProblemDetail
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -61654,6 +64702,95 @@ func ParseDecideHeldExecutionHTTPResp(rsp *http.Response) (*DecideHeldExecutionH
 	}
 
 	response := &DecideHeldExecutionHTTPResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest HeldExecutionResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest UnprocessableEntity
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalServerError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest UnexpectedError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseExplainHeldExecutionHTTPResp parses an HTTP response from a ExplainHeldExecutionWithResponse call
+func ParseExplainHeldExecutionHTTPResp(rsp *http.Response) (*ExplainHeldExecutionHTTPResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ExplainHeldExecutionHTTPResp{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

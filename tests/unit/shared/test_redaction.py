@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import structlog
 
+from jentic_one.admin.services._support.tokens import generate_invite_token
 from jentic_one.auth.services.crypto import generate_agent_api_key, generate_client_secret
 from jentic_one.auth.services.registration_service import RAT_PREFIX
 from jentic_one.auth.services.token_service import ACCESS_TOKEN_PREFIX, REFRESH_TOKEN_PREFIX
@@ -320,6 +321,7 @@ def _prefixed_token(prefix: str) -> Callable[[], str]:
         (_prefixed_token(ACCESS_TOKEN_PREFIX), "at_"),
         (_prefixed_token(REFRESH_TOKEN_PREFIX), "rt_"),
         (_prefixed_token(RAT_PREFIX), "rat_"),
+        (generate_invite_token, "inv_"),
     ],
 )
 @pytest.mark.parametrize(
@@ -367,6 +369,11 @@ def test_bare_platform_token_with_leading_dash_or_underscore_body_is_masked() ->
         # body that is too short for its prefix's issuance shape.
         "agnt_2fXyZ8b3QkLmNoPqRsTuVwXyZaB and at_2fXyZ8b3QkLmNoPqRsTuVwXyZaB",
         "at_" + "a" * 42,
+        # Invite look-alikes: wrong length, or characters outside base32.
+        "inv_" + "a" * 51,
+        "inv_" + "a" * 53,
+        "inv_" + "a" * 51 + "1",
+        "inv_" + "A" * 52,
         # Provider-key look-alikes.
         "sk-learn-is-a-library-name-not-a-key",
         "risk-0123456789abcdefghijklmnop",  # pragma: allowlist secret

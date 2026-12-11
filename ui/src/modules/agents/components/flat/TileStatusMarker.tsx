@@ -6,9 +6,11 @@
  * status, which offers a Retry beside its word.
  */
 import {
+	AlertTriangle,
 	CheckCircle2,
 	ChevronRight,
 	CircleHelp,
+	Hourglass,
 	Loader2,
 	LogIn,
 	MinusCircle,
@@ -29,23 +31,29 @@ import {
 
 const TEXT_TONE = {
 	suspended: { tone: 'muted', icon: PauseCircle },
+	expired: { tone: 'caution', icon: Hourglass },
 	'not-serving': { tone: 'muted', icon: undefined },
 	'sign-in-needed': { tone: 'warning', icon: undefined },
 	'blocked-no-rules': { tone: 'caution', icon: ShieldOff },
 	'blocked-all-denied': { tone: 'caution', icon: ShieldOff },
 	checking: { tone: 'muted', icon: undefined },
 	unavailable: { tone: 'muted', icon: CircleHelp },
+	'rules-outdated': { tone: 'warning', icon: AlertTriangle },
+	'rules-ambiguous': { tone: 'warning', icon: AlertTriangle },
 	ready: { tone: 'success', icon: undefined },
 } as const;
 
 const CHIP = {
 	suspended: { tone: 'caution', icon: PauseCircle },
+	expired: { tone: 'caution', icon: Hourglass },
 	'not-serving': { tone: 'neutral', icon: MinusCircle },
 	'sign-in-needed': { tone: 'warning', icon: LogIn },
 	'blocked-no-rules': { tone: 'caution', icon: ShieldOff },
 	'blocked-all-denied': { tone: 'caution', icon: ShieldOff },
 	checking: { tone: 'neutral', icon: Loader2 },
 	unavailable: { tone: 'neutral', icon: CircleHelp },
+	'rules-outdated': { tone: 'warning', icon: AlertTriangle },
+	'rules-ambiguous': { tone: 'warning', icon: AlertTriangle },
 	ready: { tone: 'success', icon: CheckCircle2 },
 } as const;
 

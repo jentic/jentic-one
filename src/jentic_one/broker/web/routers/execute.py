@@ -20,7 +20,7 @@ import hashlib
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse, urlsplit
 
 import structlog
@@ -36,9 +36,11 @@ from jentic_one.broker.adapters.runners.base import (
     UpstreamRunner,
 )
 from jentic_one.broker.core.directives import (
+    AgentDirective,
     approval_pending_limit_directive,
     held_execution_directive,
     insecure_upstream_scheme_directive,
+    renewal_refused_directive,
     request_override_not_allowed_directive,
     switch_toolkit_directive,
 )
@@ -47,6 +49,7 @@ from jentic_one.broker.core.errors import (
     ApprovalPendingLimitError,
     AsyncCookieEncryptionUnavailableError,
     BrokerError,
+    CredentialBindingExpiredError,
     IdempotencyConflictError,
     IdempotencyInProgressError,
     PayloadTooLargeError,
@@ -162,21 +165,30 @@ from jentic_one.shared.events import (
 from jentic_one.shared.http.injection import (
     apply_injection,
     filter_inbound_cookie,
+    format_cookie_scope_key,
     get_current_reflection_guard,
+    reset_current_cookie_scope,
+    set_current_cookie_scope,
 )
 from jentic_one.shared.jobs.enqueue import enqueue_job
 from jentic_one.shared.jobs.hold import (
     ENCRYPTED_PAYLOAD_KEY,
+    GRANT_RENEWAL_AGENT_DIRECTIVE,
     HELD_AGENT_DIRECTIVE,
+    HELD_EXPLAINED_AGENT_DIRECTIVE,
     INBOUND_COOKIE_PAYLOAD_KEY,
     PendingApprovalLimitError,
+    RenewalDeniedError,
+    RenewalPendingError,
     file_hold,
     review_page_path,
 )
 from jentic_one.shared.jobs.hold import agent_name as held_agent_name
 from jentic_one.shared.jobs.protocols import InjectedAuth
 from jentic_one.shared.metrics import get_meter
+from jentic_one.shared.models.actors import ActorType
 from jentic_one.shared.models.events import EventSeverity, EventType
+from jentic_one.shared.models.held_executions import HeldExecutionKind
 from jentic_one.shared.models.jobs import JobKind
 from jentic_one.shared.permissions.evaluation import rule_request_path
 from jentic_one.shared.tracing import (
@@ -336,12 +348,22 @@ async def _read_capped_body(request: Request, max_bytes: int) -> bytes:
 
 
 async def _read_request_body(request: Request, method: str, ctx: Context) -> bytes | None:
-    """Capped body read for body-bearing methods (None otherwise)."""
+    """Capped body read for body-bearing methods (None otherwise).
+
+    The inbound stream can be read once, so the body is kept on the request:
+    a later read (a renewal hold filed after the call lost the race for its
+    binding's last use, say) gets the same bytes instead of "Stream consumed".
+    """
     if method not in _BODY_METHODS:
         return None
+    cached = getattr(request.state, "jentic_body", None)
+    if cached is not None:
+        return cast(bytes, cached)
     cfg = ctx.config.broker.resilience.upstream
     max_bytes = _resolve_body_cap(request.headers.get("content-type"), cfg)
-    return await _read_capped_body(request, max_bytes)
+    body = await _read_capped_body(request, max_bytes)
+    request.state.jentic_body = body
+    return body
 
 
 def _should_async(prefer: str | None) -> bool:
@@ -498,6 +520,25 @@ async def _resolve_credentials(
     )
 
 
+async def _take_use(
+    ctx_req: ExecuteRequestContext, ctx: Context, identity: Identity, injection: InjectedAuth
+) -> None:
+    """Take the binding's use now the call is about to go out (after injection and egress).
+
+    Only a call handed to the transport uses a quota; a call refused before
+    this point (rules, refresh, decryption, egress) takes none.
+    """
+    if injection.credential_id is None:
+        return
+    await CredentialService(ctx).take_use(
+        identity=identity,
+        credential_id=injection.credential_id,
+        api_vendor=ctx_req.api_vendor or "",
+        api_name=ctx_req.api_name or "",
+        api_version=ctx_req.api_version or "",
+    )
+
+
 def _inbound_cookie(request: Request) -> str | None:
     """The caller's ``Cookie`` header, every field line joined with ``; ``.
 
@@ -512,6 +553,9 @@ def _apply_injection(
     injection: InjectedAuth,
     request: Request,
     server_variable_defaults: dict[str, str] | None = None,
+    *,
+    actor_id: str | None = None,
+    credential_id: str | None = None,
 ) -> tuple[str, dict[str, str]]:
     """The outbound URL and forwarded headers with injected auth applied.
 
@@ -520,12 +564,15 @@ def _apply_injection(
     the async worker also uses, so a call sent inline and the same call sent
     with ``Prefer: respond-async`` reach the upstream alike.
     """
+    resolved_cred_id = credential_id if credential_id is not None else injection.credential_id
     return apply_injection(
         forward_headers(request.headers, {}),
         upstream_url,
         injection,
         inbound_cookie=_inbound_cookie(request),
         server_variable_defaults=server_variable_defaults,
+        actor_id=actor_id,
+        credential_id=resolved_cred_id,
     )
 
 
@@ -704,27 +751,46 @@ async def _handle(
     # path — retired toolkit keys resolve as successor agents. The legacy
     # toolkit-derivation path was deleted in Phase 6b.
     with stage(ServerTimingStage.RULES):
-        authorization = await authorize_execution(
-            ctx=ctx,
-            identity=identity,
-            api=resolved.api,
-            operation_id=resolved.operation.id,
-            method=method,
-            path=rule_request_path(
-                resolved.operation.relative_path, upstream_url, operation_id=resolved.operation.id
-            ),
-            upstream_url=upstream_url,
-            instance=request.url.path,
-            credential_deriver=credential_deriver,
-            agent_rule_evaluator=agent_rule_evaluator,
-            credential_name=request.headers.get("jentic-credential-name"),
-            credential_id=request.headers.get("jentic-credential-id"),
-            request_server_variables=ctx_req.server_variables,
-            server_variables_unresolved=ctx_req.server_variables_unresolved,
-            trace_id=ctx_req.trace_id,
-            operation_path=resolved.operation.path,
-            spec_operation_id=resolved.operation.operation_id,
-        )
+        try:
+            authorization = await authorize_execution(
+                ctx=ctx,
+                identity=identity,
+                api=resolved.api,
+                operation_id=resolved.operation.id,
+                method=method,
+                path=rule_request_path(
+                    resolved.operation.relative_path,
+                    upstream_url,
+                    operation_id=resolved.operation.id,
+                ),
+                upstream_url=upstream_url,
+                instance=request.url.path,
+                credential_deriver=credential_deriver,
+                agent_rule_evaluator=agent_rule_evaluator,
+                credential_name=request.headers.get("jentic-credential-name"),
+                credential_id=request.headers.get("jentic-credential-id"),
+                request_server_variables=ctx_req.server_variables,
+                server_variables_unresolved=ctx_req.server_variables_unresolved,
+                trace_id=ctx_req.trace_id,
+                operation_path=resolved.operation.path,
+                spec_operation_id=resolved.operation.operation_id,
+            )
+        except CredentialBindingExpiredError as exc:
+            # The agent's binding has ended: hold the call so its owner can
+            # re-grant access (D14), when the call can be held at all.
+            if not _renewable(ctx, identity, exc):
+                raise
+            return await _hold_call(
+                request,
+                ctx_req,
+                ctx,
+                identity,
+                credential_id=exc.ended_credential_id or "",
+                allowed_credential_ids=[exc.ended_credential_id or ""],
+                matched_rule_id=None,
+                ended=exc,
+                cookie_scope=format_cookie_scope_key(identity.sub, exc.ended_credential_id),
+            )
     selected_credential = authorization.selected_credential
     allowed_credential_ids = authorization.allowed_credential_ids
     if selected_credential is not None:
@@ -734,128 +800,163 @@ async def _handle(
         ctx_req.credential_id = selected_credential.credential_id
         ctx_req.credential_name = selected_credential.name
 
-    # A require-approval rule matched — hold the execution before any upstream
-    # call. Both the async and sync request paths enter the hold path (async
-    # preference makes no difference: the result is always a 202 held envelope).
-    if authorization.verdict == RuleVerdict.REQUIRE_APPROVAL:
-        return await _handle_hold(request, ctx_req, ctx, identity, authorization)
-
-    if _should_async(ctx_req.prefer):
-        return await _handle_async(
-            request,
-            ctx_req,
-            ctx,
-            identity,
-            selected_credential_id=selected_credential.credential_id,
-            allowed_credential_ids=allowed_credential_ids,
-        )
-
-    idem_key = request.headers.get("idempotency-key")
-    upstream_cfg = ctx.config.broker.resilience.upstream
-
-    # Stream the response straight through for sync, non-idempotent
-    # requests — idempotent requests fall to the buffered path below because
-    # replay needs the whole body. Disabled requests / non-streaming runners
-    # also fall through.
-    if (
-        upstream_cfg.stream_passthrough_enabled
-        and not (idempotency is not None and idem_key)
-        and isinstance(runner, StreamingUpstreamRunner)
-    ):
-        return await _handle_streaming(
-            request,
-            ctx_req,
-            ctx,
-            identity,
-            runner,
-            upstream_cfg,
-            preresolved=selected_credential,
-            allowed_credential_ids=allowed_credential_ids,
-        )
-
-    # Buffer the body once (needed for the idempotency fingerprint and the call).
-    with stage(ServerTimingStage.BODY):
-        body = await _read_request_body(request, method, ctx)
-
-    # Claim/replay on Idempotency-Key. Async same-job_id replay is future
-    # work — only the sync path is idempotent here.
-    fp: str | None = None
-    claim_lease: IdempotencyClaimLease | None = None
-    if idempotency is not None and idem_key:
-        # The fingerprint's consumer scope is the selected credential
-        # (historically the toolkit on the pre-6b legacy path — same slot,
-        # so replay identity is stable across the cutover).
-        fp = fingerprint(
-            method,
-            ctx_req.upstream_url,
-            ctx_req.credential_id or "",
-            body,
-            headers=request.headers,
-            cookie=_inbound_cookie(request),
-            server_variables=ctx_req.server_variables,
-        )
-        with stage(ServerTimingStage.IDEMPOTENCY):
-            outcome_idem = await idempotency.begin(identity.sub, idem_key, fp)
-        if outcome_idem.state is IdempotencyState.CONFLICT:
-            raise IdempotencyConflictError(
-                detail="Idempotency-Key reused with a different request.",
-                type="idempotency_conflict",
-            )
-        if outcome_idem.state is IdempotencyState.IN_PROGRESS:
-            raise IdempotencyInProgressError(
-                detail="A request with this Idempotency-Key is still in progress; retry shortly.",
-                type="idempotency_in_progress",
-                headers={"Retry-After": str(outcome_idem.retry_after_s)},
-            )
-        if outcome_idem.state is IdempotencyState.REPLAY and outcome_idem.stored is not None:
-            return _replay_response(outcome_idem.stored)
-        claim_lease = idempotency.lease(
-            identity.sub,
-            idem_key,
-            fp,
-            outcome_idem.claim_id,
-        )
-
-    assembled_response: Response | None = None
-
-    async def _complete_idempotency(outcome_exec: ExecutionOutcome) -> None:
-        nonlocal assembled_response
-        assembled_response = _assemble_response(outcome_exec, ctx_req)
-        if claim_lease is not None:
-            raw_pairs = [
-                (k.decode("latin-1"), v.decode("latin-1"))
-                for k, v in assembled_response.raw_headers
-                if k.decode("latin-1").lower() != "content-length"
-            ]
-            with stage(ServerTimingStage.IDEMPOTENCY):
-                await claim_lease.complete(
-                    status_code=assembled_response.status_code,
-                    headers=raw_pairs,
-                    body=bytes(assembled_response.body),
-                )
-
-    async with claim_lease if claim_lease is not None else contextlib.nullcontext():
-        outcome = await _execute_buffered(
-            request,
-            ctx_req,
-            ctx,
-            identity,
-            runner,
-            body,
-            selected_credential=selected_credential,
-            allowed_credential_ids=allowed_credential_ids,
-            on_dispatched=claim_lease.mark_dispatched if claim_lease is not None else None,
-            on_pre_send_error=(
-                claim_lease.mark_pre_send_failure if claim_lease is not None else None
-            ),
-            on_outcome=_complete_idempotency if claim_lease is not None else None,
-        )
-
-    return (
-        assembled_response
-        if assembled_response is not None
-        else _assemble_response(outcome, ctx_req)
+    initial_cookie_scope = format_cookie_scope_key(
+        identity.sub,
+        selected_credential.credential_id if selected_credential is not None else None,
     )
+    cookie_scope_token = set_current_cookie_scope(initial_cookie_scope)
+    try:
+        # A require-approval rule matched — hold the execution before any upstream
+        # call. Both the async and sync request paths enter the hold path (async
+        # preference makes no difference: the result is always a 202 held envelope).
+        if authorization.verdict == RuleVerdict.REQUIRE_APPROVAL:
+            return await _handle_hold(
+                request,
+                ctx_req,
+                ctx,
+                identity,
+                authorization,
+                cookie_scope=initial_cookie_scope,
+            )
+
+        if _should_async(ctx_req.prefer):
+            return await _handle_async(
+                request,
+                ctx_req,
+                ctx,
+                identity,
+                selected_credential_id=selected_credential.credential_id,
+                allowed_credential_ids=allowed_credential_ids,
+                cookie_scope=initial_cookie_scope,
+            )
+
+        idem_key = request.headers.get("idempotency-key")
+        upstream_cfg = ctx.config.broker.resilience.upstream
+
+        # Stream the response straight through for sync, non-idempotent
+        # requests — idempotent requests fall to the buffered path below because
+        # replay needs the whole body. Disabled requests / non-streaming runners
+        # also fall through.
+        if (
+            upstream_cfg.stream_passthrough_enabled
+            and not (idempotency is not None and idem_key)
+            and isinstance(runner, StreamingUpstreamRunner)
+        ):
+            return await _handle_streaming(
+                request,
+                ctx_req,
+                ctx,
+                identity,
+                runner,
+                upstream_cfg,
+                preresolved=selected_credential,
+                allowed_credential_ids=allowed_credential_ids,
+            )
+
+        # Buffer the body once (needed for the idempotency fingerprint and the call).
+        with stage(ServerTimingStage.BODY):
+            body = await _read_request_body(request, method, ctx)
+
+        # Claim/replay on Idempotency-Key. Async same-job_id replay is future
+        # work — only the sync path is idempotent here.
+        fp: str | None = None
+        claim_lease: IdempotencyClaimLease | None = None
+        if idempotency is not None and idem_key:
+            # The fingerprint's consumer scope is the selected credential
+            # (the toolkit slot on the pre-6b legacy path — same slot,
+            # so replay identity is stable across the cutover).
+            fp = fingerprint(
+                method,
+                ctx_req.upstream_url,
+                ctx_req.credential_id or "",
+                body,
+                headers=request.headers,
+                cookie=_inbound_cookie(request),
+                server_variables=ctx_req.server_variables,
+            )
+            with stage(ServerTimingStage.IDEMPOTENCY):
+                outcome_idem = await idempotency.begin(identity.sub, idem_key, fp)
+            if outcome_idem.state is IdempotencyState.CONFLICT:
+                raise IdempotencyConflictError(
+                    detail="Idempotency-Key reused with a different request.",
+                    type="idempotency_conflict",
+                )
+            if outcome_idem.state is IdempotencyState.IN_PROGRESS:
+                raise IdempotencyInProgressError(
+                    detail=(
+                        "A request with this Idempotency-Key is still in progress; retry shortly."
+                    ),
+                    type="idempotency_in_progress",
+                    headers={"Retry-After": str(outcome_idem.retry_after_s)},
+                )
+            if outcome_idem.state is IdempotencyState.REPLAY and outcome_idem.stored is not None:
+                return _replay_response(outcome_idem.stored)
+            claim_lease = idempotency.lease(
+                identity.sub,
+                idem_key,
+                fp,
+                outcome_idem.claim_id,
+            )
+
+        assembled_response: Response | None = None
+
+        async def _complete_idempotency(outcome_exec: ExecutionOutcome) -> None:
+            nonlocal assembled_response
+            assembled_response = _assemble_response(outcome_exec, ctx_req)
+            if claim_lease is not None:
+                raw_pairs = [
+                    (k.decode("latin-1"), v.decode("latin-1"))
+                    for k, v in assembled_response.raw_headers
+                    if k.decode("latin-1").lower() != "content-length"
+                ]
+                with stage(ServerTimingStage.IDEMPOTENCY):
+                    await claim_lease.complete(
+                        status_code=assembled_response.status_code,
+                        headers=raw_pairs,
+                        body=bytes(assembled_response.body),
+                    )
+
+        async with claim_lease if claim_lease is not None else contextlib.nullcontext():
+            outcome = await _execute_buffered(
+                request,
+                ctx_req,
+                ctx,
+                identity,
+                runner,
+                body,
+                selected_credential=selected_credential,
+                allowed_credential_ids=allowed_credential_ids,
+                on_dispatched=claim_lease.mark_dispatched if claim_lease is not None else None,
+                on_pre_send_error=(
+                    claim_lease.mark_pre_send_failure if claim_lease is not None else None
+                ),
+                on_outcome=_complete_idempotency if claim_lease is not None else None,
+            )
+
+        return (
+            assembled_response
+            if assembled_response is not None
+            else _assemble_response(outcome, ctx_req)
+        )
+    except CredentialBindingExpiredError as exc:
+        # Losing the race for a binding's last use ends it mid-call, before
+        # anything is sent upstream: hold the call for renewal exactly as a
+        # binding found ended up front would, when it can be held at all.
+        if not _renewable(ctx, identity, exc):
+            raise
+        return await _hold_call(
+            request,
+            ctx_req,
+            ctx,
+            identity,
+            credential_id=exc.ended_credential_id or "",
+            allowed_credential_ids=[exc.ended_credential_id or ""],
+            matched_rule_id=None,
+            ended=exc,
+            cookie_scope=format_cookie_scope_key(identity.sub, exc.ended_credential_id),
+        )
+    finally:
+        reset_current_cookie_scope(cookie_scope_token)
 
 
 async def _execute_buffered(
@@ -891,13 +992,20 @@ async def _execute_buffered(
             allowed_credential_ids=allowed_credential_ids,
             credential_id=request.headers.get("jentic-credential-id"),
         )
+        set_current_cookie_scope(format_cookie_scope_key(identity.sub, injection.credential_id))
         ctx_req.upstream_url, forwarded = _apply_injection(
-            ctx_req.upstream_url, injection, request, ctx_req.server_variable_defaults
+            ctx_req.upstream_url,
+            injection,
+            request,
+            ctx_req.server_variable_defaults,
+            actor_id=identity.sub,
+            credential_id=injection.credential_id,
         )
     ctx_req.credential_id = injection.credential_id
     ctx_req.credential_name = injection.credential_name
     if injection.server_variables or ctx_req.server_variable_defaults:
         await _check_egress(ctx_req.upstream_url, ctx)
+    await _take_use(ctx_req, ctx, identity, injection)
 
     broker = _resolve_broker(request, runner)
     return await run_execution(
@@ -963,13 +1071,20 @@ async def _handle_streaming(
             allowed_credential_ids=allowed_credential_ids,
             credential_id=request.headers.get("jentic-credential-id"),
         )
+        set_current_cookie_scope(format_cookie_scope_key(identity.sub, injection.credential_id))
         ctx_req.upstream_url, forwarded = _apply_injection(
-            ctx_req.upstream_url, injection, request, ctx_req.server_variable_defaults
+            ctx_req.upstream_url,
+            injection,
+            request,
+            ctx_req.server_variable_defaults,
+            actor_id=identity.sub,
+            credential_id=injection.credential_id,
         )
     ctx_req.credential_id = injection.credential_id
     ctx_req.credential_name = injection.credential_name
     if injection.server_variables or ctx_req.server_variable_defaults:
         await _check_egress(ctx_req.upstream_url, ctx)
+    await _take_use(ctx_req, ctx, identity, injection)
 
     execution_id = mint_execution_id()
     started_at = datetime.now(UTC)
@@ -1253,6 +1368,7 @@ def _captured_cookie(
     *,
     upstream_url: str | None = None,
     server_variables_unresolved: bool = False,
+    scope_key: str | None = None,
 ) -> str | None:
     """The caller's ``Cookie`` encrypted for an async or held job payload.
 
@@ -1275,7 +1391,7 @@ def _captured_cookie(
             pre_send=True,
         )
     if upstream_url and not server_variables_unresolved:
-        cookie = filter_inbound_cookie(cookie, upstream_url)
+        cookie = filter_inbound_cookie(cookie, upstream_url, scope_key=scope_key)
         if cookie is None:
             return None
     try:
@@ -1305,12 +1421,73 @@ def _review_url(ctx: Context, request: Request, approval_id: str) -> str:
     return build_link(request, path)
 
 
+def _renewable(ctx: Context, identity: Identity, exc: CredentialBindingExpiredError) -> bool:
+    """Whether an ended binding's call can be held for renewal instead of refused.
+
+    Only an agent's call through a binding the resolver named and set to hold
+    after it ends (``after_expiry`` ``hold``), and only where a held request
+    can be kept (the platform keyset encrypts it).
+    """
+    return (
+        identity.actor_type == ActorType.AGENT
+        and bool(exc.ended_credential_id)
+        and exc.holds_for_renewal
+        and ctx.has_encryption_keyset
+    )
+
+
+def _renewal_refusal(
+    exc: CredentialBindingExpiredError,
+    *,
+    detail: str,
+    extra: dict[str, object],
+    directive: AgentDirective | None = None,
+) -> CredentialBindingExpiredError:
+    """The ended binding's 403, saying why no renewal was filed this time."""
+    refusal = CredentialBindingExpiredError(
+        f"{exc.detail}; {detail}",
+        extra={**exc.extra, **extra},
+        directive=directive or exc.directive,
+        instance=exc.instance,
+    )
+    refusal.ended_credential_id = exc.ended_credential_id
+    refusal.holds_for_renewal = exc.holds_for_renewal
+    return refusal
+
+
 async def _handle_hold(
     request: Request,
     ctx_req: ExecuteRequestContext,
     ctx: Context,
     identity: Identity,
     authorization: ExecutionAuthorization,
+    *,
+    cookie_scope: str | None = None,
+) -> Response:
+    """File (or join) a require-approval hold on the selected credential (:func:`_hold_call`)."""
+    return await _hold_call(
+        request,
+        ctx_req,
+        ctx,
+        identity,
+        credential_id=authorization.selected_credential.credential_id,
+        allowed_credential_ids=authorization.allowed_credential_ids,
+        matched_rule_id=authorization.matched_rule_id,
+        cookie_scope=cookie_scope,
+    )
+
+
+async def _hold_call(
+    request: Request,
+    ctx_req: ExecuteRequestContext,
+    ctx: Context,
+    identity: Identity,
+    *,
+    credential_id: str,
+    allowed_credential_ids: list[str],
+    matched_rule_id: str | None,
+    ended: CredentialBindingExpiredError | None = None,
+    cookie_scope: str | None = None,
 ) -> Response:
     """File (or join) a require-approval hold and answer the 202 held envelope.
 
@@ -1322,7 +1499,15 @@ async def _handle_hold(
     before anything is written. The fingerprint a join matches on includes the
     inbound ``Cookie`` and semantic headers so only semantically identical
     requests join an existing hold.
+
+    With ``ended`` (the 403 for a binding whose policy has ended), the hold is
+    a ``grant_renewal``: its reviewer can re-grant the binding and
+    run the call. It never counts against the pending cap. When the binding
+    already has a pending renewal, or a reviewer denied one and nobody has
+    renewed it since, the 403 is raised instead, saying which (with the
+    pending review's link).
     """
+    kind = HeldExecutionKind.GRANT_RENEWAL if ended is not None else HeldExecutionKind.EXECUTION
     if not ctx.has_encryption_keyset:
         raise ApprovalHoldUnavailableError(
             "This call needs human approval, but the deployment has no credentials "
@@ -1331,7 +1516,6 @@ async def _handle_hold(
             instance=request.url.path,
         )
     cfg = ctx.config.held_executions
-    credential_id = authorization.selected_credential.credential_id
     parsed_url = urlparse(ctx_req.upstream_url)
     path = parsed_url.path
     execution_id = mint_execution_id()
@@ -1343,7 +1527,7 @@ async def _handle_hold(
         execution_id=execution_id,
         origin=identity.origin.value,
         selected_credential_id=credential_id,
-        allowed_credential_ids=authorization.allowed_credential_ids,
+        allowed_credential_ids=allowed_credential_ids,
         body=body,
         headers=replay_headers(request.headers),
         inbound_cookie_enc=_captured_cookie(
@@ -1351,6 +1535,7 @@ async def _handle_hold(
             ctx,
             upstream_url=ctx_req.upstream_url,
             server_variables_unresolved=ctx_req.server_variables_unresolved,
+            scope_key=cookie_scope,
         ),
         identity=identity,
         auth_token_sha256=token_sha256,
@@ -1367,7 +1552,7 @@ async def _handle_hold(
                 agent_id=identity.sub,
                 actor_type=identity.actor_type.value,
                 credential_id=credential_id,
-                matched_rule_id=authorization.matched_rule_id,
+                matched_rule_id=matched_rule_id,
                 api_vendor=ctx_req.api_vendor or "",
                 api_name=ctx_req.api_name or "",
                 api_version=ctx_req.api_version or "",
@@ -1384,7 +1569,40 @@ async def _handle_hold(
                 payload=payload,
                 ttl_seconds=cfg.ttl_seconds,
                 max_pending=cfg.max_pending_per_agent,
+                kind=kind,
             )
+        except RenewalPendingError as exc:
+            assert ended is not None
+            review = _review_url(ctx, request, exc.approval_id)
+            raise _renewal_refusal(
+                ended,
+                detail=f"a renewal is waiting for review at {review}",
+                extra={"held_execution_id": exc.approval_id, "review_url": review},
+            ) from exc
+        except RenewalDeniedError as exc:
+            assert ended is not None
+            when = exc.denied_at.strftime("%Y-%m-%d %H:%M UTC")
+            raise _renewal_refusal(
+                ended,
+                detail=(
+                    f"the request to renew it timed out unanswered on {when}, which counts "
+                    "as denied"
+                    if exc.timed_out
+                    else f"renewing it was denied on {when}"
+                )
+                + ": no new renewal can be requested, and only the owner can renew it now, "
+                "from the console",
+                extra={
+                    "renewal_denied_at": exc.denied_at.isoformat(),
+                    "renewal_refusal": "timed_out" if exc.timed_out else "denied",
+                },
+                directive=renewal_refused_directive(
+                    vendor=ctx_req.api_vendor or "",
+                    name=ctx_req.api_name or "",
+                    version=ctx_req.api_version or "",
+                    timed_out=exc.timed_out,
+                ),
+            ) from exc
         except PendingApprovalLimitError as exc:
             raise ApprovalPendingLimitError(
                 f"Agent '{identity.sub}' already has {exc.pending} executions pending "
@@ -1400,11 +1618,17 @@ async def _handle_hold(
             # agent row then, so every approval event names the agent alike.
             name = identity.actor_name or await held_agent_name(session, identity.sub)
             agent = summary_label(name, identity.sub)
+            summary = f"Agent {agent} wants to {ctx_req.method} {summary_text(path)}"
+            if ended is not None:
+                summary = (
+                    f"Agent {agent}'s access to {ctx_req.api_vendor} has ended; it asks for "
+                    f"access to be re-granted for {ctx_req.method} {summary_text(path)}"
+                )
             await emit_event_best_effort(
                 session,
                 type=EventType.EXECUTION_APPROVAL_REQUESTED,
                 severity=EventSeverity.WARNING,
-                summary=f"Agent {agent} wants to {ctx_req.method} {summary_text(path)}",
+                summary=summary,
                 requires_action=True,
                 trace_id=valid_trace_id_or_none(ctx_req.trace_id),
                 execution_id=execution_id,
@@ -1422,6 +1646,15 @@ async def _handle_hold(
                     "api_version": ctx_req.api_version,
                     "review_url": review_url,
                     "expires_at": hold.expires_at.isoformat(),
+                    "kind": kind.value,
+                    **(
+                        {
+                            "credential_id": credential_id,
+                            "expired_reason": ended.extra.get("expired_reason"),
+                        }
+                        if ended is not None
+                        else {}
+                    ),
                 },
             )
 
@@ -1431,6 +1664,7 @@ async def _handle_hold(
         job_id=hold.job_id,
         joined=hold.joined,
         method=ctx_req.method,
+        kind=kind.value,
     )
     base = ctx.config.broker.jobs_api_base_url or ""
     held = f"{base}/executions/holds/{hold.approval_id}"
@@ -1441,10 +1675,21 @@ async def _handle_hold(
         agent_directive=held_execution_directive(
             held_execution_id=hold.approval_id,
             review_url=review_url,
-            instruction=HELD_AGENT_DIRECTIVE,
+            # A call held because access ended asks for renewal; a retry joining a
+            # call the agent already explained is not asked again.
+            instruction=(
+                GRANT_RENEWAL_AGENT_DIRECTIVE
+                if ended is not None
+                else HELD_EXPLAINED_AGENT_DIRECTIVE
+                if hold.explained
+                else HELD_AGENT_DIRECTIVE
+            ),
         ),
         links=HeldExecutionAcceptedLinks(
-            self_link=held, result=f"{held}/result", withdraw=f"{held}:withdraw"
+            self_link=held,
+            result=f"{held}/result",
+            withdraw=f"{held}:withdraw",
+            explain=None if hold.explained else f"{held}:explain",
         ),
     )
     return Response(
@@ -1466,6 +1711,7 @@ async def _handle_async(
     *,
     selected_credential_id: str | None = None,
     allowed_credential_ids: list[str] | None = None,
+    cookie_scope: str | None = None,
 ) -> Response:
     """Enqueue an async (202) execution. The worker shares the same pipeline.
 
@@ -1492,6 +1738,7 @@ async def _handle_async(
             ctx,
             upstream_url=ctx_req.upstream_url,
             server_variables_unresolved=ctx_req.server_variables_unresolved,
+            scope_key=cookie_scope,
         ),
         identity=identity,
         auth_token_sha256=token_sha256,

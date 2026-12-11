@@ -78,25 +78,50 @@ def _is_loopback_host(hostname: str | None) -> bool:
         return False
 
 
-def resolve_broker_target(broker_url: str) -> tuple[str, str]:
-    """Resolve the broker scheme/host from ``server.mcp.broker_url``.
+def _malformed_broker_url(broker_url: str, reason: str) -> ToolError:
+    return ToolError(
+        CODE_RESOLVE_FAILED,
+        f"server.mcp.broker_url is malformed ({broker_url!r}): {reason}",
+        actionable="Ask your operator to set server.mcp.broker_url to the broker's "
+        "HTTP(S) base URL, e.g. https://<broker-host>:<port> (or http://127.0.0.1:8100 "
+        "for a local install).",
+    )
 
-    The two Go fail-closed guards port unchanged (``resolveMCPBrokerTarget``
-    M2 + ``BuildRequest`` SEC-1): a malformed URL errors rather than silently
-    dialing a default, and plaintext ``http`` is refused for a non-loopback
-    host — the caller's bearer rides this hop.
+
+def resolve_broker_target(broker_url: str) -> tuple[str, str]:
+    """Resolve the broker scheme and authority (+ path prefix) from ``server.mcp.broker_url``.
+
+    The Go fail-closed guards port unchanged (``resolveMCPBrokerTarget``
+    M2 + ``BuildRequest`` SEC-1): a malformed or non-HTTP(S) URL errors rather
+    than dialing an unsupported transport or default, plaintext ``http`` is
+    refused for a non-loopback host (the caller's bearer rides this hop), and
+    any non-empty reverse-proxy path prefix on ``broker_url`` is preserved
+    without trailing slashes.
     """
     parts = urlsplit(broker_url)
-    if not parts.scheme or not parts.netloc:
-        raise ToolError(
-            CODE_RESOLVE_FAILED,
-            f"server.mcp.broker_url is malformed ({broker_url!r}): "
-            "it must be an absolute URL with a scheme and host",
-            actionable="Ask your operator to set server.mcp.broker_url to the broker's "
-            "base URL, e.g. https://<broker-host>:<port> (or http://127.0.0.1:8100 for "
-            "a local install).",
-        )
-    if parts.scheme != "https" and not _is_loopback_host(parts.hostname):
+    scheme = parts.scheme.lower()
+    if not scheme or not parts.netloc:
+        raise _malformed_broker_url(broker_url, "it must be an absolute URL with a scheme and host")
+    if scheme not in ("http", "https"):
+        raise _malformed_broker_url(broker_url, "scheme must be 'http' or 'https'")
+    if parts.username is not None or parts.password is not None:
+        raise _malformed_broker_url(broker_url, "credentials in the URL are not supported")
+    if parts.query or parts.fragment:
+        raise _malformed_broker_url(broker_url, "query and fragment components are not allowed")
+    try:
+        port = parts.port
+    except ValueError:
+        raise _malformed_broker_url(broker_url, "port must be an integer in 1..65535") from None
+    if not parts.hostname or (port is not None and not (1 <= port <= 65535)):
+        raise _malformed_broker_url(broker_url, "host and valid port (1..65535) are required")
+    base_path = parts.path.rstrip("/")
+    if base_path:
+        segments = base_path.split("/")[1:]
+        if any(seg in ("", ".", "..") for seg in segments):
+            raise _malformed_broker_url(
+                broker_url, "path prefix must not contain empty or dot segments"
+            )
+    if scheme != "https" and not _is_loopback_host(parts.hostname):
         raise ToolError(
             CODE_TRANSPORT_ERROR,
             f"refusing to send the caller's bearer over plaintext to the non-loopback "
@@ -104,7 +129,7 @@ def resolve_broker_target(broker_url: str) -> tuple[str, str]:
             actionable="Use an https broker URL, or a loopback (127.0.0.1/localhost) "
             "http broker for local installs.",
         )
-    return parts.scheme, parts.netloc
+    return scheme, f"{parts.netloc}{base_path}"
 
 
 def parse_method_path(target: str) -> tuple[str, str]:
@@ -169,11 +194,28 @@ def build_upstream_url(
     return upstream
 
 
-def broker_request_url(scheme: str, host: str, upstream: str, *, broker_relative: bool) -> str:
-    """Address the broker as the catch-all proxy (Go: ``BuildRequest``)."""
+def broker_request_url(
+    scheme: str,
+    host: str,
+    upstream: str,
+    *,
+    broker_relative: bool,
+    base_path: str = "",
+) -> str:
+    """Address the broker as the catch-all proxy (Go: ``BuildRequest``).
+
+    ``host`` may carry a normalized ``/prefix`` from :func:`resolve_broker_target`
+    (or an explicit ``base_path``); trailing slashes are stripped so reverse-proxy
+    prefixes prepend cleanly without double slashes.
+    """
+    authority = host.rstrip("/")
+    prefix = base_path.strip("/")
+    if prefix:
+        authority = f"{authority}/{prefix}"
     if broker_relative:
-        return f"{scheme}://{host}{upstream}"
-    return f"{scheme}://{host}/{upstream}"
+        rel = upstream if upstream.startswith("/") else f"/{upstream}"
+        return f"{scheme}://{authority}{rel}"
+    return f"{scheme}://{authority}/{upstream.lstrip('/')}"
 
 
 def _error_origin(headers: httpx.Headers) -> str:
@@ -597,8 +639,8 @@ def classify_denial(status: int, headers: httpx.Headers, body: bytes) -> ToolErr
 #: Everything else — ``action_denied`` (a permission rule forbids the op;
 #: connecting a fresh credential must NOT be taught as a way around it),
 #: ``credential_identity_mismatch`` (an operator fixes the credential),
-#: ``credential_binding_suspended`` (only the operator resumes the binding;
-#: a new connect is refused),
+#: ``credential_binding_suspended`` and ``credential_binding_expired`` (only
+#: the operator resumes or renews the binding; a new connect is refused),
 #: ``credential_undecryptable`` (operator re-adds it), and any unknown type —
 #: keeps ``whoami``.
 _PROVISIONING_PROBLEM_TYPES = frozenset(
@@ -728,6 +770,18 @@ def _synthesized_denial_hint(status: int, problem_type: str) -> str:
             "operator approves the approval_url); if a credential already serves it, ask "
             "your operator to bind you to it (dashboard) — binding is always a human "
             "action."
+        )
+    # A suspended or expired binding is the operator's to lift: a new connect
+    # is refused, and a rule change would not bring the binding back.
+    if problem_type == "credential_binding_suspended":
+        return (
+            "Your operator suspended your access to this API. Do not connect a new credential; "
+            "ask your operator to resume it."
+        )
+    if problem_type == "credential_binding_expired":
+        return (
+            "Your access to this API has expired. Do not connect a new credential; "
+            "ask your operator to renew it."
         )
     if status == 403:
         return (

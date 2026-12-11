@@ -22,7 +22,11 @@
  * Registered additively in src/mocks/handlers.ts.
  */
 import { http, HttpResponse } from 'msw';
-import { SERVICE_ACCOUNT_SUCCESSOR_REGISTRAR } from '@/shared/lib';
+import {
+	isoDurationOrNull,
+	isoDurationSeconds,
+	SERVICE_ACCOUNT_SUCCESSOR_REGISTRAR,
+} from '@/shared/lib';
 import { CredentialType, type Credential } from '@/shared/credentials/api';
 import {
 	findMockCredential,
@@ -174,6 +178,30 @@ interface CredentialBindingRow {
 	suspended: boolean;
 	rule_set_id: string | null;
 	bound_at: string;
+	/** When the binding stops authorizing calls; null = never. */
+	expires_at?: string | null;
+	/** What `:renew` grants, in seconds; null = a renewal cannot extend the end date. */
+	renewal_period?: number | null;
+	/** Idle limit in seconds; null = none. */
+	max_idle_period?: number | null;
+	/** Whether the owner is warned before it ends (its end date or idle limit). */
+	idle_warning?: boolean;
+	/** What a call gets once it has ended: `hold` (the default) or `refuse`. */
+	after_expiry?: 'hold' | 'refuse';
+	/** Use count (1 = single use) and the uses left; null = unlimited. */
+	max_quota?: number | null;
+	quota_remaining?: number | null;
+	/** When it was granted or last renewed (restarts the idle clock). */
+	renewed_at?: string | null;
+	/** When the agent last attempted a call through the credential; null = never. */
+	last_attempted_use_at: string | null;
+	/** Per-API last use; derived from `last_attempted_use_at` and `serves` when absent. */
+	last_used_by_api?: Array<{
+		api_vendor: string;
+		api_name: string | null;
+		api_version?: string | null;
+		last_used_at: string;
+	}>;
 	serves: Array<{ api_vendor: string; api_name?: string | null; api_version?: string | null }>;
 	permissions: BindingRule[];
 	/** The credential's granted OAuth scopes; null (the default) for a non-OAuth one. */
@@ -197,6 +225,9 @@ function seedBinding(
 		suspended: false,
 		rule_set_id: null,
 		bound_at: now(-30),
+		// What a renewal grants: a seeded binding can be renewed unless a test clears this.
+		renewal_period: 30 * 86_400,
+		last_attempted_use_at: null,
 		serves: [],
 		permissions: [],
 		...over,
@@ -210,6 +241,64 @@ export function seedCredentialBindings(
 	>,
 ): void {
 	for (const over of rows) credentialBindings.push(seedBinding(over));
+}
+
+/** Set or clear a seeded binding's end date (tests: an expiring or expired binding). */
+export function setCredentialBindingExpiry(
+	agentId: string,
+	credentialId: string,
+	expiresAt: string | null,
+): void {
+	const row = credentialBindings.find(
+		(b) => b.agent_id === agentId && b.credential_id === credentialId,
+	);
+	if (!row) throw new Error(`No seeded binding for ${agentId} × ${credentialId}`);
+	row.expires_at = expiresAt;
+}
+
+/**
+ * Re-grant an ended binding as approving a renewal hold does: the policy it
+ * carries replaces the binding's (a limit left out sets none, except the end
+ * date, which runs again for as long as it was granted for), the idle clock
+ * restarts and the uses are restored. A binding that isn't seeded is left alone.
+ */
+export function regrantCredentialBinding(
+	agentId: string,
+	credentialId: string,
+	renewal: {
+		expires_at?: string | null;
+		max_idle_period?: string | null;
+		idle_warning?: boolean;
+		max_quota?: number | null;
+		after_expiry?: 'hold' | 'refuse' | null;
+	},
+): void {
+	const row = credentialBindings.find(
+		(b) => b.agent_id === agentId && b.credential_id === credentialId,
+	);
+	if (!row) return;
+	// As the binding's renew endpoint reads it: each field sent is set, each left out kept.
+	if ('expires_at' in renewal) row.expires_at = renewal.expires_at ?? null;
+	if ('max_idle_period' in renewal) {
+		row.max_idle_period = isoDurationSeconds(renewal.max_idle_period ?? null);
+	}
+	if (renewal.idle_warning != null) row.idle_warning = renewal.idle_warning;
+	if ('max_quota' in renewal) row.max_quota = renewal.max_quota ?? null;
+	if (renewal.after_expiry) row.after_expiry = renewal.after_expiry;
+	row.quota_remaining = row.max_quota;
+	row.renewed_at = now();
+}
+
+/** Test-only: replace one seeded binding's rules. */
+export function setBindingPermissions(
+	agentId: string,
+	credentialId: string,
+	rules: BindingRule[],
+): void {
+	const row = credentialBindings.find(
+		(b) => b.agent_id === agentId && b.credential_id === credentialId,
+	);
+	if (row) row.permissions = rules;
 }
 
 /** One shared permission rule set (`RuleSetResponse` minus `binding_count`,
@@ -277,10 +366,162 @@ function bindingWriteRefusal(credentialId: string) {
 	return problemJson(404, 'credential_not_found', `Credential ${credentialId} not found.`);
 }
 
-/** Wire projection of a binding row (strips the mock-internal rule list). */
+/**
+ * Wire projection of a binding row (strips the mock-internal rule list): a
+ * binding as `GET /agents/{id}/credentials` returns it. The backend enriches
+ * every binding from its credential: the credential's name, and exactly ONE
+ * served entry — the credential's own stored scope (a wildcard axis is null).
+ * The UI fans that one entry out to a tile per covered API. A row whose
+ * credential isn't in the store keeps its seeded `serves`.
+ */
 function bindingJson(row: CredentialBindingRow) {
 	const { permissions: _permissions, ...wire } = row;
-	return wire;
+	// A row seeded with nothing served is the unenriched shape a surface that
+	// can't reach the control DB returns; it stays as seeded.
+	const credential = row.serves.length > 0 ? findMockCredential(row.credential_id) : undefined;
+	const enriched = credential
+		? {
+				...wire,
+				name: credential.name,
+				serves: [
+					{
+						api_vendor: credential.api.vendor,
+						api_name: credential.api.name || null,
+						api_version: credential.api.version || null,
+					},
+				],
+			}
+		: wire;
+	// Unless the row seeds its own, one per-API entry per served API, all at the
+	// binding's last use.
+	const last_used_by_api =
+		row.last_used_by_api ??
+		(row.last_attempted_use_at
+			? row.serves.map((s) => ({
+					api_vendor: s.api_vendor,
+					api_name: s.api_name ?? null,
+					api_version: s.api_version,
+					last_used_at: row.last_attempted_use_at,
+				}))
+			: []);
+	return { ...enriched, ...bindingExpiryJson(row), last_used_by_api };
+}
+
+/** A binding's end date and whether it has passed, as every binding read reports them. */
+function bindingExpiryJson(row: CredentialBindingRow): {
+	expires_at: string | null;
+	expired: boolean;
+	expired_reason: 'end_date' | 'idle' | 'uses' | null;
+	renewal_period: string | null;
+	max_idle_period: string | null;
+	idle_expires_at: string | null;
+	renewed_at: string | null;
+	idle_warning: boolean;
+	after_expiry: 'hold' | 'refuse';
+	max_quota: number | null;
+	quota_remaining: number | null;
+} {
+	const expiresAt = row.expires_at ?? null;
+	const limit = row.max_idle_period ?? null;
+	// The idle clock: the later of the last use and the last grant or renewal.
+	const start = Math.max(
+		...[row.last_attempted_use_at, row.renewed_at ?? row.bound_at]
+			.filter((t): t is string => Boolean(t))
+			.map((t) => Date.parse(t)),
+	);
+	const idleEnd = limit != null && Number.isFinite(start) ? start + limit * 1000 : null;
+	const now = Date.now();
+	const endedByDate = expiresAt != null && Date.parse(expiresAt) <= now;
+	const endedByIdle = idleEnd != null && idleEnd <= now;
+	const maxQuota = row.max_quota ?? null;
+	const usedUp = maxQuota != null && (row.quota_remaining ?? 0) <= 0;
+	return {
+		expires_at: expiresAt,
+		expired: endedByDate || endedByIdle || usedUp,
+		expired_reason:
+			usedUp && !endedByDate && !endedByIdle
+				? 'uses'
+				: endedByIdle
+					? endedByDate && Date.parse(expiresAt!) < idleEnd!
+						? 'end_date'
+						: 'idle'
+					: endedByDate
+						? 'end_date'
+						: null,
+		renewal_period: isoDurationOrNull(row.renewal_period ?? null),
+		max_idle_period: isoDurationOrNull(limit),
+		idle_expires_at: idleEnd != null ? new Date(idleEnd).toISOString() : null,
+		renewed_at: row.renewed_at ?? null,
+		idle_warning: row.idle_warning ?? false,
+		after_expiry: row.after_expiry ?? 'hold',
+		max_quota: maxQuota,
+		quota_remaining: maxQuota != null ? (row.quota_remaining ?? 0) : null,
+	};
+}
+
+/** `GET /agents/credentials:policy`: the org's grant limits (none, as in open source). */
+const NO_MOCK_GRANT_LIMITS = {
+	expires_in: { default: null, max: null },
+	idle_period: { default: null, max: null },
+	single_use_by_default: false,
+};
+let mockGrantLimits: typeof NO_MOCK_GRANT_LIMITS | Record<string, unknown> = NO_MOCK_GRANT_LIMITS;
+
+/** Set the org's grant limits the mock reports; `null` restores none. */
+export function setMockGrantLimits(limits: Record<string, unknown> | null): void {
+	mockGrantLimits = limits ? { ...NO_MOCK_GRANT_LIMITS, ...limits } : NO_MOCK_GRANT_LIMITS;
+}
+
+const IDLE_WARNING_WINDOW_MS = 48 * 3_600_000;
+const IDLE_WARNING_MIN_S = 4 * 86_400;
+
+/**
+ * `GET /agents/credentials:ending-soon`: bindings with the warning on, still
+ * holding, whose end date (granted for 4 days or more) or idle deadline (an
+ * idle limit of 4 days or more) falls in the next 48 hours — the nearer as
+ * `ends_at` / `ending` — soonest first.
+ */
+function bindingsEndingSoon(): unknown[] {
+	const now = Date.now();
+	const inWindow = (at: number): boolean => at > now && at <= now + IDLE_WARNING_WINDOW_MS;
+	return credentialBindings
+		.filter((row) => row.idle_warning && !row.suspended)
+		.flatMap((row) => {
+			const policy = bindingExpiryJson(row);
+			if (policy.expired) return [];
+			const due: { at: number; ending: 'end_date' | 'idle' }[] = [];
+			if ((row.max_idle_period ?? 0) >= IDLE_WARNING_MIN_S && policy.idle_expires_at) {
+				const at = Date.parse(policy.idle_expires_at);
+				if (inWindow(at)) due.push({ at, ending: 'idle' });
+			}
+			if (policy.expires_at) {
+				const at = Date.parse(policy.expires_at);
+				const granted = Date.parse(row.renewed_at ?? row.bound_at);
+				if (inWindow(at) && at - granted >= IDLE_WARNING_MIN_S * 1000)
+					due.push({ at, ending: 'end_date' });
+			}
+			if (due.length === 0) return [];
+			const soonest = due.reduce((a, b) => (b.at < a.at ? b : a));
+			return [{ row, soonest }];
+		})
+		.sort((a, b) => a.soonest.at - b.soonest.at)
+		.map(({ row, soonest }) => ({
+			...bindingJson(row),
+			agent_name: agents.find((a) => a.id === row.agent_id)?.name ?? row.agent_id,
+			ends_at: new Date(soonest.at).toISOString(),
+			ending: soonest.ending,
+		}));
+}
+
+/** The 422 a binding write gets for an end date that is not in the future. */
+function pastExpiryError(expiresAt: unknown): Response | null {
+	if (expiresAt == null) return null;
+	const ms = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+	if (!Number.isNaN(ms) && ms > Date.now()) return null;
+	return HttpResponse.json(
+		{ detail: [{ loc: ['body', 'expires_at'], msg: 'expires_at must be in the future' }] },
+		{ status: 422 },
+	);
 }
 
 /**
@@ -478,6 +719,29 @@ export function selfRegisterAgent(
 	return id;
 }
 
+/** The other admin a spec's out-of-band decision is attributed to. */
+export const OTHER_ADMIN = 'usr_00000000000000000000other';
+
+/**
+ * Specs: another admin's decision on a pending agent — the bell, a second
+ * browser — made in the store, with no request from the page under test.
+ * Approval grants the default permissions, as `:approve` does.
+ */
+export function decideAgentElsewhere(id: string, decision: 'approve' | 'deny'): void {
+	const row = agents.find((a) => a.id === id);
+	if (row?.status !== 'pending') return;
+	if (decision === 'approve') {
+		row.status = 'active';
+		row.approved_by = OTHER_ADMIN;
+		row.approved_at = now();
+		if ((actorPermissions[row.id] ?? []).length === 0)
+			actorPermissions[row.id] = [...DEFAULT_AGENT_PERMISSIONS];
+	} else {
+		row.status = 'rejected';
+		row.denied_by = OTHER_ADMIN;
+	}
+}
+
 /**
  * Mocked dev only, opt-in (the dev seed, plus `localStorage['agents.devBigFleet'] = '1'`):
  * grow the seed to a 38-agent fleet with the near-identical names a real one
@@ -648,6 +912,16 @@ export function resetAgentsStore(): void {
 			agent_id: 'agnt_active_1',
 			credential_id: 'cred_slack_1',
 			name: 'Slack bot token',
+			last_attempted_use_at: now(-12),
+			// Execution records name the resolved API, never the wildcard.
+			last_used_by_api: [
+				{
+					api_vendor: 'slack.com',
+					api_name: 'web-api',
+					api_version: '1.0.0',
+					last_used_at: now(-12),
+				},
+			],
 			serves: [{ api_vendor: 'slack.com', api_name: null, api_version: null }],
 			permissions: [
 				{ effect: 'allow', match_mode: 'prefix', methods: ['POST'], path: '/chat.' },
@@ -658,6 +932,16 @@ export function resetAgentsStore(): void {
 			credential_id: 'cred_github_1',
 			name: 'GitHub PAT',
 			suspended: true,
+			// Idle for weeks: the kind of access the "last used" view surfaces.
+			last_attempted_use_at: now(-60 * 24 * 23),
+			last_used_by_api: [
+				{
+					api_vendor: 'github',
+					api_name: 'github-api',
+					api_version: '1.0.0',
+					last_used_at: now(-60 * 24 * 23),
+				},
+			],
 			serves: [{ api_vendor: 'github', api_name: null, api_version: null }],
 		}),
 	];
@@ -732,7 +1016,7 @@ export function installDevFleet(): void {
 			credential_id: 'cred_slack_2',
 			name: 'Slack notify token',
 			type: CredentialType.BEARER_TOKEN,
-			api: { vendor: 'slack.com', name: 'default', version: '1.0.0' },
+			api: { vendor: 'slack.com', name: 'web-api', version: '1.0.0' },
 			catalog_api_id: 'slack.com',
 			details: { hint: '••••xoxb2' },
 			created_at: now(-150),
@@ -948,7 +1232,7 @@ export function installDevFleet(): void {
 			credential_id: 'cred_github_2',
 			name: 'GitHub',
 			type: CredentialType.BEARER_TOKEN,
-			api: { vendor: 'github', name: 'github-api', version: '1.0.0' },
+			api: { vendor: 'github', name: 'github-api', version: '' },
 			details: { hint: '••••ghp2' },
 			created_at: now(-103),
 		},
@@ -1006,6 +1290,65 @@ export function installDevFleet(): void {
 		serves: [{ api_vendor: 'github', api_name: null, api_version: null }],
 		permissions: [],
 	});
+
+	// 21 — one VENDOR-WIDE credential (no API name) serving two imported APIs of
+	// one vendor: Archive and Article Search. Its one rule list is shared by
+	// both; the rule names an Archive action, so Article Search's panel must name
+	// it as Archive's, not as missing. The two APIs come from the workspace
+	// module's dev seed (`installDevNytApis`).
+	seedMockCredentials([
+		{
+			...staticCred,
+			credential_id: 'cred_nyt_vendor',
+			name: 'NY Times key',
+			type: CredentialType.API_KEY,
+			api: { vendor: 'nytimes-com', name: '', version: '' },
+			details: { location: 'query', field_name: 'api-key', hint: '••••a1b2' },
+			created_at: now(-60),
+		},
+	]);
+	bind({
+		credential_id: 'cred_nyt_vendor',
+		name: 'NY Times key',
+		serves: [{ api_vendor: 'nytimes-com', api_name: null, api_version: null }],
+		permissions: [{ effect: 'require-approval', operations: ['archive'] }],
+	});
+
+	// An adhook.io key not bound yet, so Add APIs → adhook.io goes straight to
+	// ② Access (its operations mostly lack summaries: see `installDevAdhookApi`).
+	seedMockCredentials([
+		{
+			...staticCred,
+			credential_id: 'cred_adhook_1',
+			name: 'adhook.io key',
+			type: CredentialType.BEARER_TOKEN,
+			api: { vendor: 'adhook-io', name: 'main', version: '' },
+			details: { hint: '••••adhk' },
+			created_at: now(-50),
+		},
+	]);
+
+	// An archived agent that still holds a binding: its Manage access is view only.
+	const ARCHIVED_ID = 'agnt_fleet_retired';
+	agents.push(
+		seedAgent({
+			id: ARCHIVED_ID,
+			name: 'retired-ops-agent',
+			description: 'Archived; its bindings stay readable.',
+			status: 'archived',
+			created_at: now(-400),
+		}),
+	);
+	credentialBindings.push(
+		seedBinding({
+			agent_id: ARCHIVED_ID,
+			credential_id: 'cred_slack_1',
+			name: 'Slack bot token',
+			bound_at: now(-380),
+			serves: [{ api_vendor: 'slack.com', api_name: 'web-api', api_version: '1.0.0' }],
+			permissions: [allow('/chat.')],
+		}),
+	);
 }
 
 /**
@@ -1655,6 +1998,12 @@ export const agentsHandlers = [
 
 	// ---- Agents ----
 	http.get('/agents', ({ request }) => paginate(agents, new URL(request.url))),
+	// Before `/agents/:id`, which would otherwise take these custom methods as ids.
+	http.get('/agents/credentials\\:policy', () => HttpResponse.json(mockGrantLimits)),
+	// (`credentials:ending-soon` likewise.)
+	http.get('/agents/credentials\\:ending-soon', () =>
+		HttpResponse.json({ data: bindingsEndingSoon() }),
+	),
 	http.get('/agents/:id', ({ params }) => {
 		const row = agents.find((a) => a.id === params.id);
 		return row ? HttpResponse.json(row) : new HttpResponse(null, { status: 404 });
@@ -1730,6 +2079,9 @@ export const agentsHandlers = [
 			name: body.name ?? 'unnamed',
 			description: body.description ?? null,
 			status: 'active',
+			// `AgentService.create` stores the caller as owner and registrar — never "self".
+			owner_id: ADMIN,
+			registered_by: ADMIN,
 			created_at: now(),
 		});
 		agents.unshift(row);
@@ -1924,7 +2276,29 @@ export const agentsHandlers = [
 	http.post('/agents/:id/credentials', async ({ params, request }) => {
 		const agent = agents.find((a) => a.id === params.id);
 		if (!agent) return new HttpResponse(null, { status: 404 });
-		const body = (await request.json().catch(() => ({}))) as { credential_id?: string };
+		const body = (await request.json().catch(() => ({}))) as {
+			credential_id?: string;
+			expires_at?: string | null;
+			expires_in?: string | null;
+			renewal_period?: string | null;
+			max_idle_period?: string | null;
+			idle_warning?: boolean;
+			max_quota?: number | null;
+			after_expiry?: 'hold' | 'refuse';
+		};
+		const pastExpiry = pastExpiryError(body.expires_at);
+		if (pastExpiry) return pastExpiry;
+		// `expires_in` is the lifetime: the end date is now plus it, and so is each renewal.
+		const lifetime = isoDurationSeconds(body.expires_in ?? null);
+		const bindEnd =
+			lifetime != null ? new Date(Date.now() + lifetime * 1000).toISOString() : null;
+		const bindRenewal =
+			'renewal_period' in body
+				? isoDurationSeconds(body.renewal_period ?? null)
+				: (lifetime ??
+					(body.expires_at
+						? Math.max(1, Math.round((Date.parse(body.expires_at) - Date.now()) / 1000))
+						: null));
 		if (!body.credential_id) {
 			return HttpResponse.json(
 				{ detail: [{ loc: ['body', 'credential_id'], msg: 'Field required' }] },
@@ -1950,6 +2324,14 @@ export const agentsHandlers = [
 			agent_id: params.id as string,
 			credential_id: body.credential_id,
 			bound_at: now(),
+			expires_at: bindEnd ?? body.expires_at ?? null,
+			renewal_period: bindRenewal,
+			max_idle_period: isoDurationSeconds(body.max_idle_period),
+			idle_warning: body.idle_warning ?? false,
+			after_expiry: body.after_expiry ?? 'hold',
+			max_quota: body.max_quota ?? null,
+			quota_remaining: body.max_quota ?? null,
+			renewed_at: now(),
 			name: credential?.name ?? null,
 			serves: credential
 				? [
@@ -1981,6 +2363,87 @@ export const agentsHandlers = [
 		}
 		return new HttpResponse(null, { status: 204 });
 	}),
+	// Edit: change exactly the fields sent. Restarts nothing (that is `:renew`) and
+	// never touches `suspended`.
+	http.patch('/agents/:id/credentials/:cid', async ({ params, request }) => {
+		const row = credentialBindings.find(
+			(b) => b.agent_id === params.id && b.credential_id === params.cid,
+		);
+		if (!row) return new HttpResponse(null, { status: 404 });
+		const body = (await request.json().catch(() => ({}))) as {
+			expires_at?: string | null;
+			expires_in?: string | null;
+			renewal_period?: string | null;
+			max_idle_period?: string | null;
+			idle_warning?: boolean;
+			max_quota?: number | null;
+			quota_remaining?: number;
+			after_expiry?: 'hold' | 'refuse' | null;
+		};
+		if ('expires_at' in body) {
+			const pastExpiry = pastExpiryError(body.expires_at);
+			if (pastExpiry) return pastExpiry;
+			row.expires_at = body.expires_at ?? null;
+		}
+		if (body.expires_in) {
+			row.expires_at = new Date(
+				Date.now() + (isoDurationSeconds(body.expires_in) ?? 0) * 1000,
+			).toISOString();
+		}
+		if ('renewal_period' in body)
+			row.renewal_period = isoDurationSeconds(body.renewal_period ?? null);
+		if ('max_idle_period' in body)
+			row.max_idle_period = isoDurationSeconds(body.max_idle_period);
+		if (body.idle_warning !== undefined) row.idle_warning = body.idle_warning;
+		if (body.after_expiry) row.after_expiry = body.after_expiry;
+		if ('max_quota' in body) {
+			row.max_quota = body.max_quota ?? null;
+			// Uses left stay within the new count; none without one.
+			row.quota_remaining =
+				row.max_quota === null
+					? null
+					: Math.min(row.quota_remaining ?? row.max_quota, row.max_quota);
+		}
+		if (body.quota_remaining !== undefined) row.quota_remaining = body.quota_remaining;
+		return HttpResponse.json(bindingJson(row));
+	}),
+	// Renew: restart the grant (idle clock, uses, end date by the renewal period).
+	http.post('/agents/:id/credentials/:cid\\:renew', ({ params }) => {
+		const row = credentialBindings.find(
+			(b) => b.agent_id === params.id && b.credential_id === params.cid,
+		);
+		if (!row) return new HttpResponse(null, { status: 404 });
+		if (row.suspended) {
+			return HttpResponse.json(
+				{
+					type: 'credential_binding_suspended',
+					status: 409,
+					detail: 'The binding is suspended.',
+				},
+				{ status: 409 },
+			);
+		}
+		const period = row.renewal_period ?? null;
+		const passed = row.expires_at != null && Date.parse(row.expires_at) <= Date.now();
+		if (passed && period === null) {
+			return HttpResponse.json(
+				{
+					type: 'credential_binding_no_renewal_period',
+					status: 409,
+					detail: 'The binding has no renewal period to move its passed end date by.',
+				},
+				{ status: 409 },
+			);
+		}
+		if (row.expires_at != null && period !== null) {
+			row.expires_at = new Date(
+				Math.max(Date.parse(row.expires_at), Date.now() + period * 1000),
+			).toISOString();
+		}
+		row.quota_remaining = row.max_quota ?? null;
+		row.renewed_at = now();
+		return HttpResponse.json(bindingJson(row));
+	}),
 	http.post('/agents/:id/credentials/:cid\\:resume', ({ params }) => {
 		const row = credentialBindings.find(
 			(b) => b.agent_id === params.id && b.credential_id === params.cid,
@@ -2001,10 +2464,13 @@ export const agentsHandlers = [
 				return {
 					agent_id: b.agent_id,
 					agent_name: agent?.name ?? b.agent_id,
+					owner_id: agent?.owner_id ?? null,
 					bound_at: b.bound_at,
 					rule_set_id: b.rule_set_id,
 					status: agent?.status ?? 'active',
 					suspended: b.suspended,
+					...bindingExpiryJson(b),
+					last_attempted_use_at: b.last_attempted_use_at,
 				};
 			});
 		return HttpResponse.json({ data: rows, has_more: false, next_cursor: null });

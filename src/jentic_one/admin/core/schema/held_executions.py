@@ -29,7 +29,8 @@ class HeldExecution(AuditableMixin, AdminBase):
     only (no FK), the same precedent as ``execution_records.credential_id``.
     ``execution_id`` is set once the approved job runs and its
     ``execution_records`` row exists. The run outcome itself is the job's
-    status and ``job_results`` row, not duplicated here.
+    status and ``job_results`` row, not duplicated here. ``agent_reason`` is
+    the filing agent's explanation of the call, written once by ``:explain``.
     """
 
     __tablename__ = "held_executions"
@@ -45,6 +46,16 @@ class HeldExecution(AuditableMixin, AdminBase):
             unique=True,
             postgresql_where=text("state = 'pending'"),
             sqlite_where=text("state = 'pending'"),
+        ),
+        # One pending renewal per binding (D14): later calls get the 403 with
+        # the existing review link instead of a second hold.
+        Index(
+            "uq_held_executions_pending_renewal",
+            "agent_id",
+            "credential_id",
+            unique=True,
+            postgresql_where=text("state = 'pending' AND kind = 'grant_renewal'"),
+            sqlite_where=text("state = 'pending' AND kind = 'grant_renewal'"),
         ),
     )
 
@@ -74,9 +85,17 @@ class HeldExecution(AuditableMixin, AdminBase):
     state: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending", server_default=text("'pending'")
     )
+    # ``execution`` (a require-approval rule) or ``grant_renewal`` (an ended
+    # binding the owner may re-grant access); see ``HeldExecutionKind``.
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="execution", server_default=text("'execution'")
+    )
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     decided_by: Mapped[str | None] = mapped_column(String(30), nullable=True)
     decision_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # The filing agent's own account of why it made the call, already cleaned
+    # (``clean_agent_text``). Set at most once, while the call is pending.
+    agent_reason: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     execution_id: Mapped[str | None] = mapped_column(String(30), nullable=True)

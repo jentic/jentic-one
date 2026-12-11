@@ -13,9 +13,12 @@ import type { ApiKeyInfoResponse } from '../models/ApiKeyInfoResponse';
 import type { ApiKeyResponse } from '../models/ApiKeyResponse';
 import type { ClaimRequest } from '../models/ClaimRequest';
 import type { CredentialBindingListResponse } from '../models/CredentialBindingListResponse';
+import type { CredentialBindingPatchRequest } from '../models/CredentialBindingPatchRequest';
 import type { CredentialBindingResponse } from '../models/CredentialBindingResponse';
 import type { CredentialBindRequest } from '../models/CredentialBindRequest';
 import type { DenyRequest } from '../models/DenyRequest';
+import type { EndingSoonBindingListResponse } from '../models/EndingSoonBindingListResponse';
+import type { GrantPolicyLimitsResponse } from '../models/GrantPolicyLimitsResponse';
 import type { JwksUpdateRequest } from '../models/JwksUpdateRequest';
 import type { OAuthGrantListResponse } from '../models/OAuthGrantListResponse';
 import type { CancelablePromise } from '../core/CancelablePromise';
@@ -101,6 +104,61 @@ export class AgentsService {
             url: '/agents',
             body: requestBody,
             mediaType: 'application/json',
+            errors: {
+                400: `Bad Request`,
+                401: `Unauthorized`,
+                403: `Forbidden`,
+                422: `Unprocessable Entity`,
+                500: `Internal Server Error`,
+                503: `Service Unavailable`,
+            },
+        });
+    }
+    /**
+     * List credential bindings ending soon
+     * List bindings that will reach their end date or idle limit soon.
+     *
+     * Only bindings whose owner turned on the warning (`idle_warning`) and which
+     * have not been suspended or ended, where either the end date is within the
+     * next 48 hours (for a binding granted for 4 days or more) or the idle
+     * deadline (`idle_expires_at`) is (for an idle limit of 4 days or more).
+     * `ends_at` and `ending` give the nearer of the two. The same bindings get a
+     * `credential_grant.expiring` or `credential_grant.idle_expiring` event, once
+     * per end date or idle period. Soonest first. Scoped like the agents list: `org:admin` sees
+     * every agent's bindings, anyone else their own agents'.
+     * @returns EndingSoonBindingListResponse Successful Response
+     * @throws ApiError
+     */
+    public static listCredentialBindingsEndingSoon(): CancelablePromise<EndingSoonBindingListResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/agents/credentials:ending-soon',
+            errors: {
+                400: `Bad Request`,
+                401: `Unauthorized`,
+                403: `Forbidden`,
+                422: `Unprocessable Entity`,
+                500: `Internal Server Error`,
+                503: `Service Unavailable`,
+            },
+        });
+    }
+    /**
+     * Get the org's grant defaults and maximums
+     * The org's defaults and maximums for new credential grants.
+     *
+     * A default applies when a request creating a grant sets no
+     * policy; a maximum refuses (422 `grant_policy_limit_exceeded`) anything
+     * longer, or no limit at all, on every path that creates or renews one. The
+     * console preselects the defaults and disables choices above a maximum.
+     * Readable by any signed-in caller.
+     * @returns GrantPolicyLimitsResponse Successful Response
+     * @throws ApiError
+     */
+    public static getGrantPolicyLimits(): CancelablePromise<GrantPolicyLimitsResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/agents/credentials:policy',
             errors: {
                 400: `Bad Request`,
                 401: `Unauthorized`,
@@ -324,11 +382,12 @@ export class AgentsService {
      * List the credentials bound directly to an agent.
      *
      * Each binding names the credential, the API it serves, when it was bound,
-     * whether it is `suspended` (and why), and any attached permission
-     * `rule_set_id`. Credential secrets are never returned. Readable like
-     * `GET /agents/{agent_id}`: by the agent itself, its owner, `org:admin`, and a
-     * caller holding `agents:read` (implied by `agents:write`); 404 otherwise.
-     * The list is not paginated.
+     * whether it is `suspended` (and why), any attached permission
+     * `rule_set_id`, and `last_attempted_use_at`: when the agent last attempted a
+     * call through the credential (null if never). Credential secrets are never
+     * returned. Readable like `GET /agents/{agent_id}`: by the agent itself, its
+     * owner, `org:admin`, and a caller holding `agents:read` (implied by
+     * `agents:write`); 404 otherwise. The list is not paginated.
      * @returns CredentialBindingListResponse Successful Response
      * @throws ApiError
      */
@@ -367,7 +426,22 @@ export class AgentsService {
      * `org:admin`). A credential that does not exist or that the caller does
      * not own returns 404; binding the same credential twice returns 409
      * (`credential_binding_conflict`), and a credential managed by an extension
-     * returns 409 (`credential_managed`).
+     * returns 409 (`credential_managed`). An agent binding itself is refused with
+     * 409 while it holds a suspended (`credential_binding_suspended`) or expired
+     * (`credential_binding_expired`) binding for an API the credential also
+     * serves: only the operator lifts that cut-off, and a second binding would
+     * route around it (suspension is reported first). An optional `expires_in`
+     * (how long it lasts) or `expires_at` (future only, otherwise 422; not both)
+     * ends the binding then; omit both for a binding that never expires. The
+     * binding stores `renewal_period`, how long each `:renew` grants: `expires_in`
+     * by default, or the time from now to `expires_at`. An agent binding itself
+     * while it holds a live, limited binding for an API the credential also
+     * serves is held within it: a limit it leaves out takes the tighter of the
+     * existing one and the org default, and an end date or idle limit it sets
+     * looser than the existing one (or "none" beside one) is refused with 422
+     * (`grant_policy_limit_exceeded`). Beside a binding with a use count it is
+     * refused outright (422 on `max_quota`): a second binding's uses would add
+     * to it, so the agent asks its owner with a connection request instead.
      * Returns the new binding.
      * @returns CredentialBindingResponse Successful Response
      * @throws ApiError
@@ -398,7 +472,7 @@ export class AgentsService {
                 401: `Unauthorized`,
                 403: `Forbidden`,
                 404: `The agent is not visible to the caller (\`actor_not_found\`), or a credential that does not exist or that the caller does not own (\`credential_not_found\`)`,
-                409: `The same credential is already bound to this agent (\`credential_binding_conflict\`), or the credential is managed by an extension and cannot be bound (\`credential_managed\`)`,
+                409: `The same credential is already bound to this agent (\`credential_binding_conflict\`), the credential is managed by an extension and cannot be bound (\`credential_managed\`), or an agent binding itself already holds a suspended (\`credential_binding_suspended\`) or expired (\`credential_binding_expired\`) binding for an API the credential serves`,
                 422: `Unprocessable Entity`,
                 500: `Internal Server Error`,
                 503: `Service Unavailable`,
@@ -414,7 +488,7 @@ export class AgentsService {
      * `POST /agents/{agent_id}/credentials/{credential_id}:resume` restores it.
      * With `purge=true` the binding and its inline permission rules are deleted
      * outright, so a later re-bind starts from deny-all. An agent may suspend
-     * its own binding but not purge it. Both modes are audited. Returns 204; a
+     * its own binding but not purge it, even with `org:admin`. Both modes are audited. Returns 204; a
      * missing binding returns 404.
      * @returns void
      * @throws ApiError
@@ -451,8 +525,148 @@ export class AgentsService {
                 400: `Bad Request`,
                 401: `Unauthorized`,
                 403: `Forbidden`,
-                404: `The agent is not visible to the caller (\`actor_not_found\`), or a missing binding (\`credential_binding_not_found\`) — also returned when an agent tries to purge its own binding, which it may only suspend`,
+                404: `The agent is not visible to the caller (\`actor_not_found\`), or a missing binding (\`credential_binding_not_found\`) — also returned when an agent tries to purge its own binding, which it may only suspend (even with \`org:admin\`)`,
                 422: `Unprocessable Entity`,
+                500: `Internal Server Error`,
+                503: `Service Unavailable`,
+            },
+        });
+    }
+    /**
+     * Edit a credential binding's limits
+     * Change exactly the limits sent; restarting a grant is `:renew`.
+     *
+     * A field left out is never touched, capped or defaulted; `null` clears
+     * `expires_at`, `renewal_period`, `max_idle_period` and `max_quota` (clearing
+     * `max_quota` also clears `quota_remaining`). `expires_in` sets `expires_at` to
+     * now plus a lifetime (not with `expires_at`). `quota_remaining` sets the uses
+     * left (0 to `max_quota`). The org's maximums apply to the fields sent: an end
+     * date or `renewal_period` beyond `max_expires_in`, or clearing a limit the org
+     * requires, is 422 `grant_policy_limit_exceeded`.
+     *
+     * PATCH never changes `renewed_at`, the idle clock, `suspended` or
+     * `quota_remaining` (except to keep it within a lowered `max_quota`). A binding
+     * that is live afterwards returns 200, including when this write ends it (a
+     * shorter idle limit, `quota_remaining: 0`): cutting access short is allowed.
+     * A body that sets `expires_at`, `expires_in`, `max_idle_period`, `max_quota` or
+     * `quota_remaining` on an ended binding that stays ended is 409
+     * `credential_binding_still_expired` (`expired_reason` says which limit), and an
+     * empty body on an ended binding is the same 409, since nothing in it revives
+     * the binding: use `POST …:renew`. A body setting only `idle_warning`,
+     * `after_expiry` and/or `renewal_period` on an ended binding returns 200 with
+     * `expired: true`. Everything is checked and written in one transaction, so a
+     * refused PATCH writes nothing.
+     *
+     * It takes the same checks as `:resume`: the caller must own the credential (or
+     * hold `org:admin`) as well as see the agent. An agent cannot edit its own
+     * binding (403 `credential_binding_self_renewal`). A credential managed by an
+     * extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+     * broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
+     * broker may cache a denial until its binding-cache TTL elapses. Returns the
+     * binding.
+     * @returns CredentialBindingResponse Successful Response
+     * @throws ApiError
+     */
+    public static updateAgentCredentialBinding({
+        agentId,
+        credentialId,
+        requestBody,
+    }: {
+        /**
+         * ID of the agent.
+         */
+        agentId: string,
+        /**
+         * ID of the credential bound to the agent.
+         */
+        credentialId: string,
+        /**
+         * Request body for editing a credential binding: change exactly the fields sent.
+         *
+         * A field left out is never touched, capped or defaulted. Where a field is
+         * nullable, `null` clears it. PATCH never changes `renewed_at`, the idle clock,
+         * `suspended` or `quota_remaining` (except to keep it within a new `max_quota`):
+         * restarting a grant is `POST …:renew`. An empty body changes nothing, and is
+         * refused (409) when the binding has ended.
+         */
+        requestBody: CredentialBindingPatchRequest,
+    }): CancelablePromise<CredentialBindingResponse> {
+        return __request(OpenAPI, {
+            method: 'PATCH',
+            url: '/agents/{agent_id}/credentials/{credential_id}',
+            path: {
+                'agent_id': agentId,
+                'credential_id': credentialId,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                400: `Bad Request`,
+                401: `Unauthorized`,
+                403: `The caller is the agent itself (\`credential_binding_self_renewal\`, with a \`prompt_human\` directive), or lacks the permission`,
+                404: `No binding exists (\`credential_binding_not_found\`), the agent is not visible to the caller (\`actor_not_found\`), or the credential is not owned by the caller (\`credential_not_found\`)`,
+                409: `The binding has ended and the body would not revive it (\`credential_binding_still_expired\`; \`expired_reason\` names the limit still reached), or the credential is managed by an extension (\`credential_managed\`). Nothing is written.`,
+                422: `Unprocessable Entity`,
+                500: `Internal Server Error`,
+                503: `Service Unavailable`,
+            },
+        });
+    }
+    /**
+     * Renew a credential binding
+     * Restart a binding's grant: the one action that does. Takes no body.
+     *
+     * In one transaction: `renewed_at` becomes now (restarting the idle clock),
+     * `quota_remaining` is restored to `max_quota`, and, when `renewal_period` is
+     * set, `expires_at` becomes the later of its current value and now plus
+     * `renewal_period`. Renewing never shortens a grant, so a binding that a PATCH
+     * extended to 90 days keeps its 90 days. Calling it again is safe: each call
+     * restarts the grant from now.
+     *
+     * If the org has lowered `max_expires_in` below the binding's `renewal_period`,
+     * the renewal is refused (422 `grant_policy_limit_exceeded`) and nothing is
+     * written, rather than granting less than the period says: PATCH a shorter
+     * `renewal_period`, then renew.
+     *
+     * It never changes `suspended`: a suspended binding is 409
+     * `credential_binding_suspended` (use `:resume`), since a 200 would read as
+     * "works again" while the broker still refuses every call. A binding whose end
+     * date has passed and that has no `renewal_period` is 409
+     * `credential_binding_no_renewal_period`: PATCH `expires_at` or
+     * `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
+     * renew its own binding (403 `credential_binding_self_renewal`). A credential
+     * managed by an extension is 409 `credential_managed`, as for bind and
+     * `:resume`. Audited; broker caches are invalidated. Returns the binding.
+     * @returns CredentialBindingResponse Successful Response
+     * @throws ApiError
+     */
+    public static renewAgentCredentialBinding({
+        agentId,
+        credentialId,
+    }: {
+        /**
+         * ID of the agent.
+         */
+        agentId: string,
+        /**
+         * ID of the credential bound to the agent.
+         */
+        credentialId: string,
+    }): CancelablePromise<CredentialBindingResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/agents/{agent_id}/credentials/{credential_id}:renew',
+            path: {
+                'agent_id': agentId,
+                'credential_id': credentialId,
+            },
+            errors: {
+                400: `Bad Request`,
+                401: `Unauthorized`,
+                403: `The caller is the agent itself (\`credential_binding_self_renewal\`, with a \`prompt_human\` directive), or lacks the permission`,
+                404: `No binding exists (\`credential_binding_not_found\`), the agent is not visible to the caller (\`actor_not_found\`), or the credential is not owned by the caller (\`credential_not_found\`)`,
+                409: `The binding is suspended (\`credential_binding_suspended\`; use \`:resume\`), or its end date has passed and it has no \`renewal_period\` to move it by (\`credential_binding_no_renewal_period\`; PATCH \`expires_at\` or \`renewal_period\`), or the credential is managed by an extension (\`credential_managed\`). Nothing is written.`,
+                422: `The binding's \`renewal_period\` is longer than the org's current \`max_expires_in\` (\`grant_policy_limit_exceeded\`): PATCH a shorter \`renewal_period\`, then renew. Nothing is written.`,
                 500: `Internal Server Error`,
                 503: `Service Unavailable`,
             },
@@ -494,7 +708,7 @@ export class AgentsService {
                 400: `Bad Request`,
                 401: `Unauthorized`,
                 403: `Forbidden`,
-                404: `No binding exists (\`credential_binding_not_found\`), the agent is not visible to the caller (\`actor_not_found\`), or the credential is not owned by the caller — including an agent resuming its own binding (\`credential_not_found\`)`,
+                404: `No binding exists (\`credential_binding_not_found\`), the agent is not visible to the caller (\`actor_not_found\`), or the credential is not owned by the caller — including an agent resuming its own binding, even one holding \`org:admin\` (\`credential_not_found\`)`,
                 422: `Unprocessable Entity`,
                 500: `Internal Server Error`,
                 503: `Service Unavailable`,

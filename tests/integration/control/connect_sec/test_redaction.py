@@ -241,8 +241,9 @@ class _Lines(logging.Handler):
 async def served(env: Context, restore_logging: None) -> AsyncGenerator[tuple[str, _Lines], None]:
     """The integrations router behind a real uvicorn, logging as the app configures it.
 
-    The app's logging setup runs first, then uvicorn's own ``dictConfig``
-    (as in ``jentic_one.__main__``); access lines are collected after both.
+    The app's logging setup runs first, then uvicorn starts with
+    ``log_config=None`` (as in ``jentic_one.__main__``); access lines are
+    collected after both.
     """
     app_config: AppConfig = env.config.model_copy(
         update={"runtime": env.config.runtime.model_copy(update={"log_level": "INFO"})}
@@ -252,13 +253,16 @@ async def served(env: Context, restore_logging: None) -> AsyncGenerator[tuple[st
     # the app's processors after ``restore_logging`` (later tests capture logs).
     structlog.configure(cache_logger_on_first_use=False)
     port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(build_app(env, AGENT), host="127.0.0.1", port=port))
+    server = uvicorn.Server(
+        uvicorn.Config(build_app(env, AGENT), host="127.0.0.1", port=port, log_config=None)
+    )
     access = logging.getLogger("uvicorn.access")
     lines = _Lines()
     access.addHandler(lines)
     task = asyncio.create_task(server.serve())
-    while not server.started:
-        await asyncio.sleep(0.02)
+    async with asyncio.timeout(10):
+        while not server.started:
+            await asyncio.sleep(0.02)
     yield f"http://127.0.0.1:{port}", lines
     server.should_exit = True
     await task

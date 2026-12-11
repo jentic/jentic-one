@@ -1,7 +1,7 @@
 /**
- * Pending held executions, collapsed per agent — the one grouping the
- * attention inbox and the Agents page "Waiting for you" section share, so the
- * two never disagree on what an agent is waiting for.
+ * Pending held executions, collapsed per agent — the one grouping the bell,
+ * the rail's Inbox and the waiting card on an agent share, so they never
+ * disagree on what an agent is waiting for.
  */
 import type { HeldExecutionResponse } from '@/shared/api';
 import { usePermissionsKnown } from '@/shared/auth/useCanAccess';
@@ -40,6 +40,19 @@ export function groupApprovalsByAgent(
 /** "POST /v1/charges on api.stripe.com/payments" — what one held call does. */
 export function describeHeldCall(approval: HeldExecutionResponse): string {
 	return `${approval.method} ${approval.path} on ${approval.api_vendor}/${approval.api_name}`;
+}
+
+/** Whether the call is held because the agent's access ended, to re-grant access. */
+export function isRenewalHold(approval: HeldExecutionResponse): boolean {
+	return approval.kind === 'grant_renewal';
+}
+
+/** "access to api.stripe.com/payments re-granted", "access to 2 APIs re-granted" — a renewal group's headline. */
+export function summariseRenewals(approvals: readonly HeldExecutionResponse[]): string {
+	const apis = new Set(approvals.map((a) => `${a.api_vendor}/${a.api_name}`));
+	return apis.size === 1
+		? `access to ${[...apis][0]} re-granted`
+		: `access to ${apis.size} APIs re-granted`;
 }
 
 /** "a call to api.stripe.com/payments", "3 calls" — a group's headline. */

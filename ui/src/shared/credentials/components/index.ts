@@ -48,6 +48,24 @@ export { ApiPicker } from '@/shared/credentials/components/ApiPicker';
 export type { ApiPickerProps } from '@/shared/credentials/components/ApiPicker';
 export { AccessRulesStep } from '@/shared/credentials/components/AccessRulesStep';
 export type { AccessRulesStepProps } from '@/shared/credentials/components/AccessRulesStep';
+export {
+	BindingDurationField,
+	formatDurationEnd,
+} from '@/shared/credentials/components/BindingDurationField';
+export type { BindingDurationFieldProps } from '@/shared/credentials/components/BindingDurationField';
+export {
+	NoExpiryConfirmDialog,
+	useNoExpiryConfirm,
+} from '@/shared/credentials/components/NoExpiryConfirmDialog';
+export type { NoExpiryConfirmDialogProps } from '@/shared/credentials/components/NoExpiryConfirmDialog';
+export { RenewBindingControl } from '@/shared/credentials/components/RenewBindingControl';
+export { AccessEndFields } from '@/shared/credentials/components/AccessEndFields';
+export type { AccessEndFieldsProps } from '@/shared/credentials/components/AccessEndFields';
+export { IdleLimitField } from '@/shared/credentials/components/IdleLimitField';
+export type { IdleLimitFieldProps } from '@/shared/credentials/components/IdleLimitField';
+export { SingleUseField } from '@/shared/credentials/components/SingleUseField';
+export type { SingleUseFieldProps } from '@/shared/credentials/components/SingleUseField';
+export type { RenewBindingControlProps } from '@/shared/credentials/components/RenewBindingControl';
 export { RuleListEditor } from '@/shared/credentials/components/RuleListEditor';
 export {
 	MatchedRuleText,
@@ -58,11 +76,25 @@ export {
 export type { RuleRequestTesterProps } from '@/shared/credentials/components/RuleRequestTester';
 export {
 	OperationImpactPreview,
+	deniedText,
+	operationCountsText,
 	useAllowedOperationCount,
 } from '@/shared/credentials/components/OperationImpactPreview';
-export type { OpsApiReference } from '@/shared/credentials/components/OperationImpactPreview';
+export type {
+	OperationCounts,
+	OpsApiReference,
+} from '@/shared/credentials/components/OperationImpactPreview';
+export { ActionList } from '@/shared/credentials/components/ActionList';
+export type { ActionListProps } from '@/shared/credentials/components/ActionList';
+export { useActionCatalog } from '@/shared/credentials/components/useActionCatalog';
+export type { SiblingApiReference } from '@/shared/credentials/components/useActionCatalog';
 
 // Connect flow
 export { useConnectAfterCreate } from '@/shared/credentials/components/useConnectAfterCreate';
 export { useDeviceAwareConnect } from '@/shared/credentials/components/useDeviceAwareConnect';
 export type { ConnectedCredentialInfo } from '@/shared/credentials/components/VendorConnectFlow';
+export {
+	useUnappliedChoices,
+	type UnappliedChoices,
+	type UnappliedChoicesHost,
+} from '@/shared/credentials/components/UnappliedChoicesDialog';

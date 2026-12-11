@@ -77,6 +77,33 @@ class HeldExecutionAlreadyDecidedError(AdminServiceError):
     """Raised when a decide action targets a non-pending approval."""
 
 
+class HeldExecutionAlreadyExplainedError(AdminServiceError):
+    """Raised when the agent explains a held execution it has already explained."""
+
+    def __init__(self, approval_id: str) -> None:
+        super().__init__(f"Held execution '{approval_id}' is already explained")
+        self.approval_id = approval_id
+
+
+class HeldExecutionExplainForbiddenError(AdminServiceError):
+    """Raised when a caller who can see a held execution, but did not file it, explains it."""
+
+    def __init__(self, approval_id: str) -> None:
+        super().__init__(f"Only the agent that filed held execution '{approval_id}' can explain it")
+        self.approval_id = approval_id
+
+
+class HeldExecutionWithdrawForbiddenError(AdminServiceError):
+    """Raised when a caller who can see a held execution, but did not file it, withdraws it."""
+
+    def __init__(self, approval_id: str) -> None:
+        super().__init__(
+            f"Only the agent that filed held execution '{approval_id}' can withdraw it; "
+            "a reviewer denies it with :decide instead"
+        )
+        self.approval_id = approval_id
+
+
 class HeldExecutionJobNotHeldError(AdminServiceError):
     """Raised when a pending approval's job is no longer ``held``.
 
@@ -94,6 +121,34 @@ class HeldExecutionJobNotHeldError(AdminServiceError):
 
 class HeldExecutionForbiddenError(AdminServiceError):
     """Raised when a caller is not permitted to decide an approval (e.g. agent actor)."""
+
+
+class HeldExecutionRenewalForbiddenError(HeldExecutionForbiddenError):
+    """Raised when a reviewer who may not renew the binding approves a renewal hold."""
+
+
+class HeldExecutionRenewalInvalidError(AdminServiceError):
+    """Raised when a decision's ``renewal`` doesn't fit the hold.
+
+    Approving a ``grant_renewal`` hold needs the fresh policy; any other hold
+    takes none.
+    """
+
+
+class HeldExecutionRenewalConflictError(AdminServiceError):
+    """Raised when approving a renewal hold would leave the binding ended (or it is suspended).
+
+    Nothing was written and the hold stays pending, so the reviewer can change
+    the fresh limits and decide again.
+    """
+
+    def __init__(self, message: str, *, extensions: dict[str, object] | None = None) -> None:
+        super().__init__(message)
+        self.problem_extensions = extensions or {}
+
+
+class HeldExecutionRenewalUnavailableError(AdminServiceError):
+    """Raised when this process cannot renew bindings (no grant renewer installed)."""
 
 
 class HeldExecutionResultNotReadyError(AdminServiceError):

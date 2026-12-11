@@ -1148,6 +1148,8 @@ When several shared OAuth apps serve the vendor, the error lists them
 |---|---|---|---|---|
 | `--api` |  | `string` |  | registry API to connect a credential for, as vendor/name/version (instead of a vendor key) |
 | `--auth-type` |  | `string` |  | with --api: the declared scheme name or kind to use (api_key, bearer, basic, oauth2) when the spec declares several |
+| `--expires-in` |  | `string` |  | how long you need the access, e.g. 7d, 8h, 30m or P7D (the approver decides the actual end date) |
+| `--max-idle` |  | `string` |  | ask for the access to end once unused this long, e.g. 14d or P14D (1d to 999d; the approver decides) |
 | `--reason` |  | `string` |  | why you need this connection (shown to the approver; max 1024 chars) |
 | `--registration` |  | `string` |  | registration_id of the shared OAuth app to connect through, when several serve the vendor (your user picks it) |
 | `--rules` |  | `string` |  | permission rules you ask for on the binding, as a JSON list (the approver reviews them; a denial's suggested_rules fit as-is) |
@@ -1493,8 +1495,9 @@ jentic executions [flags]
 ```text
 executions follows your held executions: calls a permission rule held for
 a human to approve or deny. `jentic execute` prints a held call's
-held_execution_id; `jentic executions poll <held_execution_id>` collects
-its outcome.
+held_execution_id; `jentic executions explain <held_execution_id> <reason>`
+tells the reviewer why you made it, and `jentic executions poll
+<held_execution_id>` collects its outcome.
 ```
 
 Also accepts the [jentic global flags](#jentic-global-flags).
@@ -1504,6 +1507,7 @@ Also accepts the [jentic global flags](#jentic-global-flags).
 | Command | Description |
 |---|---|
 | [`jentic executions poll`](#jentic-executions-poll) | Collect a held execution's outcome, waiting up to --timeout |
+| [`jentic executions explain`](#jentic-executions-explain) | Tell the reviewer why a held call is needed |
 
 ##### jentic executions poll
 
@@ -1550,6 +1554,34 @@ Also accepts the [jentic global flags](#jentic-global-flags).
 jentic executions poll held_2mXk... --json
 jentic executions poll held_2mXk... --timeout 2m
 jentic executions poll held_2mXk... --timeout 0
+```
+
+##### jentic executions explain
+
+Tell the reviewer why a held call is needed
+
+```text
+jentic executions explain <held_execution_id> <reason> [flags]
+```
+
+```text
+explain sends the reviewer of a held call — one a permission rule held
+for human approval — your reason for making it, in a sentence or two.
+They see it next to the request, as your own claim. Only the agent that
+made the call can explain it, once, while it waits for a decision.
+
+Exit codes:
+  0 — the reason is recorded
+  1 — local/transport failure, or an empty reason
+  2 — an unknown held execution id, or a call already decided or explained
+```
+
+Also accepts the [jentic global flags](#jentic-global-flags).
+
+**Examples**
+
+```sh
+jentic executions explain held_2mXk... "Customer 4821 asked for a refund in ticket #88"
 ```
 
 #### jentic history

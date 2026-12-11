@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { HeldExecutionKind } from './HeldExecutionKind';
 import type { HeldExecutionLinksResponse } from './HeldExecutionLinksResponse';
 import type { HeldExecutionState } from './HeldExecutionState';
 /**
@@ -13,6 +14,10 @@ export type HeldExecutionResponse = {
      * The agent whose call was held.
      */
     agent_id: string;
+    /**
+     * Why the agent says it made the call, in its own words, sent with `:explain` after the call was held. Unverified; null when the agent gave no reason.
+     */
+    agent_reason?: (string | null);
     /**
      * Name of the API called.
      */
@@ -61,6 +66,10 @@ export type HeldExecutionResponse = {
      * Held execution id (`held_…`).
      */
     id: string;
+    /**
+     * Why the call is held: `execution` (a require-approval rule matched) or `grant_renewal` (the agent's binding to the credential has ended; approving re-grants its access first).
+     */
+    kind?: HeldExecutionKind;
     /**
      * The require-approval permission rule that held the call.
      */

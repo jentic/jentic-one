@@ -50,11 +50,14 @@ Two append-only records, both in the **admin database** (which is why
 
 - **Execution records** — one per brokered call: agent, operation, verdict,
   latency, and the credential used (by id — never the secret). In the UI
-  under **Monitor**; over the API via `GET /executions` — note this returns
-  records for the **whole instance** to any holder of `executions:read` (a
-  default agent scope); it is not scoped to the caller — and
-  `GET /monitoring/executions` + `GET /monitoring/usage`
-  (operator aggregates); from the CLI via `jentic history`.
+  under **Monitor**; over the API via `GET /executions` (requires
+  `executions:read`), which is **scoped to the caller** via
+  `build_access_filters` — non-admin users see executions for themselves and
+  agents they own, agents see their own `actor_id` rows, and `org:admin`
+  callers see records across the whole instance — and via
+  `GET /monitoring/executions` + `GET /monitoring/usage` (instance-wide
+  operator aggregates, gated behind `org:admin`); from the CLI via
+  `jentic history`.
 - **Audit entries** — one per admin/control-plane mutation: actor (type, id,
   session), action, target, timestamp, and trace id. Append-only by
   construction (the table carries no update column). Over the API via
@@ -83,7 +86,7 @@ qualitative one, not just an ordering:
 | Severity   | Meaning                                                              |
 | ---------- | --------------------------------------------------------------------- |
 | `info`     | Routine: a lifecycle step happened as intended (import completed, credential connected, agent registration approved). |
-| `warning`  | Needs attention soon; nothing has failed *yet* — an advisory, a denial, a credential approaching expiry (`credential.expiring_soon`, `broker.pbac_denied`, an unserved binding). |
+| `warning`  | Needs attention soon; nothing has failed *yet* — an advisory, a denial, a credential approaching expiry (`credential.expiring_soon`, `broker.pbac_denied`, an unserved binding, a binding about to reach its end date or idle limit: `credential_grant.expiring`, `credential_grant.idle_expiring`). |
 | `error`    | One thing failed (an execution, an import, a permanently dead-lettered job, an expired credential). |
 | `critical` | A failure *pattern* crossed an operator-configured threshold — not one failure but many of the same kind in a short window. |
 

@@ -40,7 +40,6 @@ import {
 	replaceAgentPermissions,
 	revokeAgentApiKey,
 	listAgentCredentialBindings,
-	bindCredentialToAgent,
 	unbindCredentialFromAgent,
 	resumeAgentCredentialBinding,
 	listAgentBindingPermissions,
@@ -448,37 +447,6 @@ export function usePrimeBindingPermissions(agentId: string | null) {
 }
 
 /**
- * Bind a credential to this agent with the wizard's chosen initial grant.
- * `rules: null` is the deliberate "start blocked" mode. `silent` suppresses the
- * toasts for callers that bind several credentials and report each themselves.
- */
-export function useBindAgentCredential(agentId: string | null, options?: { silent?: boolean }) {
-	const invalidate = useInvalidateCredentialBindingSurfaces(agentId);
-	const silent = options?.silent ?? false;
-	return useMutation<
-		CredentialBindingEntity,
-		Error,
-		{ credentialId: string; rules: PermissionRuleInput[] | null }
-	>({
-		mutationFn: ({ credentialId, rules }) => {
-			if (!agentId) {
-				return Promise.reject(
-					new Error('Cannot bind a credential before the agent loads.'),
-				);
-			}
-			return bindCredentialToAgent(agentId, credentialId, rules);
-		},
-		onSuccess: (_binding, { credentialId }) => {
-			invalidate(credentialId);
-			if (!silent) toast({ title: 'Credential bound', variant: 'success' });
-		},
-		onError: (e) => {
-			if (!silent) notifyError(e, 'Failed to bind the credential.');
-		},
-	});
-}
-
-/**
  * Unbind a credential from this agent. Default (`purge: false`) SUSPENDS the
  * binding — reversible, rules survive, `:resume` restores. `purge: true`
  * deletes the binding outright (the stronger, rule-destroying action).
@@ -669,7 +637,8 @@ export function useDetachAgentBindingRuleSet(agentId: string, credentialId: stri
 	});
 }
 
-/** Replace the full rule set on one direct binding (idempotent PUT). */
+/** Replace the full rule set on one direct binding (idempotent PUT). Manage
+ * access confirms a save inline, so only a failure toasts. */
 export function useReplaceAgentBindingPermissions(agentId: string, credentialId: string) {
 	const qc = useQueryClient();
 	return useMutation<BindingPermissionRule[], Error, PermissionRuleInput[]>({
@@ -682,7 +651,6 @@ export function useReplaceAgentBindingPermissions(agentId: string, credentialId:
 				queryKey: agentsKeys.bindingPermissions(agentId, credentialId),
 			});
 			qc.invalidateQueries({ queryKey: agentsKeys.credentialBindings(agentId) });
-			toast({ title: 'Permission rules saved', variant: 'success' });
 		},
 		onError: (e) => notifyError(e, 'Failed to save permission rules.'),
 	});

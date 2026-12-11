@@ -1,42 +1,40 @@
 /**
  * WaitingForYouSection — the Agents page's "Waiting for you" callout: agents
- * blocked until a human acts. Two kinds of wait share it:
+ * blocked until a human acts on a connect request — the agent asked to connect
+ * an account (`jentic connect`, MCP `request_connection`). Its Review links
+ * are the token-less `?approve=<sid>` address the backend relays to the agent,
+ * plus `?agent=` so the requesting agent is selected behind the dialog.
  *
- *   - a connect request — the agent asked to connect an account (`jentic
- *     connect`, MCP `request_connection`). Its Review links are the token-less
- *     `?approve=<sid>` address the backend relays to the agent, plus `?agent=`
- *     so the requesting agent is selected behind the dialog.
- *   - a held call — the agent's call matched an Ask rule and waits on its
- *     owner (or an org admin) to approve or deny it. Its Review links open the
- *     approval's review page, the address the broker returns as `review_url`.
+ * That link may never reach anyone, so the page reads the live state (open
+ * connect sessions) instead of relying on it. One row per agent (oldest
+ * first), with a Review link per request. Nothing waiting renders NOTHING; a
+ * caller who cannot approve (see `useCanApproveConnectRequests`) makes no
+ * request.
  *
- * Either link may never reach anyone, so the page reads the live state
- * (open connect sessions, pending approvals) instead of relying on it. One row
- * per agent and kind (oldest first), with a Review link per request or call.
- * Nothing waiting renders NOTHING; a caller who cannot act on a kind (see
- * `useCanApproveConnectRequests`, `useCanDecideApprovals`) makes no request
- * for it.
+ * It also lists access ending soon: a binding whose owner asked to be warned
+ * will reach its end date, or its idle limit unless the agent uses it, within
+ * two days. Review opens the agent, whose API tile renews it.
  */
+import { isoDurationSeconds } from '@/shared/lib';
 import { useMemo, type ReactNode } from 'react';
+import { AGENTS_READ, useCanAccess } from '@/shared/auth';
 import { AppLink, Tooltip, UserText } from '@/shared/ui';
 import { ROUTE_PATHS } from '@/shared/app';
 import { useActorDirectory } from '@/shared/hooks';
-import { formatTimestamp } from '@/shared/lib/utils';
-import { useOpenConnectRequests } from '@/shared/credentials/api';
+import { cn, formatTimestamp } from '@/shared/lib/utils';
+import { ATTENTION_ROW_CLASS } from '@/shared/approvals';
+import { bindingExpiryLabel } from '@/shared/credentials/lib/bindingExpiry';
+import {
+	useBindingsEndingSoon,
+	useOpenConnectRequests,
+	type EndingSoonBindingResponse,
+} from '@/shared/credentials/api';
 import {
 	groupConnectRequestsByAgent,
 	describeConnectAsks,
 	useCanApproveConnectRequests,
 	type AgentConnectRequests,
 } from '@/shared/credentials/lib/connectRequests';
-import {
-	describeHeldCall,
-	groupApprovalsByAgent,
-	summariseHeldCalls,
-	useCanDecideApprovals,
-	usePendingApprovals,
-	type AgentPendingApprovals,
-} from '@/shared/approvals';
 import { waitingLabel } from '@/modules/agents/components/flat/PendingApprovalBanner';
 
 export function WaitingForYouSection() {
@@ -46,23 +44,17 @@ export function WaitingForYouSection() {
 		() => groupConnectRequestsByAgent(requests.data ?? []),
 		[requests.data],
 	);
-	const canDecide = useCanDecideApprovals();
-	const approvals = usePendingApprovals({ enabled: canDecide });
-	const approvalGroups = useMemo(
-		() => groupApprovalsByAgent(approvals.data?.approvals ?? []),
-		[approvals.data],
-	);
-	const directory = useActorDirectory([
-		...connectGroups.map((g) => g.agentId),
-		...approvalGroups.map((g) => g.agentId),
-	]);
+	const canReadAgents = useCanAccess(AGENTS_READ);
+	const endingSoon = useBindingsEndingSoon({ enabled: canReadAgents });
+	const endingGroups = useMemo(() => groupByAgent(endingSoon.data ?? []), [endingSoon.data]);
+	const directory = useActorDirectory(connectGroups.map((g) => g.agentId));
 
 	// The inbox reads the connect-request query for every credentials reader,
 	// so the cache can hold requests this viewer may not approve: gate the
-	// render too. Likewise for held calls.
+	// render too.
 	const shownConnect = canApprove ? connectGroups : [];
-	const shownApprovals = canDecide ? approvalGroups : [];
-	if (shownConnect.length === 0 && shownApprovals.length === 0) return null;
+	const shownEnding = canReadAgents ? endingGroups : [];
+	if (shownConnect.length === 0 && shownEnding.length === 0) return null;
 
 	return (
 		<section role="region" aria-labelledby="waiting-for-you-heading" className="space-y-1.5">
@@ -73,19 +65,15 @@ export function WaitingForYouSection() {
 				Waiting for you
 			</h2>
 			<ul className="space-y-1.5">
-				{shownApprovals.map((group) => (
-					<HeldCallsRow
-						key={`approval:${group.agentId}`}
-						group={group}
-						name={directory.resolve(group.agentId) ?? group.agentId}
-					/>
-				))}
 				{shownConnect.map((group) => (
 					<ConnectRequestsRow
 						key={`connect:${group.agentId}`}
 						group={group}
 						name={directory.resolve(group.agentId) ?? group.agentId}
 					/>
+				))}
+				{shownEnding.map((group) => (
+					<EndingSoonRow key={`ending:${group.agentId}`} group={group} />
 				))}
 			</ul>
 		</section>
@@ -97,23 +85,36 @@ function WaitingRow({
 	what,
 	since,
 	children,
+	testId,
 }: {
 	name: string;
 	what: string;
-	since: string;
+	/** When the wait started; left out, the row shows no "waiting" age. */
+	since?: string;
 	children: ReactNode;
+	testId?: string;
 }) {
 	return (
-		<li className="bg-warning/10 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3.5 py-2.5">
+		<li
+			className={cn(
+				ATTENTION_ROW_CLASS,
+				'flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3.5 py-2.5',
+			)}
+			data-testid={testId}
+		>
 			<span className="bg-warning h-1.5 w-1.5 shrink-0 rounded-full" aria-hidden="true" />
 			<p className="min-w-0 flex-1 basis-52 text-sm">
 				<UserText className="font-heading font-semibold">{name}</UserText>{' '}
 				<span className="text-muted-foreground">
 					{what}
-					{' · '}
-					<Tooltip content={`Asked ${formatTimestamp(since)}`}>
-						{waitingLabel(since)}
-					</Tooltip>
+					{since !== undefined && (
+						<>
+							{' · '}
+							<Tooltip content={`Asked ${formatTimestamp(since)}`}>
+								{waitingLabel(since)}
+							</Tooltip>
+						</>
+					)}
 				</span>
 			</p>
 			<span className="flex flex-wrap items-center gap-2">{children}</span>
@@ -160,39 +161,80 @@ function ConnectRequestsRow({ group, name }: { group: AgentConnectRequests; name
 	);
 }
 
-function HeldCallsRow({ group, name }: { group: AgentPendingApprovals; name: string }) {
+interface AgentEndingSoon {
+	agentId: string;
+	agentName: string;
+	/** Soonest first, as the server orders them. */
+	bindings: EndingSoonBindingResponse[];
+}
+
+/** One group per agent, in the order its soonest binding ends. */
+function groupByAgent(rows: readonly EndingSoonBindingResponse[]): AgentEndingSoon[] {
+	const groups = new Map<string, AgentEndingSoon>();
+	for (const row of rows) {
+		const group = groups.get(row.agent_id);
+		if (group) group.bindings.push(row);
+		else
+			groups.set(row.agent_id, {
+				agentId: row.agent_id,
+				agentName: row.agent_name,
+				bindings: [row],
+			});
+	}
+	return [...groups.values()];
+}
+
+/**
+ * When one binding ends, by the limit due a warning: "Expires in 1 day" for
+ * its end date, "Ends in 1 day unless used" for its idle limit.
+ */
+function endsLabel(binding: EndingSoonBindingResponse): string {
+	const label =
+		binding.ending === 'idle'
+			? bindingExpiryLabel({
+					expiresAt: null,
+					expired: false,
+					maxIdlePeriod: isoDurationSeconds(binding.max_idle_period),
+					idleExpiresAt: binding.ends_at,
+				})
+			: bindingExpiryLabel({ expiresAt: binding.ends_at, expired: false });
+	return label ?? 'Ends soon';
+}
+
+/** "access to Stripe that expires in 1 day", or a count for several. */
+function describeEndingSoon(bindings: readonly EndingSoonBindingResponse[]): string {
+	if (bindings.length > 1) {
+		const unlessUsed = bindings.every((b) => b.ending === 'idle') ? ' unless used' : '';
+		return `has access to ${bindings.length} credentials ending soon${unlessUsed}`;
+	}
+	const [binding] = bindings;
+	const label = endsLabel(binding);
+	return `has access to ${binding.name ?? 'a credential'} that ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+}
+
+function EndingSoonRow({ group }: { group: AgentEndingSoon }) {
+	const soonest = group.bindings[0];
 	return (
 		<WaitingRow
-			name={name}
-			what={`wants to make ${summariseHeldCalls(group.approvals)}`}
-			since={group.since}
+			name={group.agentName}
+			what={describeEndingSoon(group.bindings)}
+			testId="waiting-ending-soon"
 		>
-			{group.approvals.map((approval) => (
-				<AppLink
-					key={approval.id}
-					href={ROUTE_PATHS.approval(approval.id)}
-					variant="tonal"
-					size="sm"
-					title={describeHeldCall(approval)}
-				>
-					{/* The accessible name starts with the visible label and
-					    names the held call. */}
-					{group.approvals.length > 1 ? (
-						<>
-							Review {approval.method} {approval.path}
-							<span className="sr-only"> for {name}</span>
-						</>
-					) : (
-						<>
-							Review
-							<span className="sr-only">
-								{' '}
-								{name}&apos;s held call {describeHeldCall(approval)}
-							</span>
-						</>
-					)}
-				</AppLink>
-			))}
+			<AppLink
+				href={ROUTE_PATHS.agentTab(group.agentId)}
+				variant="tonal"
+				size="sm"
+				title={
+					soonest
+						? soonest.ending === 'idle'
+							? `Ends if unused by ${formatTimestamp(soonest.ends_at)}`
+							: `Ends ${formatTimestamp(soonest.ends_at)}`
+						: undefined
+				}
+			>
+				Review
+				<span className="sr-only"> {group.agentName}&apos;s access that ends soon</span>
+			</AppLink>
 		</WaitingRow>
 	);
 }

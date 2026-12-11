@@ -39,6 +39,7 @@ from jentic_one.shared.context import Context
 from jentic_one.shared.events import emit_event
 from jentic_one.shared.events.mcp_session import SESSION_ID_HEADER, schedule_mcp_session_emit
 from jentic_one.shared.events.repeated_failure import RepeatedFailureCounter
+from jentic_one.shared.logging import bind_request_actor
 from jentic_one.shared.metrics import get_meter
 from jentic_one.shared.models.events import EventSeverity, EventType
 from jentic_one.shared.resilience import RateLimiter
@@ -157,6 +158,7 @@ async def require_broker_identity(request: Request) -> Identity:
         ) from exc
 
     resolved.origin = derive_origin(request.headers.get("user-agent"))
+    bind_request_actor(resolved.actor_type.value, resolved.sub)
 
     # Broker half of the two-plane ``mcp.session_started`` emit: an MCP session
     # whose only traffic is ``execute`` never touches the control plane, so it

@@ -2,13 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from jentic_one.shared.agent_text import MAX_AGENT_TEXT_INPUT_LEN
+from jentic_one.shared.auth.expiry import as_utc
+from jentic_one.shared.auth.grant_policy import (
+    AFTER_EXPIRY_DESCRIPTION,
+    LAST_ATTEMPTED_USE_DESCRIPTION,
+    MAX_QUOTA,
+    AfterExpiry,
+    GrantEndReason,
+)
+from jentic_one.shared.iso_duration import (
+    IdlePeriodRequest,
+    IdlePeriodResponse,
+    IsoDurationResponse,
+)
 from jentic_one.shared.models.executions import ExecutionStatus
-from jentic_one.shared.models.held_executions import ApprovalDecision, HeldExecutionState
+from jentic_one.shared.models.held_executions import (
+    ApprovalDecision,
+    HeldExecutionKind,
+    HeldExecutionState,
+)
 from jentic_one.shared.web import openapi_examples as ex
 
 #: Where a held call stands, from held through to its outcome.
@@ -33,6 +51,14 @@ class HeldExecutionLinksResponse(BaseModel):
         default=None,
         description="Withdraw the held call. Present while it is pending.",
         examples=[f"{ex.BASE_URL}/executions/holds/{ex.HELD_EXECUTION_ID}:withdraw"],
+    )
+    explain: str | None = Field(
+        default=None,
+        description=(
+            "Explain why the agent made the call, for the reviewer. Present while it is "
+            "pending and not yet explained; only the agent that filed it may use it."
+        ),
+        examples=[f"{ex.BASE_URL}/executions/holds/{ex.HELD_EXECUTION_ID}:explain"],
     )
     execution: str | None = Field(
         default=None,
@@ -67,6 +93,13 @@ class HeldExecutionResponse(BaseModel):
         "`denied`, `expired` or `withdrawn`.",
         examples=["pending"],
     )
+    kind: HeldExecutionKind = Field(
+        default=HeldExecutionKind.EXECUTION,
+        description="Why the call is held: `execution` (a require-approval rule matched) or "
+        "`grant_renewal` (the agent's binding to the credential has ended; approving re-grants "
+        "its access first).",
+        examples=["execution"],
+    )
     execution_status: HeldExecutionStatus | None = Field(
         default=None,
         description="Where the held call stands: `held` until decided, then `queued`, "
@@ -90,6 +123,14 @@ class HeldExecutionResponse(BaseModel):
     )
     decision_reason: str | None = Field(
         default=None, description="Reviewer's reason.", examples=["Not this account"]
+    )
+    agent_reason: str | None = Field(
+        default=None,
+        description=(
+            "Why the agent says it made the call, in its own words, sent with `:explain` "
+            "after the call was held. Unverified; null when the agent gave no reason."
+        ),
+        examples=["Customer 4821 asked for a replacement order"],
     )
     trace_id: str | None = Field(
         default=None, description="Trace id of the held call.", examples=[ex.TRACE_ID]
@@ -128,6 +169,70 @@ class HeldRequestResponse(BaseModel):
     )
 
 
+class HeldRenewalContextResponse(BaseModel):
+    """The binding a `grant_renewal` hold would renew, as it stands now."""
+
+    expired_reason: GrantEndReason | None = Field(
+        default=None,
+        description="Which limit ended it: `end_date`, `idle` or `uses`; null if it holds "
+        "again (renewed since).",
+        examples=["idle"],
+    )
+    last_attempted_use_at: datetime | None = Field(
+        default=None,
+        description=LAST_ATTEMPTED_USE_DESCRIPTION,
+        examples=["2026-01-01T09:30:00Z"],
+    )
+    expires_at: datetime | None = Field(
+        default=None, description="Its current end date.", examples=["2026-01-10T00:00:00Z"]
+    )
+    renewal_period: IsoDurationResponse | None = Field(
+        default=None,
+        description=(
+            "How long a plain renewal grants (an ISO 8601 duration): approving moves the end "
+            "date to now plus this, never earlier than it is. Null: a renewal cannot extend "
+            "an end date that has passed, so the reviewer must set `expires_at`."
+        ),
+        examples=["P30D"],
+    )
+    max_idle_period: IdlePeriodResponse | None = Field(
+        default=None,
+        description="Its current idle limit, as an ISO 8601 duration.",
+        examples=["P14D"],
+    )
+    idle_warning: bool = Field(
+        default=False,
+        description="Whether its owner is warned before it ends (end date or idle limit).",
+        examples=[False],
+    )
+    after_expiry: AfterExpiry = Field(
+        default=AfterExpiry.HOLD,
+        description="What a call through it gets once it has ended: `hold` or `refuse`.",
+        examples=["hold"],
+    )
+    max_quota: int | None = Field(
+        default=None, description="Its use count (1 is single use).", examples=[1]
+    )
+    quota_remaining: int | None = Field(
+        default=None, description="Uses left under its count.", examples=[0]
+    )
+    can_renew: bool = Field(
+        default=False,
+        description="Whether the caller may re-grant access (else it can only deny): a "
+        "person who owns the agent and the credential, or an `org:admin`.",
+        examples=[True],
+    )
+    renew_on_decide: bool = Field(
+        default=True,
+        description="Whether approving with `renewal` renews the binding here. False where "
+        "this deployment's admin surface cannot renew (it runs apart from the control "
+        "database), and `can_renew` is then unknown: renew the binding through "
+        "`POST /agents/{agent_id}/credentials/{credential_id}:renew`, then approve without "
+        "`renewal`.",
+        examples=[True],
+    )
+
+
 class HeldExecutionDetailResponse(HeldExecutionResponse):
     """A held execution with the agent context and the held request a reviewer decides on."""
 
@@ -140,6 +245,9 @@ class HeldExecutionDetailResponse(HeldExecutionResponse):
         examples=[ex.USER_ID],
     )
     request: HeldRequestResponse | None = Field(default=None, description="The held call.")
+    renewal: HeldRenewalContextResponse | None = Field(
+        default=None, description="For a `grant_renewal` hold: the binding it would renew."
+    )
 
 
 class HeldExecutionResultResponse(BaseModel):
@@ -209,6 +317,66 @@ class HeldExecutionListResponse(BaseModel):
     )
 
 
+class GrantRenewalRequest(BaseModel):
+    """Re-grant access for an ended binding: `:renew` it, then apply these overrides.
+
+    Approving first renews the binding as its `:renew` endpoint does (restarting
+    the idle clock, restoring the uses, and moving the end date forward by its
+    `renewal_period`), then applies each limit sent as a PATCH would: it is set,
+    and null clears it where the field is nullable; a limit left out stays as the
+    renewal left it. An empty renewal is a plain `:renew`. If the binding would
+    still be ended (for example its end date has passed and it has no
+    `renewal_period`, so the reviewer must send `expires_at`), the decision is
+    409 `held_execution_renewal_conflict`, nothing is written and the hold stays
+    pending.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    expires_at: datetime | None = Field(
+        default=None,
+        description=(
+            "New end date (RFC 3339, in the future); null for no end date. Left out, the "
+            "end date is what the renewal gave it (its `renewal_period` from now, never "
+            "earlier than it was)."
+        ),
+        examples=["2026-02-15T09:30:00Z"],
+    )
+    max_idle_period: IdlePeriodRequest | None = Field(
+        default=None,
+        description="New idle limit, as an ISO 8601 duration (P1D to P999D, e.g. P14D);"
+        " null for none. Left out, the binding keeps its own.",
+        examples=["P14D"],
+    )
+    idle_warning: bool | None = Field(
+        default=None,
+        description="Warn the agent's owner before the binding ends (its end date or idle limit)."
+        " Left out, it stays as it is.",
+        examples=[False],
+    )
+    after_expiry: AfterExpiry | None = Field(
+        default=None,
+        description=AFTER_EXPIRY_DESCRIPTION + " Left out, the binding keeps its own.",
+        examples=["hold"],
+    )
+    max_quota: int | None = Field(
+        default=None,
+        ge=1,
+        le=MAX_QUOTA,
+        description="New use count (1 is single use); null for unlimited calls. Left out, the"
+        " binding keeps its count (the renewal restored the uses left).",
+        examples=[1],
+    )
+
+    @field_validator("expires_at")
+    @classmethod
+    def _future(cls, value: datetime | None) -> datetime | None:
+        # A naive value is read as UTC, as the direct binding endpoint reads it.
+        if value is not None and as_utc(value) <= datetime.now(UTC):
+            raise ValueError("expires_at must be in the future")
+        return value
+
+
 class DecideHeldExecutionRequest(BaseModel):
     """Approve or deny a pending held execution."""
 
@@ -220,4 +388,35 @@ class DecideHeldExecutionRequest(BaseModel):
     decision: ApprovalDecision = Field(description="`approve` releases the call; `deny` fails it.")
     reason: str | None = Field(
         default=None, max_length=500, description="Optional reason, recorded with the decision."
+    )
+    renewal: GrantRenewalRequest | None = Field(
+        default=None,
+        description="Approving a `grant_renewal` hold: the binding's fresh policy, which replaces "
+        "its old one (renewing also restarts its idle clock and restores its uses). Required "
+        "to approve one; refused on any other hold.",
+    )
+    run: bool = Field(
+        default=True,
+        description="With `renewal`: whether the held call runs once access is renewed. "
+        "`false` renews and fails the call (for a stale one).",
+        examples=[True],
+    )
+
+
+class ExplainHeldExecutionRequest(BaseModel):
+    """The filing agent's explanation of why it made a held call."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"examples": [{"reason": "Customer 4821 asked for a replacement order"}]},
+    )
+
+    reason: str = Field(
+        min_length=1,
+        max_length=MAX_AGENT_TEXT_INPUT_LEN,
+        description=(
+            "One or two sentences on why the call is needed, shown to the reviewer as the "
+            "agent's own claim. Control and text-direction characters are removed and the "
+            "text is cut to 1024 characters."
+        ),
     )

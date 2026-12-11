@@ -523,14 +523,19 @@ export {
 } from './apis-hooks';
 
 export {
+	bindingsEndingSoonKey,
+	invalidateBindingSurfaces,
 	connectRequestsKey,
 	useAgentsForPicker,
 	useBindingAccess,
+	useBindingsEndingSoon,
+	useGrantPolicyLimits,
 	useConfirmConnectSession,
 	useConnectSession,
 	useOpenConnectRequests,
 	usePollConnectSessionStatus,
 	useRejectConnectSession,
+	useRenewCredentialBinding,
 	useStartIntegrationConnect,
 	useVendorAuthCapabilities,
 	useVendors,
@@ -567,6 +572,9 @@ export type { ImportJob, ImportSource, JobStatus } from './apis';
 // HOOKS may import it; view code must not.
 export { getJob } from './apis';
 
+// Classifies a failed credential write for the views that retry one.
+export { isCredentialGone } from './vendors-client';
+
 // The job poll and its success test, shared with the workspace catalog re-import.
 export { jobSucceeded, pollJobToTerminal } from './apis-hooks';
 
@@ -577,6 +585,7 @@ export type {
 	ApiListResponse,
 	ConnectSessionSummaryResponse,
 	CatalogEntryResponse,
+	EndingSoonBindingResponse,
 	CatalogListResponse,
 	ProviderDiscoveryResponse,
 	ProviderDiscoveryEntryResponse,

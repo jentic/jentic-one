@@ -68,7 +68,10 @@ your human operator, who approves in their browser (and enters the key, for
 an `--api` connect); you never open or approve it. `--auth-type` picks a
 scheme when the spec declares several (the error lists them); `--rules`
 proposes the binding's rules (a denial's `suggested_rules` fit as-is);
-`--scopes` names vendor scopes. For a `manual_*` or `awaiting_app` flow,
+`--scopes` names vendor scopes; `--expires-in 7d` (or `8h`, `30m`) says how
+long you need the access — the approver decides the actual end date, so ask
+for only as long as the task needs — and `--max-idle 14d` asks for it to end
+once you stop using it (1d to 999d). For a `manual_*` or `awaiting_app` flow,
 relay the URL, **end your turn**, and retry later — `--wait` returns at
 once for those unless you pass `--timeout`. Otherwise `--wait` polls until
 the session connects or ends (exit 3 if the timeout lapses). Once they
@@ -137,6 +140,20 @@ code:
 - **`credential_binding_suspended` (403)** — your operator suspended your
   binding for this API. Do not run `jentic connect` for it; ask your
   operator to resume the binding, then retry.
+- **`credential_binding_expired` (403)** — your binding for this API has
+  ended: its end date passed, it went unused for its idle limit, or its uses
+  ran out (`expired_reason` says which). Do not run `jentic connect` for it
+  (it is refused with 409 `connect_session_binding_expired`); ask your
+  operator to renew the binding (the error's `renewal_period`, if present, is
+  how long a renewal gives you), then retry. By default the **first** call
+  through an ended binding is not a 403 but a held call (exit 3,
+  `TIMEOUT_PENDING`, with `body.held_execution_id` and `body.review_url`):
+  show the user the link, then `jentic executions poll <held_execution_id>`
+  — never re-send. Approving it renews the binding and runs the call once (or renews without
+  running it, if the reviewer chose that: then send the call again).
+  The 403 is what you get when the binding is set to refuse, a renewal is
+  already waiting (its `review_url` is in the error), or the owner denied
+  it.
 - **`credential_identity_mismatch` (403)** — read the directive's
   `parameters.expected` vs `parameters.found` and ask your operator to fix
   or re-provision the credential so it targets `expected`, then retry.
@@ -243,8 +260,10 @@ jentic execute GET:https://sheets.googleapis.com/v4/spreadsheets/{id}/values/{ra
 
 **A call held for human approval exits 3** (`TIMEOUT_PENDING`). stdout
 carries the held envelope (`body.held_execution_id`, `body.review_url`); stderr
-repeats the review link. Show the user the `review_url`, end your turn, and
-once they reply collect the outcome with
+repeats the review link. If you can, first tell the reviewer why you are
+making the call with `jentic executions explain <held_execution_id> "<reason>"`
+(once; they see it next to the request). Show the user the `review_url`, end
+your turn, and once they reply collect the outcome with
 `jentic executions poll <held_execution_id>` — never re-send the call.
 `executions poll` (and `execute --wait`) prints the result exactly like a call
 that ran at once (exit 0), or the denial/expiry (exit 2). If the call is still
@@ -253,6 +272,7 @@ prints the review link and id: show the user the link again and end your turn.
 
 ```
 jentic execute POST:https://api.example.com/v1/orders -d '{"n":1}'   # exit 3: held, prints review_url
+jentic executions explain <held_execution_id> "Order 4821 is the customer's replacement"  # optional, once
 jentic executions poll <held_execution_id> --timeout 2m               # after the user decides
 ```
 

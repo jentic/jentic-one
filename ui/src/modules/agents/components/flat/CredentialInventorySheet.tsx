@@ -20,6 +20,7 @@ import {
 	SheetHeader,
 	SheetPrimitive,
 	toast,
+	type SegmentedToggleOption,
 } from '@/shared/ui';
 import { useEagerCursorDrain } from '@/shared/hooks';
 import {
@@ -54,15 +55,20 @@ import {
 } from '@/shared/credentials/components';
 import { credentialEditableBy } from '@/shared/credentials/lib/credentialAuthority';
 import { viewerIsOrgAdmin } from '@/shared/credentials/lib/bindAuthority';
+import { credentialTypeIcon } from '@/shared/credentials/lib/authTypeIcons';
 
 type CredentialTypeFilter = 'all' | CredentialType;
 
-const FILTER_OPTIONS: { value: CredentialTypeFilter; label: string }[] = [
+const FILTER_OPTIONS: SegmentedToggleOption<CredentialTypeFilter>[] = [
 	{ value: 'all', label: 'All' },
-	...CREDENTIAL_TYPE_ORDER.map((type) => ({
-		value: type as CredentialTypeFilter,
-		label: CREDENTIAL_TYPE_LABELS[type],
-	})),
+	...CREDENTIAL_TYPE_ORDER.map((type) => {
+		const Icon = credentialTypeIcon(type);
+		return {
+			value: type as CredentialTypeFilter,
+			label: CREDENTIAL_TYPE_LABELS[type],
+			icon: <Icon className="h-3.5 w-3.5" />,
+		};
+	}),
 ];
 
 /** Which credentials the list is narrowed to by fleet usage. */
@@ -293,8 +299,8 @@ export function CredentialInventorySheet({
 							    the credentials they created and the ones shared with them. */}
 							<p className="text-muted-foreground text-xs">
 								{usedByYoursOnly
-									? 'Your credentials and the ones shared with you — your agents can be bound to them.'
-									: 'Every credential in this workspace — any agent can be bound to them.'}
+									? 'Your credentials and the ones shared with you — your agents can be bound to any not managed by an extension.'
+									: 'Every credential in this workspace — any agent can be bound to those not managed by an extension.'}
 							</p>
 						</div>
 						<div className="flex shrink-0 items-center gap-2">

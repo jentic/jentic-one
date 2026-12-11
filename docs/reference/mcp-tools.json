@@ -183,6 +183,29 @@
       }
     },
     {
+      "name": "explain_held_call",
+      "title": "Tell the reviewer why a held call is needed",
+      "description": "Tell the reviewer of a held call (a 202 HELD execute response) why you are making it, in one or two sentences; they see it next to the request, as your own claim. Optional, and once per held call: only the agent that made the call can explain it, while it waits for a decision. Call it right after the held response, before you end your turn; then show the user the review_url and end your turn as the held response says. Returns {held_execution_id, state, status, agent_reason, review_url, agent_directive}. Example: {\"held_execution_id\": \"held_abc123\", \"reason\": \"Customer 4821 asked for a refund in ticket #88\"}.",
+      "input_schema": {
+        "properties": {
+          "held_execution_id": {
+            "description": "The held execution to explain (\"held_execution\" is an accepted alias): the held_execution_id of a held (202) execute response.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "One or two sentences on why you are making this call, for the reviewer, e.g. \"Customer 4821 asked for a refund in ticket #88\". Shown as your own claim; control and text-direction characters are removed and it is cut to 1024 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "held_execution_id",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "annotations": {}
+    },
+    {
       "name": "search_catalog",
       "title": "Search the public API catalog",
       "description": "Search the public API catalog for importable APIs by keyword. The registry that search_apis reads only sees IMPORTED APIs — when search_apis returns an empty data array, the API probably isn't imported yet: find it here, import it with import_api, then search_apis again (reading the registry and importing need no extra grant). Example: {\"query\": \"spreadsheets\", \"limit\": 10}. Returns one page as {data, catalog_total, registered_count, has_more, next_cursor}; each entry carries the api_id to pass to import_api and `registered` (true = already imported — skip the import). When has_more is true, pass next_cursor back as cursor.",
@@ -288,6 +311,14 @@
             "description": "Why you need this connection (optional, max 1024 chars). Shown to the approver — a clear one-liner gets you approved faster.",
             "type": "string"
           },
+          "requested_expires_in": {
+            "description": "How long you need the access (optional), e.g. \"7d\", \"8h\", \"30m\" or \"P7D\" (at most 999d). Shown to the approver, who decides the actual end date; ask for only as long as the task needs.",
+            "type": "string"
+          },
+          "requested_max_idle_period": {
+            "description": "Ask for the access to end once you leave it unused this long (optional), e.g. \"14d\" or \"P14D\" (1d to 999d). The approver decides; it never cuts you off while you keep using it.",
+            "type": "string"
+          },
           "requested_permission_rules": {
             "description": "Permission rules you are asking for on the new binding (optional, max 100; \"permission_rules\" is an accepted alias), e.g. [{\"effect\": \"allow\", \"methods\": [\"GET\"], \"path\": \"/repos/.*\"}]. The approver reviews and edits them before anything is granted; an allow rule must constrain methods, path, or operations.",
             "items": {
@@ -349,7 +380,7 @@
     {
       "name": "show_access",
       "title": "Show your access through a credential",
-      "description": "Show what your binding to one credential lets you do: its permission rules with their ids (data, first match wins, default deny), the shared rule set it points at (whose rules apply instead of data), the credential's granted OAuth scopes, and whether the binding is suspended. Example: {\"credential_id\": \"cred_…\"} — credential ids come from whoami's bindings. Call it before asking for a change to your access, and when such a request fails. A credential you are not bound to (or whose binding is suspended) is not found: call whoami to list your bindings.",
+      "description": "Show what your binding to one credential lets you do: its permission rules with their ids (data, first match wins, default deny), the shared rule set it points at (whose rules apply instead of data), the credential's granted OAuth scopes, and whether the binding is suspended or expired. Example: {\"credential_id\": \"cred_…\"} — credential ids come from whoami's bindings. Call it before asking for a change to your access, and when such a request fails. A suspended or expired binding is your operator's to resume or renew: no change to your access brings it back, so ask your operator. A credential you are not bound to (or cannot read) is not found: call whoami to list your bindings.",
       "input_schema": {
         "properties": {
           "credential_id": {

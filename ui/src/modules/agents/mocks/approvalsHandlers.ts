@@ -3,19 +3,24 @@
  *
  * Mirrors the backend held-executions surface and its response codes:
  *
- *   GET  /executions/holds              → 200 page (`?state=` filters)
+ *   GET  /executions/holds              → 200 page (`?state=` / `?agent_id=` filter)
  *   GET  /executions/holds/{id}         → 200 detail | 404 `held_execution_not_found`
  *   POST /executions/holds/{id}:decide  → 200 updated row | 409 `held_execution_already_settled`
  *                                         | 422 bad decision
  *   POST /executions/holds/{id}:withdraw → 200 withdrawn row | 409 `held_execution_already_settled`
+ *   GET  /users                         → 200 page of the org's users (the review
+ *                                         pop-up counts the org admins who can decide)
  *
  * The store keeps each row's `job_id` to stand in for the backend's join; it
  * never reaches the wire. Approving moves `execution_status` to `queued`;
- * denying to `failed`; withdrawing to `cancelled`.
+ * denying to `failed`; withdrawing to `cancelled`. A row's `agent_reason` is
+ * the agent's own reason for the call, which the backend sends once the broker
+ * stores one; it is null on most rows, as it is for every agent today.
  *
  * Registered additively in src/mocks/handlers.ts.
  */
 import { http, HttpResponse } from 'msw';
+import { regrantCredentialBinding } from '@/modules/agents/mocks/handlers';
 
 interface ApprovalRow {
 	id: string;
@@ -42,6 +47,26 @@ interface ApprovalRow {
 	created_at: string;
 	updated_at: string | null;
 	request: { method: string; url: string; body: string | null; body_truncated: boolean } | null;
+	/** `execution` (an Ask rule) or `grant_renewal` (the agent's access ended). */
+	kind?: 'execution' | 'grant_renewal';
+	/** For a renewal hold: the binding it would renew. */
+	renewal?: {
+		expired_reason: string | null;
+		/** When the agent last attempted a call through the binding. */
+		last_attempted_use_at: string | null;
+		expires_at: string | null;
+		/** ISO 8601 duration (`"P14D"`). */
+		max_idle_period: string | null;
+		idle_warning: boolean;
+		/** What a call through it gets once it has ended; absent reads as `hold`. */
+		after_expiry?: 'hold' | 'refuse';
+		max_quota: number | null;
+		quota_remaining: number | null;
+		can_renew: boolean;
+		/** False in a split deployment: renew via the binding, then approve bare. */
+		renew_on_decide?: boolean;
+	} | null;
+	agent_reason: string | null;
 }
 
 const hours = (n: number) => new Date(Date.now() + n * 3_600_000).toISOString();
@@ -78,6 +103,7 @@ function seed(): ApprovalRow[] {
 				body: '{"amount":500,"currency":"eur"}',
 				body_truncated: false,
 			},
+			agent_reason: null,
 		},
 		{
 			id: 'held_denied1',
@@ -104,6 +130,7 @@ function seed(): ApprovalRow[] {
 			created_at: hours(-3),
 			updated_at: hours(-2),
 			request: null,
+			agent_reason: null,
 		},
 	];
 }
@@ -153,6 +180,7 @@ export function seedMockApproval(overrides: Partial<ApprovalRow> = {}): Approval
 		created_at: hours(-0.5),
 		updated_at: null,
 		request: null,
+		agent_reason: null,
 		...overrides,
 	};
 	store.push(row);
@@ -183,15 +211,63 @@ function detailView(row: ApprovalRow) {
 	const { job_id: _j, ...rest } = row;
 	return {
 		...rest,
+		kind: row.kind ?? 'execution',
+		renewal: row.kind === 'grant_renewal' ? (row.renewal ?? null) : null,
 		review_url: `${window.location.origin}/app/agents/approvals/${row.id}`,
 		_links: links(row),
 	};
 }
 
 function listView(row: ApprovalRow) {
-	const { agent_name: _n, agent_owner_id: _o, request: _r, ...rest } = detailView(row);
+	const {
+		agent_name: _n,
+		agent_owner_id: _o,
+		request: _r,
+		renewal: _rn,
+		...rest
+	} = detailView(row);
 	return rest;
 }
+
+/**
+ * The org's users as an org admin lists them (`GET /users`): two admins who
+ * can decide any held call (the mock signed-in admin and one more), a member
+ * who can't, and an admin whose invite nobody redeemed yet.
+ */
+const ORG_USERS = [
+	{
+		id: '00000000-0000-0000-0000-000000000001',
+		name: 'Admin User',
+		admin: true,
+		invite: 'accepted',
+	},
+	{ id: 'usr_priya_shah', name: 'Priya Shah', admin: true, invite: 'accepted' },
+	{ id: 'usr_tomas_ortega', name: 'Tomás Ortega', admin: false, invite: 'accepted' },
+	{ id: 'usr_dana_lee', name: 'Dana Lee', admin: true, invite: 'pending' },
+].map((u) => {
+	const [first_name, ...rest] = u.name.split(' ');
+	return {
+		id: u.id,
+		name: u.name,
+		first_name,
+		last_name: rest.join(' '),
+		email: `${first_name.toLowerCase()}@example.test`,
+		active: true,
+		auth_provider: 'local',
+		external_subject_id: null,
+		invite_state: u.invite,
+		must_change_password: false,
+		permissions: {
+			assigned: u.admin ? ['org:admin'] : ['agents:read'],
+			effective: (u.admin ? ['org:admin'] : ['agents:read']).map((name) => ({
+				name,
+				implied_by: null,
+			})),
+		},
+		created_at: '2026-01-01T00:00:00Z',
+		updated_at: null,
+	};
+});
 
 function alreadySettled(row: ApprovalRow) {
 	return HttpResponse.json(
@@ -206,9 +282,23 @@ function alreadySettled(row: ApprovalRow) {
 
 export const approvalsHandlers = [
 	http.get('/executions/holds', ({ request }) => {
-		const state = new URL(request.url).searchParams.get('state');
-		const data = store.filter((r) => !state || r.state === state).map(listView);
-		return HttpResponse.json({ data, has_more: false, next_cursor: null });
+		const params = new URL(request.url).searchParams;
+		const state = params.get('state');
+		const agentId = params.get('agent_id');
+		// Newest first, paged by `limit` with an offset for a cursor, as the
+		// real endpoint pages.
+		const rows = store
+			.filter((r) => (!state || r.state === state) && (!agentId || r.agent_id === agentId))
+			.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+		const limit = Number(params.get('limit') ?? 25) || 25;
+		const offset = Number(params.get('cursor') ?? 0) || 0;
+		const page = rows.slice(offset, offset + limit);
+		const more = offset + limit < rows.length;
+		return HttpResponse.json({
+			data: page.map(listView),
+			has_more: more,
+			next_cursor: more ? String(offset + limit) : null,
+		});
 	}),
 	http.get('/executions/holds/:id', ({ params }) => {
 		const row = store.find((r) => r.id === params.id);
@@ -223,17 +313,59 @@ export const approvalsHandlers = [
 	http.post('/executions/holds/:id\\:decide', async ({ params, request }) => {
 		const row = store.find((r) => r.id === params.id);
 		if (!row) return HttpResponse.json({ status: 404 }, { status: 404 });
-		const body = (await request.json()) as { decision?: string; reason?: string | null };
+		const body = (await request.json()) as {
+			decision?: string;
+			reason?: string | null;
+			renewal?: unknown;
+			run?: boolean;
+		};
 		if (body.decision !== 'approve' && body.decision !== 'deny') {
 			return HttpResponse.json({ status: 422, detail: 'invalid decision' }, { status: 422 });
 		}
 		if (row.state !== 'pending') {
 			return alreadySettled(row);
 		}
+		const renewal = row.kind === 'grant_renewal';
+		// Where the deployment renews through the binding's endpoint first, a
+		// renewal hold is approved without `renewal` (the mock trusts it renewed).
+		// So is one whose binding is live again (renewed since it was held).
+		const renewedElsewhere =
+			renewal &&
+			(row.renewal?.renew_on_decide === false || row.renewal?.expired_reason === null);
+		if (renewedElsewhere && body.decision === 'approve' && body.renewal == null) {
+			// fall through to the decision
+		} else if ((body.renewal != null) !== (renewal && body.decision === 'approve')) {
+			return HttpResponse.json(
+				{ type: 'held_execution_renewal_invalid', status: 422, detail: 'renewal' },
+				{ status: 422 },
+			);
+		}
+		if (
+			renewal &&
+			body.decision === 'approve' &&
+			!renewedElsewhere &&
+			!row.renewal?.can_renew
+		) {
+			return HttpResponse.json(
+				{ type: 'held_execution_renewal_forbidden', status: 403, detail: 'renewal' },
+				{ status: 403 },
+			);
+		}
+		// Approving a renewal re-grants the binding, so the console stops showing it
+		// as ended (a deployment that renewed it through its endpoint already did).
+		if (renewal && body.decision === 'approve' && body.renewal != null) {
+			regrantCredentialBinding(
+				row.agent_id,
+				row.credential_id,
+				body.renewal as Parameters<typeof regrantCredentialBinding>[2],
+			);
+		}
+		const runs = body.decision === 'approve' && (!renewal || body.run !== false);
 		row.state = body.decision === 'approve' ? 'approved' : 'denied';
-		row.execution_status = body.decision === 'approve' ? 'queued' : 'failed';
+		row.execution_status = runs ? 'queued' : 'failed';
 		row.decided_at = new Date().toISOString();
-		row.decided_by = 'usr_owner';
+		// The mock signed-in admin (`/users/me`), so the receipt reads "by you".
+		row.decided_by = '00000000-0000-0000-0000-000000000001';
 		row.decision_reason = body.reason ?? null;
 		return HttpResponse.json(listView(row));
 	}),
@@ -248,4 +380,7 @@ export const approvalsHandlers = [
 		row.updated_at = new Date().toISOString();
 		return HttpResponse.json(listView(row));
 	}),
+	http.get('/users', () =>
+		HttpResponse.json({ data: ORG_USERS, has_more: false, next_cursor: null }),
+	),
 ];

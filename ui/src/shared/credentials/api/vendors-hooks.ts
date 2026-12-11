@@ -5,7 +5,9 @@
  * `@/shared/api` imports from views are forbidden by ESLint.
  */
 
+import { isoDurationSeconds } from '@/shared/lib';
 import {
+	skipToken,
 	useMutation,
 	useQueries,
 	useQuery,
@@ -29,24 +31,32 @@ import {
 	listAgentsForPicker,
 	listAllVendorOperations,
 	listConnectSessionRevisions,
+	getGrantPolicyLimits,
+	listBindingsEndingSoon,
 	listOpenConnectRequests,
 	listVendors,
 	pollConnectSessionStatus,
 	rejectConnectSession,
+	changeCredentialBinding,
+	type BindingChange,
 	startEditConnection,
 	startIntegrationConnect,
+	type VendorOperation,
 	type VendorOperationsPage,
+	type VendorOperationsProgress,
 } from '@/shared/credentials/api/vendors-client';
 import type {
 	AgentListResponse,
 	BindingAccessResponse,
 	ConnectSessionSummaryResponse,
+	EndingSoonBindingResponse,
 	PermissionRuleReadSchema,
 	PermissionRuleSchema,
 	RuleSetResponse,
 } from '@/shared/api';
 import { sharedQueryKeys } from '@/shared/api/queryKeys';
 import { credentialKeys } from './keys';
+import { NO_GRANT_LIMITS, type GrantLimits } from '@/shared/credentials/lib/grantLimits';
 import type {
 	AmendSessionBody,
 	AmendedSession,
@@ -177,6 +187,32 @@ export function useRejectConnectSession() {
 	});
 }
 
+function vendorOperationsKey(
+	api: { vendor: string; name: string | null; version: string | null } | null | undefined,
+) {
+	return [
+		'integrations',
+		'operations',
+		api?.vendor ?? '',
+		api?.name ?? '',
+		api?.version ?? '',
+		'all',
+	] as const;
+}
+
+/** The first read's pages so far; `null` when nothing is in flight. */
+function vendorOperationsProgressKey(
+	api: { vendor: string; name: string | null; version: string | null } | null | undefined,
+) {
+	return [
+		'integrations',
+		'operations-progress',
+		api?.vendor ?? '',
+		api?.name ?? '',
+		api?.version ?? '',
+	] as const;
+}
+
 /**
  * Fetch every operation for a vendor's imported OpenAPI. Follows
  * ``next_cursor`` server-side pagination until the full list is loaded
@@ -187,29 +223,120 @@ export function useRejectConnectSession() {
  * still queued — the client returns null on 404). ``enabled`` gates
  * the whole thing to when the caller actually needs it (e.g. only on
  * the rules phase).
+ * ``data`` is only ever the whole list; a refetch publishes no partial pages, so
+ * readers never see it shrink back to one page.
  */
 export function useVendorOperations(
 	api: { vendor: string; name: string | null; version: string | null } | null | undefined,
 	opts: { enabled?: boolean } = {},
 ) {
 	const ready = !!api && !!api.name && !!api.version;
+	const queryClient = useQueryClient();
+	const key = vendorOperationsKey(api);
 	return useQuery<VendorOperationsPage | null>({
-		queryKey: [
-			'integrations',
-			'operations',
-			api?.vendor ?? '',
-			api?.name ?? '',
-			api?.version ?? '',
-			'all',
-		] as const,
-		queryFn: () =>
-			listAllVendorOperations(api!.vendor, api!.name as string, api!.version as string),
+		queryKey: key,
+		queryFn: async () => {
+			const progressKey = vendorOperationsProgressKey(api);
+			const held = queryClient.getQueryData<VendorOperationsPage | null>(key) != null;
+			const publish = (progress: VendorOperationsProgress | null): void => {
+				if (!held) queryClient.setQueryData(progressKey, progress);
+			};
+			try {
+				const page = await listAllVendorOperations(
+					api!.vendor,
+					api!.name as string,
+					api!.version as string,
+					publish,
+				);
+				if (page == null) publish(null);
+				return page;
+			} catch (err) {
+				publish(null);
+				throw err;
+			}
+		},
 		enabled: (opts.enabled ?? true) && ready,
 		// Poll while ``data`` is null (import still queued). Once ops land,
 		// stop polling.
 		refetchInterval: (query) => (query.state.data == null ? 2_000 : false),
 		staleTime: 30_000,
 	});
+}
+
+/** One API's whole operation list, as {@link useVendorOperationsMany} reports it. */
+export interface VendorOperationsResult {
+	status: 'loading' | 'ready' | 'unavailable';
+	operations: VendorOperation[];
+}
+
+/**
+ * {@link useVendorOperations} for a list of APIs at once — the same cache
+ * slices, so a list another surface already read costs nothing. Results are in
+ * `apis` order. An API with no list (404 or a failed read) is `unavailable`.
+ */
+export function useVendorOperationsMany(
+	apis: ReadonlyArray<{ vendor: string; name: string | null; version: string | null }>,
+	opts: { enabled?: boolean } = {},
+): VendorOperationsResult[] {
+	const enabled = opts.enabled ?? true;
+	return useQueries({
+		queries: apis.map((api) => ({
+			queryKey: vendorOperationsKey(api),
+			queryFn: () =>
+				listAllVendorOperations(api.vendor, api.name as string, api.version as string),
+			enabled: enabled && !!api.name && !!api.version,
+			staleTime: 30_000,
+		})),
+		combine: combineOperations,
+	});
+}
+
+/** Module-level, so `useQueries` sees one `combine` and keeps its result stable. */
+function combineOperations(
+	results: ReadonlyArray<{
+		data?: VendorOperationsPage | null;
+		isError: boolean;
+		isFetched: boolean;
+	}>,
+): VendorOperationsResult[] {
+	return results.map((r): VendorOperationsResult => {
+		if (r.data) return { status: 'ready', operations: r.data.data };
+		if (r.isError || (r.isFetched && r.data === null)) {
+			return { status: 'unavailable', operations: [] };
+		}
+		return { status: 'loading', operations: [] };
+	});
+}
+
+export interface VendorOperationsLoad {
+	query: ReturnType<typeof useVendorOperations>;
+	/** Every operation read so far (the whole list once `complete`). */
+	operations: VendorOperation[];
+	complete: boolean;
+}
+
+const NO_OPERATIONS: VendorOperation[] = [];
+
+/**
+ * {@link useVendorOperations} plus the pages read so far. Anything that counts or
+ * judges against the list must wait for `complete`.
+ */
+export function useVendorOperationsProgress(
+	api: { vendor: string; name: string | null; version: string | null } | null | undefined,
+	opts: { enabled?: boolean } = {},
+): VendorOperationsLoad {
+	const query = useVendorOperations(api, opts);
+	const progress = useQuery<VendorOperationsProgress | null>({
+		queryKey: vendorOperationsProgressKey(api),
+		queryFn: skipToken,
+	});
+	const whole = query.data?.data;
+	const partial = progress.data?.data;
+	return {
+		query,
+		operations: whole ?? partial ?? NO_OPERATIONS,
+		complete: whole != null,
+	};
 }
 
 export function useStartIntegrationConnect() {
@@ -327,6 +454,7 @@ export function invalidateBindingSurfaces(
 			}),
 		]),
 		client.invalidateQueries({ queryKey: credentialKeys.agents(credentialId) }),
+		client.invalidateQueries({ queryKey: bindingsEndingSoonKey }),
 	]);
 }
 
@@ -380,7 +508,10 @@ export interface BindResult {
  * or reported. A failed bind stops the run (agents before it stay bound); a
  * failed rules save doesn't — it lands in `rulesFailed` for a retry
  * ({@link useApplyBindingRules}). Caches are invalidated whatever the outcome,
- * so a run that fails partway still shows the binds that landed.
+ * so a run that fails partway still shows the binds that landed. Every binding
+ * gets the same `expiresIn` (seconds), worked out by the server for each bind;
+ * `null` is a confirmed "No expiry", sent as such (see
+ * {@link bindCredentialToAgentBlocked}).
  */
 export function useBindCredentialToAgents() {
 	const client = useQueryClient();
@@ -391,12 +522,22 @@ export function useBindCredentialToAgents() {
 			credentialId: string;
 			agentIds: readonly string[];
 			rules?: readonly PermissionRuleSchema[];
+			/** How long each lasts, in seconds; `null` is "No expiry". */
+			expiresIn?: number | null;
+			/** The idle limit in seconds, the same for every binding. */
+			maxIdlePeriod?: number | null;
+			/** Warn the owner before the access ends (its end date or idle limit). */
+			idleWarning?: boolean;
+			/** The use count (1 is single use), the same for every binding. */
+			maxQuota?: number | null;
+			/** What a call gets once the access has ended, the same for every binding. */
+			afterExpiry?: 'hold' | 'refuse';
 		}
 	>({
-		mutationFn: async ({ credentialId, agentIds, rules }) => {
+		mutationFn: async ({ credentialId, agentIds, rules, ...policy }) => {
 			const rulesFailed: string[] = [];
 			for (const aid of agentIds) {
-				await bindCredentialToAgentBlocked(aid, credentialId);
+				await bindCredentialToAgentBlocked(aid, credentialId, policy);
 				if (!rules) continue;
 				try {
 					await replaceBindingPermissions(aid, credentialId, [...rules]);
@@ -408,6 +549,28 @@ export function useBindCredentialToAgents() {
 		},
 		onSettled: (_res, _err, { credentialId, agentIds }) =>
 			invalidateBindingSurfaces(client, credentialId, agentIds),
+	});
+}
+
+/**
+ * Renew one binding (`POST …:renew`: restart its idle clock, restore its uses,
+ * move its end date by its renewal period) and/or change the limits given
+ * (`PATCH`, see {@link BindingChange}): `renew: false` is an edit alone, which
+ * restarts nothing. Every surface showing the binding refetches before the
+ * mutation settles, so its status never reads "Expired" after a renewal.
+ */
+export function useRenewCredentialBinding() {
+	const client = useQueryClient();
+	// Resolves to the binding's end date after the renewal (null: none).
+	return useMutation<
+		string | null,
+		Error,
+		{ agentId: string; credentialId: string; renew: boolean } & BindingChange
+	>({
+		mutationFn: ({ agentId, credentialId, renew, ...change }) =>
+			changeCredentialBinding(agentId, credentialId, change, { renew }),
+		onSettled: (_res, _err, { agentId, credentialId }) =>
+			invalidateBindingSurfaces(client, credentialId, [agentId]),
 	});
 }
 
@@ -605,6 +768,57 @@ export function useOpenConnectRequests(options?: { enabled?: boolean }) {
 		queryFn: listOpenConnectRequests,
 		enabled: options?.enabled ?? true,
 		staleTime: 30_000,
+		refetchInterval: CONNECT_REQUESTS_REFETCH_MS,
+	});
+}
+
+const grantLimitsKey = ['grant-policy-limits'] as const;
+
+/**
+ * The org's defaults and maximums for new grants and agents. Deployment config,
+ * so read once a session; while loading, or if the read fails, there are none
+ * (the server still enforces its own).
+ */
+export function useGrantPolicyLimits(): GrantLimits {
+	const query = useQuery({
+		queryKey: grantLimitsKey,
+		queryFn: getGrantPolicyLimits,
+		staleTime: Infinity,
+		retry: false,
+	});
+	const data = query.data;
+	if (!data) return NO_GRANT_LIMITS;
+	return {
+		expires: {
+			defaultSeconds: isoDurationSeconds(data.expires_in.default),
+			maxSeconds: isoDurationSeconds(data.expires_in.max),
+		},
+		idle: {
+			defaultSeconds: isoDurationSeconds(data.idle_period.default),
+			maxSeconds: isoDurationSeconds(data.idle_period.max),
+		},
+		singleUseByDefault: data.single_use_by_default,
+		loaded: true,
+	};
+}
+
+/** The "Ending soon" list's key, under the attention root like the other inbox rows. */
+export const bindingsEndingSoonKey = [
+	...sharedQueryKeys.attentionRoot,
+	'bindings-ending-soon',
+] as const;
+
+/**
+ * Bindings that will soon reach their end date or idle limit, with the warning on (see
+ * {@link listBindingsEndingSoon}). The window is two days, so the inbox's
+ * cadence is plenty; any renewal refreshes it at once.
+ */
+export function useBindingsEndingSoon(options?: { enabled?: boolean }) {
+	return useQuery<EndingSoonBindingResponse[]>({
+		queryKey: bindingsEndingSoonKey,
+		queryFn: listBindingsEndingSoon,
+		enabled: options?.enabled ?? true,
+		staleTime: 60_000,
 		refetchInterval: CONNECT_REQUESTS_REFETCH_MS,
 	});
 }

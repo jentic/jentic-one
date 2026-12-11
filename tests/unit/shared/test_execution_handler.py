@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -25,7 +26,11 @@ from sqlalchemy.exc import OperationalError
 from jentic_one.shared.config import EncryptionConfig
 from jentic_one.shared.crypto.encryption import EncryptionService
 from jentic_one.shared.db.errors import DatabaseIntegrityError, DatabaseUnavailableError
-from jentic_one.shared.http.injection import record_upstream_set_cookie
+from jentic_one.shared.http.injection import (
+    clear_upstream_cookie_scopes,
+    get_current_cookie_scope,
+    record_upstream_set_cookie,
+)
 from jentic_one.shared.jobs.execution_handler import ExecutionHandler
 from jentic_one.shared.jobs.hold import INBOUND_COOKIE_PAYLOAD_KEY
 from jentic_one.shared.jobs.protocols import (
@@ -41,6 +46,14 @@ from jentic_one.shared.models.actors import Origin
 from jentic_one.shared.models.events import EventType
 from jentic_one.shared.schemas import OperationInfo
 from tests.unit.fake_tx import FailingTransactions, SessionScope, post_upstream_write_failures
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cookie_scopes() -> Iterator[None]:
+    """Start and end every test with no tracked upstream cookies."""
+    clear_upstream_cookie_scopes()
+    yield
+    clear_upstream_cookie_scopes()
 
 
 class _FakeSession:
@@ -75,6 +88,7 @@ class _FakeInjector:
     def __init__(self, injection: InjectedAuth) -> None:
         self._injection = injection
         self.last_trace_id: str | None = None
+        self.last_use_key: str | None = None
         self.last_identity: Any = None
         self.last_allowed_credential_ids: Any = "unset"
         self.last_credential_id: str | None = None
@@ -102,6 +116,9 @@ class _FakeInjector:
         self.last_request_server_variables = request_server_variables
         self.last_server_variables_unresolved = server_variables_unresolved
         return self._injection
+
+    async def take_use(self, *, use_key: str | None = None, **_: Any) -> None:
+        self.last_use_key = use_key
 
 
 class _FakeAuthorizer:
@@ -336,7 +353,9 @@ async def test_handler_appends_cookie_creds_to_the_captured_inbound_cookie() -> 
     """An upstream-scoped cookie captured at enqueue reaches that same upstream,
     with cookie credentials appended rather than replacing it."""
     for pair in ("sid=agent", "theme=dark"):
-        record_upstream_set_cookie("https://api.example.com/v1/things", f"{pair}; Path=/")
+        record_upstream_set_cookie(
+            "https://api.example.com/v1/things", f"{pair}; Path=/", actor_id="usr_test"
+        )
     executor = _RecordingExecutor(
         UpstreamExecResult(status_code=200, body=b"", content_type=None, duration_ms=1)
     )
@@ -367,7 +386,9 @@ async def test_handler_appends_cookie_creds_to_the_captured_inbound_cookie() -> 
 
 @pytest.mark.asyncio
 async def test_handler_without_injector_still_sends_the_scoped_cookie() -> None:
-    record_upstream_set_cookie("https://api.example.com/v1/things", "sid=agent; Path=/")
+    record_upstream_set_cookie(
+        "https://api.example.com/v1/things", "sid=agent; Path=/", actor_id="usr_test"
+    )
     executor = _RecordingExecutor(
         UpstreamExecResult(status_code=200, body=b"", content_type=None, duration_ms=1)
     )
@@ -384,6 +405,92 @@ async def test_handler_without_injector_still_sends_the_scoped_cookie() -> None:
     req = executor.last_request
     assert req is not None
     assert req.headers == {"Cookie": "sid=agent"}
+
+
+class _ScopeRecordingExecutor(_RecordingExecutor):
+    """Records the cookie scope active while the upstream call runs."""
+
+    def __init__(self, result: UpstreamExecResult) -> None:
+        super().__init__(result)
+        self.cookie_scope: str | None = None
+
+    async def execute(self, request: UpstreamExecRequest, *, db: Any) -> UpstreamExecResult:
+        self.cookie_scope = get_current_cookie_scope()
+        return await super().execute(request, db=db)
+
+
+@pytest.mark.asyncio
+async def test_handler_runs_upstream_in_the_callers_cookie_scope() -> None:
+    """The worker uses the sync route's (actor, credential) cookie partition.
+
+    The caller's cookie recorded under that partition is forwarded, the
+    upstream call runs with that partition current (so the runner records any
+    Set-Cookie there), and the scope is restored once the job finishes.
+    """
+    url = "https://api.example.com/v1/things"
+    record_upstream_set_cookie(
+        url, "sid=caller; Path=/", actor_id="usr_test", credential_id="cred_1"
+    )
+    executor = _ScopeRecordingExecutor(
+        UpstreamExecResult(status_code=200, body=b"", content_type=None, duration_ms=1)
+    )
+    handler = ExecutionHandler(
+        executor=executor,
+        credential_injector=_FakeInjector(
+            InjectedAuth(headers={}, query_params={}, cookies={}, credential_id="cred_1")
+        ),
+        execution_authorizer=_FakeAuthorizer(),
+        actor_status=_FakeActorStatus(),
+        encryption=_COOKIE_ENCRYPTION,
+    )
+    before = get_current_cookie_scope()
+
+    await handler.execute(
+        "job-cookie-scope",
+        SessionScope(_FakeSession()),
+        payload=_payload(**{INBOUND_COOKIE_PAYLOAD_KEY: _COOKIE_ENCRYPTION.encrypt("sid=caller")}),
+        created_by="usr_test",
+        actor_type="user",
+    )
+
+    req = executor.last_request
+    assert req is not None
+    assert req.headers == {"Cookie": "sid=caller"}
+    assert executor.cookie_scope == "usr_test:cred_1"
+    assert get_current_cookie_scope() == before
+
+
+@pytest.mark.asyncio
+async def test_handler_strips_a_cookie_tracked_for_another_actor() -> None:
+    """A cookie another actor received from the upstream is not replayed for this caller."""
+    url = "https://api.example.com/v1/things"
+    record_upstream_set_cookie(
+        url, "sid=other; Path=/", actor_id="usr_other", credential_id="cred_1"
+    )
+    executor = _RecordingExecutor(
+        UpstreamExecResult(status_code=200, body=b"", content_type=None, duration_ms=1)
+    )
+    handler = ExecutionHandler(
+        executor=executor,
+        credential_injector=_FakeInjector(
+            InjectedAuth(headers={}, query_params={}, cookies={}, credential_id="cred_1")
+        ),
+        execution_authorizer=_FakeAuthorizer(),
+        actor_status=_FakeActorStatus(),
+        encryption=_COOKIE_ENCRYPTION,
+    )
+
+    await handler.execute(
+        "job-cookie-other",
+        SessionScope(_FakeSession()),
+        payload=_payload(**{INBOUND_COOKIE_PAYLOAD_KEY: _COOKIE_ENCRYPTION.encrypt("sid=other")}),
+        created_by="usr_test",
+        actor_type="user",
+    )
+
+    req = executor.last_request
+    assert req is not None
+    assert "Cookie" not in req.headers
 
 
 @pytest.mark.asyncio
@@ -1501,3 +1608,28 @@ async def test_handler_audit_failure_before_dispatch_propagates(error: Exception
         )
 
     assert executor.called is False
+
+
+async def test_the_job_id_is_the_use_key_so_a_retry_is_never_charged_twice() -> None:
+    """The binding's use is taken once per queued job, just before the call goes out."""
+    injector = _FakeInjector(
+        InjectedAuth(headers={}, query_params={}, cookies={}, credential_id="crd_charged")
+    )
+    handler = ExecutionHandler(
+        executor=_RecordingExecutor(
+            UpstreamExecResult(status_code=200, body=b"", content_type=None, duration_ms=1)
+        ),
+        credential_injector=injector,
+        execution_authorizer=_FakeAuthorizer(),
+        actor_status=_FakeActorStatus(),
+    )
+
+    await handler.execute(
+        "job_charged_once",
+        SessionScope(_FakeSession()),
+        payload=_payload(),
+        created_by="agt_abc123",
+        actor_type="agent",
+    )
+
+    assert injector.last_use_key == "job_charged_once"
