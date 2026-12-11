@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.46.0](https://github.com/jentic/jentic-one/compare/v0.45.1...v0.46.0) (2026-12-11)
+
+
+### Features
+
+* **admin:** log authenticated requests with the calling actor ([#2198](https://github.com/jentic/jentic-one/issues/2198)) ([d2c3afa](https://github.com/jentic/jentic-one/commit/d2c3afac03861736d6717333f9f7e857d19426ad))
+* **agents:** expire credential bindings by end date, idle time or use count ([#2172](https://github.com/jentic/jentic-one/issues/2172)) ([5c22088](https://github.com/jentic/jentic-one/commit/5c22088d0d90cbbeeac78193247898e57cdf22dc))
+* **auth:** workload identity federation issuer and token-minting seam ([#2189](https://github.com/jentic/jentic-one/issues/2189)) ([dd5e2ae](https://github.com/jentic/jentic-one/commit/dd5e2aea3c8591e6c46cde5e9e04c64bc3784efd))
+* **broker:** ask the agent to explain a held call, and show the reviewer ([#2070](https://github.com/jentic/jentic-one/issues/2070)) ([5fcad07](https://github.com/jentic/jentic-one/commit/5fcad07fc8ef0ecab068d144bddf60ce4c8a4767))
+* **dev:** add make ready and run it from .harness/setup.sh ([#2179](https://github.com/jentic/jentic-one/issues/2179)) ([8f4d1c0](https://github.com/jentic/jentic-one/commit/8f4d1c0d227be605bcc57d18029ee854e6a7cd99))
+* **extensions:** managed credentials and a public credentials seam, standalone broker router docs, bare-token redaction ([#2156](https://github.com/jentic/jentic-one/issues/2156)) ([3eb95db](https://github.com/jentic/jentic-one/commit/3eb95db137450dbbad77bafb807348ed1303496f))
+* **ui:** redesign agent onboarding, the New agent panel and API setup ([#1905](https://github.com/jentic/jentic-one/issues/1905)) ([90bcb16](https://github.com/jentic/jentic-one/commit/90bcb162855d761064d648bd8b17d4a8a07e4d99))
+* **ui:** review held calls in a shell-wide pop-up with inbox, toast and waiting card ([#2014](https://github.com/jentic/jentic-one/issues/2014)) ([6eefcda](https://github.com/jentic/jentic-one/commit/6eefcdab902dcb1504be9cadd6792418f4331300))
+
+
+### Bug Fixes
+
+* **fixtures:** run the fixtures on pgvector/pgvector:pg16 and stop on a volume with a mismatched collation ([#2178](https://github.com/jentic/jentic-one/issues/2178)) ([5b46b24](https://github.com/jentic/jentic-one/commit/5b46b245745f76f5f3525653c73503f1d3bbe4a3))
+* harden CLI redaction, auth/OAuth lifecycles, registry races, and extension seams ([#2142](https://github.com/jentic/jentic-one/issues/2142)) ([d30ea8a](https://github.com/jentic/jentic-one/commit/d30ea8a7a7a49b77b8b620e998c59556a448dea4))
+* **tests:** count only this database's advisory-lock holders ([#2177](https://github.com/jentic/jentic-one/issues/2177)) ([f1b3855](https://github.com/jentic/jentic-one/commit/f1b38559a49746d8703cf0573316302588d50c74))
+* **tests:** give every test process its own Postgres database, cloned from a template per migration set ([#2176](https://github.com/jentic/jentic-one/issues/2176)) ([368ce63](https://github.com/jentic/jentic-one/commit/368ce639d27e649f55ab30ba0e7a69fd8cdc6cb6))
+
+
+### Refactors
+
+* **broker:** remove unused _scrub_headers helper ([#2180](https://github.com/jentic/jentic-one/issues/2180)) ([2115df7](https://github.com/jentic/jentic-one/commit/2115df79f92cde87ee82599e3ca7e6a1b884c6c0))
+
+
+### Documentation
+
+* **agents:** sync commit conventions and drop dead design-doc paths ([#2173](https://github.com/jentic/jentic-one/issues/2173)) ([0696eb5](https://github.com/jentic/jentic-one/commit/0696eb5176a7b6e095e13b9769a6cfbbd4eda9ab))
+
+
+### Build System
+
+* **deps-dev:** bump @types/node in /ui in the types group ([#2184](https://github.com/jentic/jentic-one/issues/2184)) ([43ee355](https://github.com/jentic/jentic-one/commit/43ee355aa21356f3ed58fcca80978b793a2be5d0))
+* **deps-dev:** bump @types/react in /ui in the react group ([#2193](https://github.com/jentic/jentic-one/issues/2193)) ([9d645e9](https://github.com/jentic/jentic-one/commit/9d645e9dd06acd2749cef9d4568c59277da6df15))
+* **deps-dev:** bump cross-spawn from 7.0.6 to 7.1.2 in /ui ([#2200](https://github.com/jentic/jentic-one/issues/2200)) ([ea84ec0](https://github.com/jentic/jentic-one/commit/ea84ec067e83c5de1dc00ed065a86520d3a43478))
+* **deps-dev:** bump eslint-config-prettier in /ui in the eslint group ([#2191](https://github.com/jentic/jentic-one/issues/2191)) ([e99ce59](https://github.com/jentic/jentic-one/commit/e99ce5980e62f947a4b6041942a249e2f0777faf))
+* **deps-dev:** bump filelock from 4.2.12 to 4.3.0 ([#2195](https://github.com/jentic/jentic-one/issues/2195)) ([2e8a815](https://github.com/jentic/jentic-one/commit/2e8a8154ecf66baf24445682d572aab4a43d4429))
+* **deps-dev:** bump minimatch from 11.0.9 to 11.0.10 in /ui ([#2197](https://github.com/jentic/jentic-one/issues/2197)) ([a820c29](https://github.com/jentic/jentic-one/commit/a820c29be194851e4e3e65317f7c424d7a2b1a2c))
+* **deps-dev:** bump prettier from 3.9.10 to 3.10.1 in /ui ([#2149](https://github.com/jentic/jentic-one/issues/2149)) ([778d2f6](https://github.com/jentic/jentic-one/commit/778d2f6d1460c1d1659e05089ae6a4c8ac2c2ed3))
+* **deps-dev:** bump the vite group in /ui with 4 updates ([#2165](https://github.com/jentic/jentic-one/issues/2165)) ([f36371a](https://github.com/jentic/jentic-one/commit/f36371a9752f884549b3896957e3d540c599d72f))
+* **deps-dev:** bump the vite group in /ui with 5 updates ([#2190](https://github.com/jentic/jentic-one/issues/2190)) ([bb985b0](https://github.com/jentic/jentic-one/commit/bb985b07916e17913b7451674e876e1274b8bc5b))
+* **deps-dev:** bump typescript-eslint ([#2147](https://github.com/jentic/jentic-one/issues/2147)) ([953d719](https://github.com/jentic/jentic-one/commit/953d71941f354050711475135be9037dca160929))
+* **deps-dev:** bump typescript-eslint in /ui in the eslint group ([#2182](https://github.com/jentic/jentic-one/issues/2182)) ([cf9a5a0](https://github.com/jentic/jentic-one/commit/cf9a5a02a5c70261682f37a422a621126d7745d3))
+* **deps-dev:** bump vite from 8.3.7 to 8.3.8 in /ui in the vite group ([#2146](https://github.com/jentic/jentic-one/issues/2146)) ([d690772](https://github.com/jentic/jentic-one/commit/d6907728157eb541a5f85fc37d9cbbb0aba4cb84))
+* **deps:** bump @tanstack/react-query from 5.107.1 to 5.108.2 in /ui ([#2169](https://github.com/jentic/jentic-one/issues/2169)) ([39d255f](https://github.com/jentic/jentic-one/commit/39d255fcabf432b42461dee229b5b5a1e6b7e1c2))
+* **deps:** bump lucide-react from 1.70.0 to 1.74.0 in /ui ([#2150](https://github.com/jentic/jentic-one/issues/2150)) ([d7e0ba9](https://github.com/jentic/jentic-one/commit/d7e0ba967286bdb6dacd9d189798598e04b74e3f))
+* **deps:** bump lucide-react from 1.74.0 to 1.77.0 in /ui ([#2168](https://github.com/jentic/jentic-one/issues/2168)) ([99433d5](https://github.com/jentic/jentic-one/commit/99433d5a861220feb98d05f537d0852ff9be9b9c))
+* **deps:** bump lucide-react from 1.77.0 to 1.85.0 in /ui ([#2192](https://github.com/jentic/jentic-one/issues/2192)) ([8e5e203](https://github.com/jentic/jentic-one/commit/8e5e203adb16afd05c25fc0d080f1e35df0165e6))
+* **deps:** bump postgres in /deploy/docker in the docker-bases group ([#2164](https://github.com/jentic/jentic-one/issues/2164)) ([190490e](https://github.com/jentic/jentic-one/commit/190490e260f8b841c95f9a0cc93142afd2299439))
+* **deps:** bump react-router in /ui in the react group ([#2166](https://github.com/jentic/jentic-one/issues/2166)) ([b765f30](https://github.com/jentic/jentic-one/commit/b765f30e50b270323d3a7515b7f10eb1ecee692d))
+* **deps:** bump the python group across 1 directory with 17 updates ([#2201](https://github.com/jentic/jentic-one/issues/2201)) ([a6d4892](https://github.com/jentic/jentic-one/commit/a6d4892002fc306d54f7bea528a00c2ce589d624))
+* **deps:** bump the python group with 7 updates ([#2153](https://github.com/jentic/jentic-one/issues/2153)) ([e5ca821](https://github.com/jentic/jentic-one/commit/e5ca82185a78c9717b121c9ceb50ea7954cb3190))
+* **deps:** bump the python group with 9 updates ([#2170](https://github.com/jentic/jentic-one/issues/2170)) ([1b20555](https://github.com/jentic/jentic-one/commit/1b20555db3102bca90c8e75bdc280e4335c735d7))
+* **deps:** bump the react group in /ui with 2 updates ([#2183](https://github.com/jentic/jentic-one/issues/2183)) ([94647b5](https://github.com/jentic/jentic-one/commit/94647b5e250272d17a48d956d938b2370098333d))
+
 ## [0.45.1](https://github.com/jentic/jentic-one/compare/v0.45.0...v0.45.1) (2026-11-15)
 
 
