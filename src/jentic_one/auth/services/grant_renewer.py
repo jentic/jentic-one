@@ -18,6 +18,7 @@ from jentic_one.auth.services.errors import (
     CredentialBindingSelfRenewalError,
     CredentialBindingStillExpiredError,
     CredentialBindingSuspendedForRenewalError,
+    CredentialNotBindableError,
     CredentialNotVisibleError,
 )
 from jentic_one.shared.auth.grant_renewal import (
@@ -45,7 +46,13 @@ class AgentGrantRenewer:
             await self._agents.require_renewable(
                 agent_id, credential_id=credential_id, identity=identity
             )
-        except (ActorNotFoundError, CredentialNotVisibleError, CredentialBindingSelfRenewalError):
+        except (
+            ActorNotFoundError,
+            CredentialNotVisibleError,
+            CredentialBindingSelfRenewalError,
+            # A managed credential is never renewable (as `:renew` answers 409).
+            CredentialNotBindableError,
+        ):
             return False
         return True
 

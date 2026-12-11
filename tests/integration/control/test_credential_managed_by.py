@@ -3,7 +3,8 @@
 Real control and admin databases. Covers ``jentic_one.control.credentials_seam``
 (header, ``apply_credential`` and its marker scope, managed create/update/delete), the HTTP 409
 ``credential_managed`` refusals on ``PATCH``/``DELETE /credentials/{id}``, the
-refusal to bind a managed credential to an agent, and the broker resolver
+refusal to bind a managed credential to an agent or to renew, edit or resume
+such a binding, and the broker resolver
 never selecting a managed credential.
 """
 
@@ -24,6 +25,10 @@ from jentic_one.admin.core.schema.agents import Agent
 from jentic_one.admin.core.schema.audit import AuditEntry
 from jentic_one.auth.services.agent_service import AgentService
 from jentic_one.auth.services.errors import CredentialNotBindableError
+from jentic_one.auth.services.grant_renewer import AgentGrantRenewer
+from jentic_one.auth.web.app import get_exception_handlers as get_auth_exception_handlers
+from jentic_one.auth.web.deps import get_agent_service
+from jentic_one.auth.web.routers import agents as agents_router
 from jentic_one.broker.services.credentials.errors import (
     CredentialIdNotFoundError,
     CredentialNotProvisionedError,
@@ -36,6 +41,7 @@ from jentic_one.control.services.credentials.service import CredentialService
 from jentic_one.control.web.app import get_exception_handlers
 from jentic_one.control.web.deps import get_credential_service
 from jentic_one.control.web.routers import credentials as credentials_router
+from jentic_one.shared.auth.grant_renewal import GrantRenewalPolicy, GrantRenewalRefusedError
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.aws.sigv4 import SigV4Material, sign_request
 from jentic_one.shared.context import Context
@@ -655,6 +661,124 @@ async def test_binding_a_managed_credential_is_refused(
         agent_id, credential_id=plain.credential_id, identity=_ADMIN
     )
     assert await _binding_count(ctx, plain.credential_id) == 1
+
+
+async def _seed_managed_binding(ctx: Context) -> tuple[str, str]:
+    """A binding to a managed credential, as one made before it became managed.
+
+    Binding refuses a managed credential, so the row is written directly.
+    """
+    agent_id = await _seed_agent(ctx)
+    header = await seam.create_managed_credential(
+        ctx, _api_key_payload(), identity=_OWNER, managed_by=_MARKER
+    )
+    async with ctx.admin_db.session() as session:
+        session.add(
+            AgentCredentialBinding(
+                agent_id=agent_id, credential_id=header.id, created_by=_ADMIN.sub, max_quota=3
+            )
+        )
+        await session.commit()
+    return agent_id, header.id
+
+
+async def _binding_row(ctx: Context, credential_id: str) -> AgentCredentialBinding:
+    async with ctx.admin_db.session() as session:
+        rows = await session.execute(
+            select(AgentCredentialBinding).where(
+                AgentCredentialBinding.credential_id == credential_id
+            )
+        )
+        return rows.scalars().one()
+
+
+async def test_renewing_or_editing_a_managed_credential_binding_is_refused(
+    integration_context: Context, clean: None
+) -> None:
+    ctx = integration_context
+    agent_id, credential_id = await _seed_managed_binding(ctx)
+    svc = AgentService(ctx)
+    # Even org:admin, who may renew or edit any binding, is refused, as for bind and resume.
+    with pytest.raises(CredentialNotBindableError):
+        await svc.renew_credential(agent_id, credential_id=credential_id, identity=_ADMIN)
+    with pytest.raises(CredentialNotBindableError):
+        await svc.update_credential_binding(
+            agent_id,
+            credential_id=credential_id,
+            identity=_ADMIN,
+            change=GrantRenewalPolicy(max_quota=10),
+        )
+    with pytest.raises(CredentialNotBindableError):
+        await svc.resume_credential(agent_id, credential_id=credential_id, identity=_ADMIN)
+    # A grant_renewal decision reads it as not renewable (no 500).
+    renewer = AgentGrantRenewer(ctx)
+    assert not await renewer.may_renew(
+        identity=_ADMIN, agent_id=agent_id, credential_id=credential_id
+    )
+    with pytest.raises(GrantRenewalRefusedError):
+        await renewer.renew(
+            identity=_ADMIN,
+            agent_id=agent_id,
+            credential_id=credential_id,
+            policy=GrantRenewalPolicy(),
+        )
+    # Nothing was written.
+    row = await _binding_row(ctx, credential_id)
+    assert row.renewed_at is None
+    assert row.max_quota == 3
+
+
+def _agents_app(ctx: Context, identity: Identity) -> FastAPI:
+    app = FastAPI()
+    app.include_router(agents_router.router)
+    for exc_class, handler in get_auth_exception_handlers():
+        app.add_exception_handler(exc_class, handler)
+    app.dependency_overrides[get_ctx] = lambda: ctx
+    app.dependency_overrides[get_agent_service] = lambda: AgentService(ctx)
+    app.dependency_overrides[shared_deps.resolve_identity] = lambda: identity
+    app.state.ctx = ctx
+    return app
+
+
+async def test_http_renew_and_patch_of_a_managed_credential_binding_are_409(
+    integration_context: Context, clean: None
+) -> None:
+    ctx = integration_context
+    agent_id, credential_id = await _seed_managed_binding(ctx)
+    transport = httpx.ASGITransport(app=_agents_app(ctx, _ADMIN))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        renewed = await client.post(f"/agents/{agent_id}/credentials/{credential_id}:renew")
+        patched = await client.patch(
+            f"/agents/{agent_id}/credentials/{credential_id}", json={"max_quota": 10}
+        )
+    assert renewed.status_code == 409
+    assert renewed.json()["type"].endswith("credential_managed")
+    assert patched.status_code == 409
+    assert patched.json()["type"].endswith("credential_managed")
+    row = await _binding_row(ctx, credential_id)
+    assert row.renewed_at is None
+    assert row.max_quota == 3
+
+
+async def test_renewing_and_editing_an_unmanaged_credential_binding_still_work(
+    integration_context: Context, clean: None
+) -> None:
+    ctx = integration_context
+    agent_id = await _seed_agent(ctx)
+    plain = await CredentialService(ctx).create(_api_key_payload("Plain key"), identity=_OWNER)
+    svc = AgentService(ctx)
+    await svc.bind_credential(agent_id, credential_id=plain.credential_id, identity=_ADMIN)
+    renewed = await svc.renew_credential(
+        agent_id, credential_id=plain.credential_id, identity=_ADMIN
+    )
+    assert renewed.renewed_at is not None
+    edited = await svc.update_credential_binding(
+        agent_id,
+        credential_id=plain.credential_id,
+        identity=_ADMIN,
+        change=GrantRenewalPolicy(max_quota=10),
+    )
+    assert edited.max_quota == 10
 
 
 async def test_managed_credential_is_not_an_existing_connect_candidate(

@@ -13790,8 +13790,9 @@ type ClientInterface interface {
 	//
 	// It takes the same checks as `:resume`: the caller must own the credential (or
 	// hold `org:admin`) as well as see the agent. An agent cannot edit its own
-	// binding (403 `credential_binding_self_renewal`). Audited; broker caches are
-	// invalidated, so a shortened deadline is checked on every broker. A separate
+	// binding (403 `credential_binding_self_renewal`). A credential managed by an
+	// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+	// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
 	// broker may cache a denial until its binding-cache TTL elapses. Returns the
 	// binding.
 	//
@@ -13827,8 +13828,9 @@ type ClientInterface interface {
 	//
 	// It takes the same checks as `:resume`: the caller must own the credential (or
 	// hold `org:admin`) as well as see the agent. An agent cannot edit its own
-	// binding (403 `credential_binding_self_renewal`). Audited; broker caches are
-	// invalidated, so a shortened deadline is checked on every broker. A separate
+	// binding (403 `credential_binding_self_renewal`). A credential managed by an
+	// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+	// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
 	// broker may cache a denial until its binding-cache TTL elapses. Returns the
 	// binding.
 	//
@@ -13859,8 +13861,9 @@ type ClientInterface interface {
 	// date has passed and that has no `renewal_period` is 409
 	// `credential_binding_no_renewal_period`: PATCH `expires_at` or
 	// `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
-	// renew its own binding (403 `credential_binding_self_renewal`). Audited; broker
-	// caches are invalidated. Returns the binding.
+	// renew its own binding (403 `credential_binding_self_renewal`). A credential
+	// managed by an extension is 409 `credential_managed`, as for bind and
+	// `:resume`. Audited; broker caches are invalidated. Returns the binding.
 	//
 	// Corresponds with POST /agents/{agent_id}/credentials/{credential_id}:renew (the `RenewAgentCredentialBinding` operationId).
 	RenewAgentCredentialBinding(ctx context.Context, agentId string, credentialId string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -17430,8 +17433,9 @@ func (c *Client) UnbindAgentCredential(ctx context.Context, agentId string, cred
 //
 // It takes the same checks as `:resume`: the caller must own the credential (or
 // hold `org:admin`) as well as see the agent. An agent cannot edit its own
-// binding (403 `credential_binding_self_renewal`). Audited; broker caches are
-// invalidated, so a shortened deadline is checked on every broker. A separate
+// binding (403 `credential_binding_self_renewal`). A credential managed by an
+// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
 // broker may cache a denial until its binding-cache TTL elapses. Returns the
 // binding.
 //
@@ -17477,8 +17481,9 @@ func (c *Client) UpdateAgentCredentialBindingWithBody(ctx context.Context, agent
 //
 // It takes the same checks as `:resume`: the caller must own the credential (or
 // hold `org:admin`) as well as see the agent. An agent cannot edit its own
-// binding (403 `credential_binding_self_renewal`). Audited; broker caches are
-// invalidated, so a shortened deadline is checked on every broker. A separate
+// binding (403 `credential_binding_self_renewal`). A credential managed by an
+// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
 // broker may cache a denial until its binding-cache TTL elapses. Returns the
 // binding.
 //
@@ -17519,8 +17524,9 @@ func (c *Client) UpdateAgentCredentialBinding(ctx context.Context, agentId strin
 // date has passed and that has no `renewal_period` is 409
 // `credential_binding_no_renewal_period`: PATCH `expires_at` or
 // `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
-// renew its own binding (403 `credential_binding_self_renewal`). Audited; broker
-// caches are invalidated. Returns the binding.
+// renew its own binding (403 `credential_binding_self_renewal`). A credential
+// managed by an extension is 409 `credential_managed`, as for bind and
+// `:resume`. Audited; broker caches are invalidated. Returns the binding.
 //
 // Corresponds with POST /agents/{agent_id}/credentials/{credential_id}:renew (the `RenewAgentCredentialBinding` operationId).
 func (c *Client) RenewAgentCredentialBinding(ctx context.Context, agentId string, credentialId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -31887,8 +31893,9 @@ type ClientWithResponsesInterface interface {
 	//
 	// It takes the same checks as `:resume`: the caller must own the credential (or
 	// hold `org:admin`) as well as see the agent. An agent cannot edit its own
-	// binding (403 `credential_binding_self_renewal`). Audited; broker caches are
-	// invalidated, so a shortened deadline is checked on every broker. A separate
+	// binding (403 `credential_binding_self_renewal`). A credential managed by an
+	// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+	// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
 	// broker may cache a denial until its binding-cache TTL elapses. Returns the
 	// binding.
 	//
@@ -31924,8 +31931,9 @@ type ClientWithResponsesInterface interface {
 	//
 	// It takes the same checks as `:resume`: the caller must own the credential (or
 	// hold `org:admin`) as well as see the agent. An agent cannot edit its own
-	// binding (403 `credential_binding_self_renewal`). Audited; broker caches are
-	// invalidated, so a shortened deadline is checked on every broker. A separate
+	// binding (403 `credential_binding_self_renewal`). A credential managed by an
+	// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+	// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
 	// broker may cache a denial until its binding-cache TTL elapses. Returns the
 	// binding.
 	//
@@ -31956,8 +31964,9 @@ type ClientWithResponsesInterface interface {
 	// date has passed and that has no `renewal_period` is 409
 	// `credential_binding_no_renewal_period`: PATCH `expires_at` or
 	// `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
-	// renew its own binding (403 `credential_binding_self_renewal`). Audited; broker
-	// caches are invalidated. Returns the binding.
+	// renew its own binding (403 `credential_binding_self_renewal`). A credential
+	// managed by an extension is 409 `credential_managed`, as for bind and
+	// `:resume`. Audited; broker caches are invalidated. Returns the binding.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -51995,8 +52004,9 @@ func (c *ClientWithResponses) UnbindAgentCredentialWithResponse(ctx context.Cont
 //
 // It takes the same checks as `:resume`: the caller must own the credential (or
 // hold `org:admin`) as well as see the agent. An agent cannot edit its own
-// binding (403 `credential_binding_self_renewal`). Audited; broker caches are
-// invalidated, so a shortened deadline is checked on every broker. A separate
+// binding (403 `credential_binding_self_renewal`). A credential managed by an
+// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
 // broker may cache a denial until its binding-cache TTL elapses. Returns the
 // binding.
 //
@@ -52038,8 +52048,9 @@ func (c *ClientWithResponses) UpdateAgentCredentialBindingWithBodyWithResponse(c
 //
 // It takes the same checks as `:resume`: the caller must own the credential (or
 // hold `org:admin`) as well as see the agent. An agent cannot edit its own
-// binding (403 `credential_binding_self_renewal`). Audited; broker caches are
-// invalidated, so a shortened deadline is checked on every broker. A separate
+// binding (403 `credential_binding_self_renewal`). A credential managed by an
+// extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+// broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
 // broker may cache a denial until its binding-cache TTL elapses. Returns the
 // binding.
 //
@@ -52076,8 +52087,9 @@ func (c *ClientWithResponses) UpdateAgentCredentialBindingWithResponse(ctx conte
 // date has passed and that has no `renewal_period` is 409
 // `credential_binding_no_renewal_period`: PATCH `expires_at` or
 // `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
-// renew its own binding (403 `credential_binding_self_renewal`). Audited; broker
-// caches are invalidated. Returns the binding.
+// renew its own binding (403 `credential_binding_self_renewal`). A credential
+// managed by an extension is 409 `credential_managed`, as for bind and
+// `:resume`. Audited; broker caches are invalidated. Returns the binding.
 //
 // Returns a wrapper object for the known response body format(s).
 //

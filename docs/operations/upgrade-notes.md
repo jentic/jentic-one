@@ -21,7 +21,9 @@ Changes on `main` since 0.44.0; they ship in the next release.
   credential an in-process extension created through
   `jentic_one.control.credentials_seam` carries `managed_by: {kind, ref}` in
   credential responses, and returns **`409 credential_managed`** when you try to
-  bind it to an agent (`POST /agents/{id}/credentials`), edit it
+  bind it to an agent (`POST /agents/{id}/credentials`), resume, renew or edit
+  such a binding (`POST /agents/{id}/credentials/{credential_id}:resume`,
+  `POST …:renew`, `PATCH /agents/{id}/credentials/{credential_id}`), edit it
   (`PATCH /credentials/{id}`), reconnect it (`POST /credentials/{id}/connect`)
   or delete it (`DELETE /credentials/{id}`); an `org:admin` may still delete
   it. The broker never injects such a credential

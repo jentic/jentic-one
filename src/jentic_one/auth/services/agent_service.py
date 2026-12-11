@@ -1319,8 +1319,10 @@ class AgentService:
         a binding: a human (never an agent; the agent itself gets
         ``CredentialBindingSelfRenewalError``), the agent's owner or an
         ``org:admin`` (else ``ActorNotFoundError``), and the credential's owner
-        or an ``org:admin`` (else ``CredentialNotVisibleError``). The renew
-        endpoint and a ``grant_renewal`` decision both go through here.
+        or an ``org:admin`` (else ``CredentialNotVisibleError``). A credential an
+        extension manages is refused (``CredentialNotBindableError``), as binding
+        and resuming refuse it. The renew and PATCH endpoints and a
+        ``grant_renewal`` decision all go through here.
         """
         if self._is_own_binding(agent_id, identity):
             # Only an operator renews or edits an agent's access; say so rather
@@ -1335,6 +1337,8 @@ class AgentService:
                 ref = await CredentialRefRepository.get_by_id(session, credential_id)
         if ref is None or not self._can_bind_credential(identity, ref.created_by):
             raise CredentialNotVisibleError(credential_id)
+        if ref.managed_by_kind is not None:
+            raise CredentialNotBindableError(credential_id)
         return agent, ref
 
     async def _write_change(

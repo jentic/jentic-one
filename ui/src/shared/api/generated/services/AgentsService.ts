@@ -559,8 +559,9 @@ export class AgentsService {
      *
      * It takes the same checks as `:resume`: the caller must own the credential (or
      * hold `org:admin`) as well as see the agent. An agent cannot edit its own
-     * binding (403 `credential_binding_self_renewal`). Audited; broker caches are
-     * invalidated, so a shortened deadline is checked on every broker. A separate
+     * binding (403 `credential_binding_self_renewal`). A credential managed by an
+     * extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+     * broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
      * broker may cache a denial until its binding-cache TTL elapses. Returns the
      * binding.
      * @returns CredentialBindingResponse Successful Response
@@ -604,7 +605,7 @@ export class AgentsService {
                 401: `Unauthorized`,
                 403: `The caller is the agent itself (\`credential_binding_self_renewal\`, with a \`prompt_human\` directive), or lacks the permission`,
                 404: `No binding exists (\`credential_binding_not_found\`), the agent is not visible to the caller (\`actor_not_found\`), or the credential is not owned by the caller (\`credential_not_found\`)`,
-                409: `The binding has ended and the body would not revive it (\`credential_binding_still_expired\`; \`expired_reason\` names the limit still reached). Nothing is written.`,
+                409: `The binding has ended and the body would not revive it (\`credential_binding_still_expired\`; \`expired_reason\` names the limit still reached), or the credential is managed by an extension (\`credential_managed\`). Nothing is written.`,
                 422: `Unprocessable Entity`,
                 500: `Internal Server Error`,
                 503: `Service Unavailable`,
@@ -633,8 +634,9 @@ export class AgentsService {
      * date has passed and that has no `renewal_period` is 409
      * `credential_binding_no_renewal_period`: PATCH `expires_at` or
      * `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
-     * renew its own binding (403 `credential_binding_self_renewal`). Audited; broker
-     * caches are invalidated. Returns the binding.
+     * renew its own binding (403 `credential_binding_self_renewal`). A credential
+     * managed by an extension is 409 `credential_managed`, as for bind and
+     * `:resume`. Audited; broker caches are invalidated. Returns the binding.
      * @returns CredentialBindingResponse Successful Response
      * @throws ApiError
      */
@@ -663,7 +665,7 @@ export class AgentsService {
                 401: `Unauthorized`,
                 403: `The caller is the agent itself (\`credential_binding_self_renewal\`, with a \`prompt_human\` directive), or lacks the permission`,
                 404: `No binding exists (\`credential_binding_not_found\`), the agent is not visible to the caller (\`actor_not_found\`), or the credential is not owned by the caller (\`credential_not_found\`)`,
-                409: `The binding is suspended (\`credential_binding_suspended\`; use \`:resume\`), or its end date has passed and it has no \`renewal_period\` to move it by (\`credential_binding_no_renewal_period\`; PATCH \`expires_at\` or \`renewal_period\`). Nothing is written.`,
+                409: `The binding is suspended (\`credential_binding_suspended\`; use \`:resume\`), or its end date has passed and it has no \`renewal_period\` to move it by (\`credential_binding_no_renewal_period\`; PATCH \`expires_at\` or \`renewal_period\`), or the credential is managed by an extension (\`credential_managed\`). Nothing is written.`,
                 422: `The binding's \`renewal_period\` is longer than the org's current \`max_expires_in\` (\`grant_policy_limit_exceeded\`): PATCH a shorter \`renewal_period\`, then renew. Nothing is written.`,
                 500: `Internal Server Error`,
                 503: `Service Unavailable`,

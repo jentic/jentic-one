@@ -642,7 +642,8 @@ async def bind_credential(
         conflict(
             "The binding has ended and the body would not revive it "
             "(`credential_binding_still_expired`; `expired_reason` names the limit still "
-            "reached). Nothing is written."
+            "reached), or the credential is managed by an extension (`credential_managed`). "
+            "Nothing is written."
         ),
         {
             403: {
@@ -687,8 +688,9 @@ async def update_credential_binding(
 
     It takes the same checks as `:resume`: the caller must own the credential (or
     hold `org:admin`) as well as see the agent. An agent cannot edit its own
-    binding (403 `credential_binding_self_renewal`). Audited; broker caches are
-    invalidated, so a shortened deadline is checked on every broker. A separate
+    binding (403 `credential_binding_self_renewal`). A credential managed by an
+    extension is 409 `credential_managed`, as for bind and `:resume`. Audited;
+    broker caches are invalidated, so a shortened deadline is checked on every broker. A separate
     broker may cache a denial until its binding-cache TTL elapses. Returns the
     binding.
     """
@@ -724,7 +726,8 @@ async def update_credential_binding(
         conflict(
             "The binding is suspended (`credential_binding_suspended`; use `:resume`), or "
             "its end date has passed and it has no `renewal_period` to move it by "
-            "(`credential_binding_no_renewal_period`; PATCH `expires_at` or `renewal_period`). "
+            "(`credential_binding_no_renewal_period`; PATCH `expires_at` or `renewal_period`), "
+            "or the credential is managed by an extension (`credential_managed`). "
             "Nothing is written."
         ),
         {
@@ -771,8 +774,9 @@ async def renew_credential_binding(
     date has passed and that has no `renewal_period` is 409
     `credential_binding_no_renewal_period`: PATCH `expires_at` or
     `renewal_period` first. It takes the same checks as `:resume`; an agent cannot
-    renew its own binding (403 `credential_binding_self_renewal`). Audited; broker
-    caches are invalidated. Returns the binding.
+    renew its own binding (403 `credential_binding_self_renewal`). A credential
+    managed by an extension is 409 `credential_managed`, as for bind and
+    `:resume`. Audited; broker caches are invalidated. Returns the binding.
     """
     binding = await agent_svc.renew_credential(
         agent_id, credential_id=credential_id, identity=identity
