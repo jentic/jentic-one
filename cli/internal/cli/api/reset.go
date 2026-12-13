@@ -165,7 +165,7 @@ func (a *app) resetAll(ctx context.Context, st *config.AgentState, opts *resetOp
 	// continuation live in execMcpServiceReset (a skipped account — and the
 	// copy it still needs — resurfaces on the next run's survey).
 	if mcpPlan.any() {
-		resetMcpTeardown(a, mcpPlan)
+		resetMcpTeardown(a, mcpPlan, opts.accountOnly)
 	}
 	if wipe.any() {
 		if err := a.execIdentityWipe(wipe); err != nil {

@@ -1326,7 +1326,7 @@ func TestResetAccountOnly(t *testing.T) {
 				return nil
 			}
 			var removed []mcpServicePlan
-			resetMcpTeardown = func(_ *app, plan mcpIsolationPlan) { removed = plan.accounts }
+			resetMcpTeardown = func(_ *app, plan mcpIsolationPlan, _ bool) { removed = plan.accounts }
 
 			cmd := newResetCmd(a)
 			args := []string{"--account-only"}
@@ -1357,6 +1357,32 @@ func TestResetAccountOnly(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResetMcpRetryKeepsScope(t *testing.T) {
+	withXDG(t)
+	// An invalid account fails validation before any privileged command runs.
+	stubResetMcpSurvey(t, mcpIsolationPlan{
+		accounts: []mcpServicePlan{{user: "invalid user"}},
+		binary:   true,
+	})
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--force", "--account-only"}, "re-run `jentic reset --account-only` to finish"},
+		{[]string{"--force"}, "re-run `jentic reset` to finish"},
+	} {
+		a := testApp(t)
+		cmd := newResetCmd(a)
+		cmd.SetArgs(tc.args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Out.(*bytes.Buffer).String(); !strings.Contains(got, tc.want) {
+			t.Errorf("reset %v: want %q in output:\n%s", tc.args, tc.want, got)
+		}
 	}
 }
 

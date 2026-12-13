@@ -74,7 +74,13 @@ func (a *app) printMcpServicePlan(plan mcpIsolationPlan) {
 // identity wipe) still complete; the survivors show up again on a re-run.
 // The shared root-owned jentic copy goes LAST, and only once every account
 // (and so every sudoers line naming it) is gone.
-func (a *app) execMcpServiceReset(plan mcpIsolationPlan) {
+func (a *app) execMcpServiceReset(plan mcpIsolationPlan, accountOnly bool) {
+	retryCmd := "jentic reset"
+	if accountOnly {
+		retryCmd += " --account-only"
+	}
+	retryHint := "(re-run `" + retryCmd + "` to finish)"
+
 	anyFailed := false
 	for _, p := range plan.accounts {
 		if err := localagent.ValidateAccount(p.user, p.homeDir); err != nil {
@@ -93,7 +99,7 @@ func (a *app) execMcpServiceReset(plan mcpIsolationPlan) {
 			c := step.Cmd
 			c.Stdout, c.Stderr = a.Out, a.Err
 			if err := c.Run(); err != nil {
-				fmt.Fprintln(a.Out, theme.Warnf("%s: %v (re-run `jentic reset` to finish)", step.What, err))
+				fmt.Fprintln(a.Out, theme.Warnf("%s: %v %s", step.What, err, retryHint))
 				failed = true
 				break
 			}
@@ -109,7 +115,7 @@ func (a *app) execMcpServiceReset(plan mcpIsolationPlan) {
 		return
 	}
 	if anyFailed {
-		fmt.Fprintln(a.Out, theme.Warnf("keeping %s while an MCP service account remains (re-run `jentic reset` to finish)", localagent.ServiceBinaryPath()))
+		fmt.Fprintln(a.Out, theme.Warnf("keeping %s while an MCP service account remains %s", localagent.ServiceBinaryPath(), retryHint))
 		return
 	}
 	what := "remove the root-owned jentic copy " + localagent.ServiceBinaryPath()
@@ -117,6 +123,6 @@ func (a *app) execMcpServiceReset(plan mcpIsolationPlan) {
 	c := localagent.RemoveServiceBinaryCmd()
 	c.Stdout, c.Stderr = a.Out, a.Err
 	if err := c.Run(); err != nil {
-		fmt.Fprintln(a.Out, theme.Warnf("%s: %v (re-run `jentic reset` to finish)", what, err))
+		fmt.Fprintln(a.Out, theme.Warnf("%s: %v %s", what, err, retryHint))
 	}
 }
