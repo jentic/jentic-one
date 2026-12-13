@@ -1966,8 +1966,10 @@ named-user ACLs stamped across your home (both the leaf read/write grants and
 the execute-only ancestor traverse grants), and the passwordless-launch
 sudoers drop-in — plus any MCP-isolation service accounts (`_jentic-<runtime>`,
 their sudoers lines, their exported key material, and the root-owned jentic
-copy they ran). Current releases never create these. Then it wipes
-your OWN jentic identity state: the store
+copy they ran). Current releases never create these.
+
+Use --account-only to stop after account cleanup and keep your jentic identity
+state. By default, reset also wipes your own jentic store
 (contexts, environments, identities, keys, tokens under ~/.config/jentic and
 ~/.local/state/jentic) and any legacy V1 profile tree under ~/.jentic. The
 account's home is PRESERVED by default (re-owned to you); deleting it takes
@@ -1987,6 +1989,7 @@ never touches another user's files.
 
 | Flag | Shorthand | Type | Default | Description |
 |---|---|---|---|---|
+| `--account-only` |  | `bool` | `false` | remove leftover agent and MCP service accounts while keeping your jentic identity state |
 | `--delete-home` |  | `bool` | `false` | also delete the agent's home directory (non-interactive opt-in; pairs with --force) |
 | `--force` |  | `bool` | `false` | skip the typed-name confirmation (the only non-interactive escape hatch; use with care) |
 
@@ -1996,6 +1999,7 @@ Also accepts the [jentic global flags](#jentic-global-flags).
 
 ```sh
 jentic reset                              # full clean slate: any agent account + your identity state
+jentic reset --account-only               # remove leftover accounts and keep your identity state
 jentic reset --force                      # non-interactive; keeps the home
 jentic reset --force --delete-home        # non-interactive; deletes the home
 ```

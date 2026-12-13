@@ -12,7 +12,7 @@ import (
 	"github.com/jentic/jentic-one/cli/internal/theme"
 )
 
-// resetOptions collects the two escape-hatch flags. Neither is a convenience:
+// resetOptions selects the scope and controls confirmation and home deletion:
 //   - --force skips typed-name confirmation and is required for non-interactive
 //     reset; without --delete-home, forced reset preserves the agent's home.
 //   - --force --delete-home enables non-interactive home deletion; forced
@@ -23,8 +23,9 @@ import (
 //   - Without --force in a non-interactive shell, reset is refused before home
 //     deletion.
 type resetOptions struct {
-	deleteHome bool
-	force      bool
+	accountOnly bool
+	deleteHome  bool
+	force       bool
 }
 
 func newResetCmd(app *app) *cobra.Command {
@@ -39,8 +40,9 @@ func newResetCmd(app *app) *cobra.Command {
 			"the execute-only ancestor traverse grants), and the passwordless-launch\n" +
 			"sudoers drop-in — plus any MCP-isolation service accounts (`_jentic-<runtime>`,\n" +
 			"their sudoers lines, their exported key material, and the root-owned jentic\n" +
-			"copy they ran). Current releases never create these. Then it wipes\n" +
-			"your OWN jentic identity state: the store\n" +
+			"copy they ran). Current releases never create these.\n\n" +
+			"Use --account-only to stop after account cleanup and keep your jentic identity\n" +
+			"state. By default, reset also wipes your own jentic store\n" +
 			"(contexts, environments, identities, keys, tokens under ~/.config/jentic and\n" +
 			"~/.local/state/jentic) and any legacy V1 profile tree under ~/.jentic. The\n" +
 			"account's home is PRESERVED by default (re-owned to you); deleting it takes\n" +
@@ -53,6 +55,7 @@ func newResetCmd(app *app) *cobra.Command {
 			"touching anything. It only ever removes the agent's own named-user ACLs and\n" +
 			"never touches another user's files.",
 		Example: "  jentic reset                              # full clean slate: any agent account + your identity state\n" +
+			"  jentic reset --account-only               # remove leftover accounts and keep your identity state\n" +
 			"  jentic reset --force                      # non-interactive; keeps the home\n" +
 			"  jentic reset --force --delete-home        # non-interactive; deletes the home",
 		Args: cobra.NoArgs,
@@ -60,6 +63,8 @@ func newResetCmd(app *app) *cobra.Command {
 			return app.resetE(cmd.Context(), opts)
 		},
 	}
+	cmd.Flags().BoolVar(&opts.accountOnly, "account-only", false,
+		"remove leftover agent and MCP service accounts while keeping your jentic identity state")
 	cmd.Flags().BoolVar(&opts.force, "force", false,
 		"skip the typed-name confirmation (the only non-interactive escape hatch; use with care)")
 	cmd.Flags().BoolVar(&opts.deleteHome, "delete-home", false,
@@ -82,17 +87,17 @@ func (a *app) resetE(ctx context.Context, opts *resetOptions) error {
 	return a.resetAll(ctx, st, opts, interactive, operator, operatorHome)
 }
 
-// resetAll is the full clean slate: it tears down the shared agent account (Unix
-// user, ACLs, sudoers, home disposition), removes any MCP-isolation service
-// accounts (their sudoers lines, exported key material, and the root-owned
-// jentic copy they run), and then wipes the
-// operator's OWN jentic identity state — the XDG store and any legacy V1 tree.
-// Everything is previewed first, then a single "reset" confirmation authorises
-// the lot.
+var (
+	resetMcpSurvey   = surveyMcpIsolation
+	resetMcpTeardown = (*app).execMcpServiceReset
+)
+
+// resetAll previews and confirms account cleanup and, for a full reset, the
+// operator's identity wipe. Deleting the agent home requires a separate opt-in.
 func (a *app) resetAll(ctx context.Context, st *config.AgentState, opts *resetOptions, interactive bool, operator, operatorHome string) error {
 	acct, hasAcct := st.AgentAccount()
 	hasPlan := hasAcct && acct.User != ""
-	mcpPlan := surveyMcpIsolation(ctx)
+	mcpPlan := resetMcpSurvey(ctx)
 
 	var plan resetPlan
 	if hasPlan || mcpPlan.any() {
@@ -108,25 +113,28 @@ func (a *app) resetAll(ctx context.Context, st *config.AgentState, opts *resetOp
 		a.printMcpServicePlan(mcpPlan)
 	}
 
-	// Preview the operator's own identity-state wipe alongside the account plan.
-	wipe := surveyIdentityWipe(a.Paths)
+	var wipe identityWipe
+	if !opts.accountOnly {
+		wipe = surveyIdentityWipe(a.Paths)
+	}
 	if wipe.any() {
 		a.printIdentityWipePlan(wipe)
 	}
 
-	// Nothing to do at all — no account, no MCP service accounts, and no
-	// identity state — is a friendly no-op.
 	if !hasPlan && !mcpPlan.any() && !wipe.any() {
-		fmt.Fprintln(a.Out, theme.Dim.Render("Nothing to reset (no agent account, no jentic identity state)."))
+		message := "Nothing to reset (no agent account, no jentic identity state)."
+		if opts.accountOnly {
+			message = "Nothing to reset (no leftover accounts found)."
+		}
+		fmt.Fprintln(a.Out, theme.Dim.Render(message))
 		return nil
 	}
 
-	// Single whole-slate confirmation: type "reset".
 	if !opts.force {
 		if !interactive {
 			return errors.New("refusing to reset non-interactively without --force (no safe default for destruction)")
 		}
-		ok, err := a.confirmFullReset()
+		ok, err := a.confirmReset(opts.accountOnly)
 		if err != nil {
 			return err
 		}
@@ -138,10 +146,7 @@ func (a *app) resetAll(ctx context.Context, st *config.AgentState, opts *resetOp
 
 	// Execute: tear the account down, then wipe the operator's own identity state
 	// LAST so a failure tearing down the account never leaves the operator without
-	// the config that records what still needs cleaning. The whole-slate "reset"
-	// confirmation authorises the teardown, but NOT home deletion — that stays a
-	// separate, opt-in decision, so a full reset preserves the agent home unless
-	// the operator explicitly asks otherwise.
+	// the config that records what still needs cleaning.
 	if hasPlan {
 		deleteHome := opts.deleteHome
 		if !opts.force && interactive && plan.homeDir != "" {
@@ -160,7 +165,7 @@ func (a *app) resetAll(ctx context.Context, st *config.AgentState, opts *resetOp
 	// continuation live in execMcpServiceReset (a skipped account — and the
 	// copy it still needs — resurfaces on the next run's survey).
 	if mcpPlan.any() {
-		a.execMcpServiceReset(mcpPlan)
+		resetMcpTeardown(a, mcpPlan)
 	}
 	if wipe.any() {
 		if err := a.execIdentityWipe(wipe); err != nil {

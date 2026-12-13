@@ -8,6 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1250,35 +1251,113 @@ func TestResetRunsAsOperator(t *testing.T) {
 	}
 }
 
-// seedIdentityState creates an XDG config tree, state tree, and a legacy
-// V1 profiles dir (plus MIGRATED marker), so a full reset has identity state to
-// wipe in all three places.
-func seedIdentityState(t *testing.T, app *app) (configDir, stateDir, legacyProfiles string) {
+// seedIdentityState creates operator files in both XDG trees and a V1 profile.
+func seedIdentityState(t *testing.T, app *app) (files map[string]string, dirs []string) {
 	t.Helper()
 	configDir, err := sdkconfig.ConfigDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateDir, err = sdkconfig.StateDir()
+	stateDir, err := sdkconfig.StateDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []string{configDir, stateDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
+	legacyProfiles := filepath.Join(app.Paths.ProfilesDir(), "work")
+	files = map[string]string{
+		filepath.Join(configDir, "config.yaml"):      "active_context: work\n",
+		filepath.Join(stateDir, "tokens.json"):       "{}\n",
+		filepath.Join(legacyProfiles, "config.yaml"): "name: work\n",
+		filepath.Join(app.Paths.Dir(), "MIGRATED"):   "x\n",
+	}
+	for path, contents := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte("active_context: work\n"), 0o600); err != nil {
-		t.Fatal(err)
+	return files, []string{configDir, stateDir, legacyProfiles}
+}
+
+func stubResetMcpSurvey(t *testing.T, plan mcpIsolationPlan) {
+	t.Helper()
+	original := resetMcpSurvey
+	t.Cleanup(func() { resetMcpSurvey = original })
+	resetMcpSurvey = func(context.Context) mcpIsolationPlan { return plan }
+}
+
+func TestResetAccountOnly(t *testing.T) {
+	const agent = "alice-local-agent"
+	mcp := mcpServicePlan{user: "_jentic-codex", homeDir: localagent.ServiceHomeDir("_jentic-codex")}
+	for _, tc := range []struct {
+		name       string
+		account    bool
+		mcpPlan    mcpIsolationPlan
+		wantOutput string
+	}{
+		{name: "no accounts", wantOutput: "no leftover accounts found"},
+		{name: "legacy account", account: true, wantOutput: "Reset complete for the agent account"},
+		{name: "MCP only", mcpPlan: mcpIsolationPlan{accounts: []mcpServicePlan{mcp}}, wantOutput: "MCP isolation to remove"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withXDG(t)
+			a := testApp(t)
+			files, _ := seedIdentityState(t, a)
+			if tc.account {
+				if err := errSeedAgentState(a.Paths, config.AgentAccount{User: agent, AccountCreated: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			stubResetMcpSurvey(t, tc.mcpPlan)
+			exists, run, teardown := resetAccountExists, runResetCommand, resetMcpTeardown
+			t.Cleanup(func() {
+				resetAccountExists, runResetCommand, resetMcpTeardown = exists, run, teardown
+			})
+			resetAccountExists = func(_ context.Context, user string) (bool, error) {
+				return user == agent, nil
+			}
+			var deleted bool
+			runResetCommand = func(cmd *exec.Cmd) error {
+				if slices.Equal(cmd.Args, localagent.DeleteAgentAccountCmd(agent).Args) {
+					deleted = true
+				}
+				return nil
+			}
+			var removed []mcpServicePlan
+			resetMcpTeardown = func(_ *app, plan mcpIsolationPlan) { removed = plan.accounts }
+
+			cmd := newResetCmd(a)
+			args := []string{"--account-only"}
+			if tc.account || tc.mcpPlan.any() {
+				args = append(args, "--force")
+			}
+			cmd.SetArgs(args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			output := a.Out.(*bytes.Buffer).String()
+			if !strings.Contains(output, tc.wantOutput) || strings.Contains(output, "Identity state to delete") {
+				t.Errorf("unexpected account-only output:\n%s", output)
+			}
+			if deleted != tc.account || !slices.Equal(removed, tc.mcpPlan.accounts) {
+				t.Errorf("unexpected teardown: agent deleted=%v, MCP accounts=%v", deleted, removed)
+			}
+			st, err := config.LoadAgentState(a.Paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := st.AgentAccount(); ok {
+				t.Error("agent account record survived cleanup")
+			}
+			for path, want := range files {
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Errorf("operator file %s changed: got %q, err=%v", path, got, err)
+				}
+			}
+		})
 	}
-	legacyProfiles = filepath.Join(app.Paths.ProfilesDir(), "work")
-	if err := os.MkdirAll(legacyProfiles, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(app.Paths.Dir(), "MIGRATED"), []byte("x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return configDir, stateDir, legacyProfiles
 }
 
 // TestResetFullWipesIdentityState confirms a bare `jentic reset --force` (no
@@ -1286,16 +1365,21 @@ func seedIdentityState(t *testing.T, app *app) (configDir, stateDir, legacyProfi
 // profiles dir, and the MIGRATED marker.
 func TestResetFullWipesIdentityState(t *testing.T) {
 	withXDG(t)
-	out := &bytes.Buffer{}
-	app := &app{App: &cmdcore.App{Paths: config.Paths{Root: t.TempDir()}, Out: out, Err: &bytes.Buffer{}}}
-	configDir, stateDir, legacyProfiles := seedIdentityState(t, app)
+	stubResetMcpSurvey(t, mcpIsolationPlan{})
+	a := testApp(t)
+	_, dirs := seedIdentityState(t, a)
 
 	// No account configured: a valid identity-state-only clean slate.
-	if err := app.resetE(context.Background(), &resetOptions{force: true}); err != nil {
-		t.Fatalf("resetE: %v", err)
+	cmd := newResetCmd(a)
+	cmd.SetArgs([]string{"--force"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(a.Out.(*bytes.Buffer).String(), "Identity state to delete") {
+		t.Error("full reset omitted the identity wipe preview")
 	}
 
-	for _, gone := range []string{configDir, stateDir, legacyProfiles, filepath.Join(app.Paths.Dir(), "MIGRATED")} {
+	for _, gone := range append(dirs, filepath.Join(a.Paths.Dir(), "MIGRATED")) {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Errorf("%s should be removed (err=%v)", gone, err)
 		}
@@ -1309,13 +1393,13 @@ func TestResetFullWipesIdentityState(t *testing.T) {
 func TestResetConfigRequiresForceNonInteractive(t *testing.T) {
 	withXDG(t)
 	app := &app{App: &cmdcore.App{Paths: config.Paths{Root: t.TempDir()}, Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}}
-	configDir, _, legacyProfiles := seedIdentityState(t, app)
+	_, dirs := seedIdentityState(t, app)
 
 	err := app.resetE(context.Background(), &resetOptions{})
 	if err == nil || !strings.Contains(err.Error(), "without --force") {
 		t.Fatalf("expected a non-interactive --force guard, got %v", err)
 	}
-	for _, kept := range []string{configDir, legacyProfiles} {
+	for _, kept := range dirs {
 		if _, serr := os.Stat(kept); serr != nil {
 			t.Errorf("%s should survive the refusal: %v", kept, serr)
 		}
@@ -1326,6 +1410,7 @@ func TestResetConfigRequiresForceNonInteractive(t *testing.T) {
 // identity state to remove.
 func TestResetNothingToDo(t *testing.T) {
 	withXDG(t)
+	stubResetMcpSurvey(t, mcpIsolationPlan{})
 	out := &bytes.Buffer{}
 	app := &app{App: &cmdcore.App{Paths: config.Paths{Root: t.TempDir()}, Out: out, Err: &bytes.Buffer{}}}
 	if err := app.resetE(context.Background(), &resetOptions{force: true}); err != nil {

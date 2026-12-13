@@ -210,6 +210,7 @@ func TestDoctorMCPSudoShimEntryWarns(t *testing.T) {
 		writtenEntry(mcpcfg.RuntimeCursor, mcpcfg.PlainEntry(operatorBin, "dev")),
 		writtenEntry(mcpcfg.RuntimeCodex, shim),
 	})
+	foundShim := false
 	for _, c := range d.checks {
 		switch c.name {
 		case "binary (cursor)":
@@ -217,10 +218,15 @@ func TestDoctorMCPSudoShimEntryWarns(t *testing.T) {
 				t.Errorf("plain entry should pass, got %+v", c)
 			}
 		case "binary (codex)":
-			if c.status != statusWarn || !strings.Contains(c.hint, "jentic reset") {
-				t.Errorf("sudo-shim entry should warn with the reset pointer, got %+v", c)
+			foundShim = true
+			if c.status != statusWarn || !strings.Contains(c.hint, "`jentic reset --account-only`") ||
+				!strings.Contains(c.hint, "`jentic setup`") {
+				t.Errorf("sudo-shim entry should warn with account cleanup and setup instructions, got %+v", c)
 			}
 		}
+	}
+	if !foundShim {
+		t.Error("missing sudo-shim binary check")
 	}
 	if d.failed() != 0 {
 		t.Error("the warning must not flip doctor's exit code")
