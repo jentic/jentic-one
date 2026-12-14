@@ -56,6 +56,7 @@ from jentic_one.shared.db.bounded import transaction_within_deadline
 from jentic_one.shared.db.connectivity import involves_database_error, redact_sql
 from jentic_one.shared.db.protocols import TransactionalDatabase
 from jentic_one.shared.deadline import (
+    RequestDeadlineExpiredError,
     bind_request_deadline,
     deadline_expired,
     ensure_not_expired,
@@ -296,8 +297,16 @@ class ExecutionHandler:
         actor_type: str | None = None,
         job_execution_id: str | _Unset | None = _UNSET,
     ) -> JobResultPayload:
-        """Run one execution job under a fresh pre-dispatch deadline (see :meth:`_execute`)."""
-        with bind_request_deadline(self._pre_dispatch_deadline_s):
+        """Run one execution job under a fresh pre-dispatch deadline (see :meth:`_execute`).
+
+        A held call a reviewer approved (its payload is encrypted at rest) runs
+        without that deadline: an approval releases exactly one run, so the
+        worker fails it rather than retrying on any error. A deadline there would
+        only turn a slow backend into a lost approval, with nothing sent.
+        """
+        approved_hold = payload is not None and ENCRYPTED_PAYLOAD_KEY in payload
+        deadline_s = 0.0 if approved_hold else self._pre_dispatch_deadline_s
+        with bind_request_deadline(deadline_s):
             return await self._execute(
                 job_id,
                 db,
@@ -567,6 +576,15 @@ class ExecutionHandler:
             signing = injection.signing
             if injection.server_variables or injected_defaults:
                 upstream_url = await validate_upstream_url_async(upstream_url, self._egress)
+            # Last stop before the send, checked before a use is taken so a run that
+            # gives up never spends quota. Credentials are already injected (and
+            # ``credential.accessed`` recorded), so expiry from here on is reported as
+            # an abandoned dispatch: the worker records it, and a re-claim does not
+            # mistake this run's credential access for a send.
+            if deadline_expired():
+                raise DispatchAbandonedError(
+                    "request deadline expired after credentials were prepared; nothing was sent"
+                )
             if (
                 self._credential_injector is not None
                 and identity is not None
@@ -574,23 +592,21 @@ class ExecutionHandler:
             ):
                 # The call is about to go out: only now does it use a quota (once per
                 # job, however many times it is attempted).
-                await self._credential_injector.take_use(
-                    identity=identity,
-                    credential_id=injection.credential_id,
-                    api_vendor=api_vendor or "",
-                    api_name=api_name or "",
-                    api_version=api_version or "",
-                    use_key=job_id,
-                )
-
-            # Last stop before the send. Credentials are already injected (and
-            # ``credential.accessed`` recorded), so expiry here is reported as an
-            # abandoned dispatch: the worker records it, and a re-claim does not
-            # mistake this run's credential access for a send.
-            if deadline_expired():
-                raise DispatchAbandonedError(
-                    "request deadline expired after credentials were prepared; nothing was sent"
-                )
+                try:
+                    await self._credential_injector.take_use(
+                        identity=identity,
+                        credential_id=injection.credential_id,
+                        api_vendor=api_vendor or "",
+                        api_name=api_name or "",
+                        api_version=api_version or "",
+                        use_key=job_id,
+                    )
+                except RequestDeadlineExpiredError as exc:
+                    # Taking the use is deadline-bound and rolled back on expiry, so
+                    # nothing was charged or sent, but credential access already was.
+                    raise DispatchAbandonedError(
+                        "request deadline expired while taking the binding use; nothing was sent"
+                    ) from exc
 
             status = ExecutionStatus.COMPLETED
             http_status: int | None = None

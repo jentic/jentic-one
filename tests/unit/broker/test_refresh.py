@@ -1591,3 +1591,47 @@ async def test_refresh_already_sent_to_the_vendor_still_seals_and_commits_after_
         )
         == "rt-2"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_busy_sqlite_refresh_lock_ends_the_wait_at_the_deadline(tmp_path: Path) -> None:
+    """On SQLite the write lock is the refresh lock: its wait ends with the request deadline."""
+    control_db = DatabaseSession(
+        DatabaseConfig(backend="sqlite", path=str(tmp_path / "control.db"), busy_timeout_ms=2000)
+    )
+    admin_db = DatabaseSession(DatabaseConfig(backend="sqlite", path=":memory:"))
+    await control_db.connect()
+    await admin_db.connect()
+    try:
+        async with control_db.engine.begin() as conn:
+            await conn.run_sync(ControlBase.metadata.create_all)
+        ctx = _build_ctx(control_db, admin_db)
+        resolved = await _seed_credential_and_token(
+            ctx, refresh_token="rt-1", expires_at=datetime.now(UTC) - timedelta(minutes=5)
+        )
+        provider_mock = ctx.providers.get.return_value
+        provider_mock.refresh = AsyncMock()
+
+        locked, release = asyncio.Event(), asyncio.Event()
+
+        async def hold_write_lock() -> None:
+            async with control_db.transaction():
+                locked.set()
+                await release.wait()
+
+        holder = asyncio.create_task(hold_write_lock())
+        await locked.wait()
+        try:
+            started = time.monotonic()
+            with bind_request_deadline(0.05), pytest.raises(RequestDeadlineExpiredError):
+                await TokenRefresher(ctx).ensure_fresh(resolved=resolved, caller="test")
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
+            await holder
+
+        assert elapsed < 1.0  # well under the 2 s busy_timeout
+        provider_mock.refresh.assert_not_awaited()
+    finally:
+        await admin_db.close()
+        await control_db.close()

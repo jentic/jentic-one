@@ -1072,11 +1072,13 @@ async def _execute_buffered(
     ctx_req.credential_name = injection.credential_name
     if injection.server_variables or ctx_req.server_variable_defaults:
         await _check_egress(ctx_req.upstream_url, ctx)
-    await _take_use(ctx_req, ctx, identity, injection)
-
     # The request deadline is the cutoff for everything before dispatch. The upstream
     # call then gets the runner's own full budget, so slow credentials cannot shrink it.
+    # Checked before the use is taken, so a refused call never spends quota; taking
+    # the use is itself deadline-bound and rolls back if the time runs out.
     _ensure_predispatch_budget(ctx)
+    await _take_use(ctx_req, ctx, identity, injection)
+
     broker = _resolve_broker(request, runner)
     return await run_execution(
         ctx_req,
@@ -1154,9 +1156,9 @@ async def _handle_streaming(
     ctx_req.credential_name = injection.credential_name
     if injection.server_variables or ctx_req.server_variable_defaults:
         await _check_egress(ctx_req.upstream_url, ctx)
+    _ensure_predispatch_budget(ctx)
     await _take_use(ctx_req, ctx, identity, injection)
 
-    _ensure_predispatch_budget(ctx)
     execution_id = mint_execution_id()
     started_at = datetime.now(UTC)
     runner_request = RunnerRequest(

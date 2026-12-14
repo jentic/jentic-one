@@ -14,7 +14,8 @@ expiry.
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -49,6 +50,7 @@ from jentic_one.shared.crypto.contexts import (
 )
 from jentic_one.shared.crypto.oauth_tokens import prepare_oauth_token_write
 from jentic_one.shared.crypto.service import PreparedWrite, backend_name
+from jentic_one.shared.db.errors import DatabaseUnavailableError
 from jentic_one.shared.deadline import (
     RequestDeadlineExpiredError,
     deadline_expired,
@@ -218,7 +220,7 @@ class TokenRefresher:
 
         while True:
             cancelled: asyncio.CancelledError | None = None
-            async with self._ctx.control_db.transaction() as session:
+            async with self._refresh_transaction() as session:
                 if not advisory_lock or await OAuthTokenRepository.try_acquire_refresh_lock(
                     session, resolved.credential_id
                 ):
@@ -319,6 +321,31 @@ class TokenRefresher:
         if cancelled is not None:
             raise cancelled
         return token
+
+    @asynccontextmanager
+    async def _refresh_transaction(self) -> AsyncIterator[Any]:
+        """``control_db.transaction()`` whose wait to open ends at the request deadline.
+
+        On SQLite this transaction *is* the refresh lock (``BEGIN IMMEDIATE`` takes
+        the write lock), so its wait is capped by what the request has left rather
+        than the full ``busy_timeout``; a wait that runs out with the deadline is a
+        :class:`RequestDeadlineExpiredError`. Only the opening is bounded: the body,
+        which may already have called the vendor, and the commit run to completion.
+        On PostgreSQL ``max_wait_s`` is ignored and the advisory-lock poll is bounded
+        by the caller's loop.
+        """
+        async with AsyncExitStack() as stack:
+            try:
+                session = await stack.enter_async_context(
+                    self._ctx.control_db.transaction(max_wait_s=remaining_budget())
+                )
+            except DatabaseUnavailableError as exc:
+                if deadline_expired():
+                    raise RequestDeadlineExpiredError(
+                        "request deadline expired while waiting for the refresh lock"
+                    ) from exc
+                raise
+            yield session
 
     async def _rotate_and_persist(
         self,

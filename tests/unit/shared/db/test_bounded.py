@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -89,3 +91,42 @@ async def test_a_timeout_raised_by_the_body_is_not_mistaken_for_the_deadline(
     with bind_request_deadline(5), pytest.raises(TimeoutError):
         async with transaction_within_deadline(db):
             raise TimeoutError("the body's own timeout")
+
+
+@pytest.mark.asyncio
+async def test_a_body_that_outlasts_the_deadline_is_rolled_back(db: DatabaseSession) -> None:
+    async with db.transaction() as session:
+        await session.execute(text("CREATE TABLE t (v INTEGER)"))
+    with bind_request_deadline(0.05), pytest.raises(RequestDeadlineExpiredError):
+        async with transaction_within_deadline(db) as session:
+            await session.execute(text("INSERT INTO t (v) VALUES (1)"))
+            await asyncio.sleep(1)
+    async with db.session() as session:
+        assert (await session.execute(text("SELECT COUNT(*) FROM t"))).scalar_one() == 0
+
+
+class _SlowCommitDatabase:
+    """A transaction whose commit takes longer than the deadline has left."""
+
+    def __init__(self, commit_s: float) -> None:
+        self._commit_s = commit_s
+        self.committed = False
+        self.max_wait_s: float | None = None
+
+    @asynccontextmanager
+    async def transaction(self, *, max_wait_s: float | None = None) -> AsyncIterator[Any]:
+        self.max_wait_s = max_wait_s
+        yield object()
+        await asyncio.sleep(self._commit_s)
+        self.committed = True
+
+
+@pytest.mark.asyncio
+async def test_the_commit_is_never_cut_short_by_the_deadline() -> None:
+    """A commit that runs past the deadline completes: it cannot be reported as unsent."""
+    database = _SlowCommitDatabase(commit_s=0.1)
+    with bind_request_deadline(0.02):
+        async with transaction_within_deadline(database):
+            pass
+    assert database.committed is True
+    assert database.max_wait_s is not None

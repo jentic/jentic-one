@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from starlette.requests import Request
 
+import jentic_one.broker.web.routers.execute as execute_mod
 from jentic_one.broker.core.encryption_errors import map_predispatch_error
 from jentic_one.broker.core.problem import status_for_broker_error
+from jentic_one.broker.core.schemas import ExecuteRequestContext
+from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.crypto.errors import (
     EncryptionAccessDeniedError,
     EncryptionBackendError,
@@ -21,6 +29,8 @@ from jentic_one.shared.deadline import (
     ensure_not_expired,
     within_deadline,
 )
+from jentic_one.shared.jobs.protocols import InjectedAuth
+from jentic_one.shared.models import ActorType
 
 
 def test_deadline_expiry_is_a_504_not_an_encryption_outage() -> None:
@@ -83,3 +93,51 @@ async def test_within_deadline_does_not_relabel_the_awaitables_own_timeout() -> 
 
     with bind_request_deadline(10.0), pytest.raises(TimeoutError, match="backend socket"):
         await within_deadline(times_out())
+
+
+async def test_a_call_refused_at_the_deadline_takes_no_binding_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline is checked before the use is taken, so a refused call spends no quota."""
+    take_use = AsyncMock(return_value=None)
+
+    async def _slow_credentials(*_args: Any, **_kwargs: Any) -> InjectedAuth:
+        await asyncio.sleep(0.05)
+        return InjectedAuth(headers={}, query_params={}, cookies={}, credential_id="crd_quota")
+
+    monkeypatch.setattr(execute_mod, "_resolve_credentials", _slow_credentials)
+    monkeypatch.setattr(execute_mod, "_take_use", take_use)
+    ctx_req = ExecuteRequestContext(
+        upstream_url="https://api.example.com/v1/charges", method="GET", trace_id="c" * 32
+    )
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "http",
+            "server": ("127.0.0.1", 8100),
+            "path": "/api.example.com/v1/charges",
+            "root_path": "",
+            "query_string": b"",
+            "headers": [(b"host", b"127.0.0.1:8100")],
+        }
+    )
+    identity = Identity(
+        sub="agnt_test",
+        actor_type=ActorType.AGENT,
+        permissions=["execute"],
+        expires_at=datetime(2999, 1, 1, tzinfo=UTC),
+        active=True,
+    )
+
+    with bind_request_deadline(0.01), pytest.raises(RequestDeadlineExpiredError):
+        await execute_mod._execute_buffered(
+            request,
+            ctx_req,
+            SimpleNamespace(),  # type: ignore[arg-type]
+            identity,
+            SimpleNamespace(),
+            None,
+        )
+
+    take_use.assert_not_awaited()
