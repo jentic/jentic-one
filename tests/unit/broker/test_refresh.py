@@ -21,9 +21,12 @@ from sqlalchemy import Table
 
 from jentic_one.admin.core.schema.agent_credential_bindings import AgentCredentialBinding
 from jentic_one.broker.core.errors import (
+    CredentialEncryptionAccessDeniedError,
+    CredentialEncryptionUnavailableError,
     CredentialNeedsReconnectError,
     CredentialUndecryptableError,
 )
+from jentic_one.broker.core.problem import status_for_broker_error
 from jentic_one.broker.services.credentials.errors import (
     RefreshInvalidGrantError,
     RefreshTransientError,
@@ -72,6 +75,8 @@ from jentic_one.shared.config import (
 )
 from jentic_one.shared.context import Context
 from jentic_one.shared.crypto import (
+    EncryptionAccessDeniedError,
+    EncryptionContext,
     EncryptionUnavailableError,
     LocalEncryptionService,
 )
@@ -81,6 +86,11 @@ from jentic_one.shared.crypto.contexts import (
 )
 from jentic_one.shared.db.base import AdminBase
 from jentic_one.shared.db.session import DatabaseSession
+from jentic_one.shared.deadline import (
+    EncryptionDeadlineError,
+    RequestDeadlineExpiredError,
+    bind_request_deadline,
+)
 from jentic_one.shared.http.idp_client import idp_request
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
@@ -1300,3 +1310,284 @@ async def test_refresh_never_calls_the_vendor_when_prepare_fails(sqlite_ctx: Mag
         await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
 
     provider_mock.refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_short_lived_waiter_leaves_a_longer_refresh_running(sqlite_ctx: MagicMock) -> None:
+    """A caller joining an in-flight refresh stops waiting at its own deadline, not the leader's."""
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx,
+        refresh_token="rt-1",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def _slow_refresh(ctx: Context, *, token: OAuthTokenView) -> RefreshResult:
+        entered.set()
+        await release.wait()
+        return RefreshResult(
+            access_token="new-access",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            refresh_token="rt-2",
+        )
+
+    provider_mock = sqlite_ctx.providers.get.return_value
+    provider_mock.refresh = AsyncMock(side_effect=_slow_refresh)
+    refresher = TokenRefresher(sqlite_ctx)
+
+    leader = asyncio.create_task(refresher.ensure_fresh(resolved=resolved, caller="leader"))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+
+    async def _waiter() -> str:
+        with bind_request_deadline(0.05):
+            return await refresher.ensure_fresh(resolved=resolved, caller="waiter")
+
+    with pytest.raises(RequestDeadlineExpiredError):
+        await _waiter()
+    assert not leader.done()  # the leader was not disturbed
+
+    release.set()
+    assert await leader == "new-access"
+    assert provider_mock.refresh.await_count == 1  # one vendor send for both callers
+
+
+@pytest.mark.asyncio
+async def test_a_slow_fresh_token_read_cannot_outlast_the_deadline(sqlite_ctx: MagicMock) -> None:
+    """Even the no-refresh fast path (decrypting a valid token) honours the request deadline."""
+    fake = _fake_backend(sqlite_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx, expires_at=datetime.now(UTC) + timedelta(hours=1)
+    )
+    fake.behaviour.latency_s = 0.05  # the backend read takes five times the 10 ms budget
+
+    started = time.monotonic()
+    with bind_request_deadline(0.01), pytest.raises(RequestDeadlineExpiredError):
+        await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
+
+    assert time.monotonic() - started < 0.04
+
+
+@pytest.mark.asyncio
+async def test_a_slow_refresh_token_read_reaches_no_provider_send(sqlite_ctx: MagicMock) -> None:
+    """The shared refresh-token read is bounded, whichever provider uses it."""
+    fake = _fake_backend(sqlite_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx,
+        refresh_token="rt-1",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    sends = 0
+
+    async def _provider_refresh(ctx: Context, *, token: OAuthTokenView) -> RefreshResult:
+        nonlocal sends
+        await token.decrypt()  # a provider that does not bound the read itself
+        sends += 1
+        return RefreshResult(access_token="late", expires_at=None, refresh_token="rt-2")
+
+    provider_mock = sqlite_ctx.providers.get.return_value
+    provider_mock.refresh = AsyncMock(side_effect=_provider_refresh)
+
+    original_decrypt = fake.decrypt
+
+    async def _slow_decrypt(blob: str, *, context: EncryptionContext) -> str:
+        await asyncio.sleep(0.2)
+        return await original_decrypt(blob, context=context)
+
+    fake.decrypt = _slow_decrypt  # type: ignore[method-assign]
+
+    with bind_request_deadline(0.05), pytest.raises(EncryptionDeadlineError):
+        await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
+    assert sends == 0
+
+
+@pytest.mark.asyncio
+async def test_a_waiter_takes_over_when_the_leader_runs_out_of_time(sqlite_ctx: MagicMock) -> None:
+    """A leader's own deadline is not shared: a waiter with time left refreshes instead."""
+    fake = _fake_backend(sqlite_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx,
+        refresh_token="rt-1",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    fake.behaviour.latency_s = 0.2  # key preparation outlasts the leader's budget only
+    provider_mock = sqlite_ctx.providers.get.return_value
+    provider_mock.refresh = AsyncMock(
+        return_value=RefreshResult(
+            access_token="new-access",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            refresh_token="rt-2",
+        )
+    )
+    refresher = TokenRefresher(sqlite_ctx)
+
+    async def _call(budget_s: float, caller: str) -> str:
+        with bind_request_deadline(budget_s):
+            return await refresher.ensure_fresh(resolved=resolved, caller=caller)
+
+    leader = asyncio.create_task(_call(0.05, "leader"))
+    await asyncio.sleep(0.01)
+    waiter = asyncio.create_task(_call(5.0, "waiter"))
+
+    with pytest.raises(RequestDeadlineExpiredError):
+        await leader
+    assert await waiter == "new-access"
+    assert provider_mock.refresh.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_an_expired_deadline_sends_nothing_to_the_vendor(sqlite_ctx: MagicMock) -> None:
+    """When the budget is gone before the send, the refresh token never leaves the broker."""
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx,
+        refresh_token="rt-1",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    provider_mock = sqlite_ctx.providers.get.return_value
+    provider_mock.refresh = AsyncMock()
+
+    with bind_request_deadline(0.000001), pytest.raises(RequestDeadlineExpiredError):
+        await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
+
+    provider_mock.refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_deadline_expiring_while_preparing_the_key_prevents_the_vendor_call(
+    sqlite_ctx: MagicMock,
+) -> None:
+    """A slow key backend cannot hold the request past its deadline or trigger a refresh."""
+    fake = _fake_backend(sqlite_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx,
+        refresh_token="rt-1",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    fake.behaviour.latency_s = 5.0  # key preparation hangs far past the budget
+    provider_mock = sqlite_ctx.providers.get.return_value
+    provider_mock.refresh = AsyncMock()
+
+    started = time.monotonic()
+    with bind_request_deadline(0.1), pytest.raises(RequestDeadlineExpiredError):
+        await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
+
+    assert time.monotonic() - started < 2.0
+    provider_mock.refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_encryption_access_denied_maps_to_prompt_human_503(
+    sqlite_ctx: MagicMock,
+) -> None:
+    fake = _fake_backend(sqlite_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx, expires_at=datetime.now(UTC) + timedelta(hours=1)
+    )
+    fake.behaviour.fail_with = lambda: EncryptionAccessDeniedError(
+        "key disabled", backend="fake", key_id="k1"
+    )
+    service = CredentialService(sqlite_ctx)
+    emitted: list[dict[str, Any]] = []
+
+    async def _record(**kwargs: Any) -> None:
+        emitted.append(kwargs)
+
+    with (
+        patch.object(service, "_emit_credential_failure", side_effect=_record),
+        pytest.raises(CredentialEncryptionAccessDeniedError) as exc_info,
+    ):
+        await service.inject(
+            api_vendor="acme",
+            api_name="widgets",
+            api_version="v1",
+            identity=Identity(sub="agent_1", actor_type=ActorType.AGENT),
+            preresolved=resolved,
+        )
+
+    err = exc_info.value
+    assert status_for_broker_error(err) == 503
+    assert err.type == "encryption_access_denied"
+    assert "Retry-After" not in err.headers
+    assert err.directive is not None
+    assert err.directive.strategy == "prompt_human"
+    assert len(emitted) == 1
+    # The per-request event is informational; the deduplicated requires_action
+    # event comes from Context.report_access_denied.
+    assert emitted[0]["requires_action"] is False
+    assert emitted[0]["data"]["backend"] == "fake"
+    assert "k1" not in str(emitted[0])
+    assert "old-access" not in err.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retry_after_s", "expected_header"),
+    [(2.5, "3"), (None, None)],
+    ids=["with-retry-after", "without-retry-after"],
+)
+async def test_encryption_unavailable_maps_to_retryable_503(
+    sqlite_ctx: MagicMock, retry_after_s: float | None, expected_header: str | None
+) -> None:
+    fake = _fake_backend(sqlite_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx, expires_at=datetime.now(UTC) + timedelta(hours=1)
+    )
+    fake.behaviour.fail_with = lambda: EncryptionUnavailableError(
+        "throttled", backend="fake", retry_after_s=retry_after_s
+    )
+
+    with pytest.raises(CredentialEncryptionUnavailableError) as exc_info:
+        await CredentialService(sqlite_ctx).inject(
+            api_vendor="acme",
+            api_name="widgets",
+            api_version="v1",
+            identity=Identity(sub="agent_1", actor_type=ActorType.AGENT),
+            preresolved=resolved,
+        )
+
+    err = exc_info.value
+    assert status_for_broker_error(err) == 503
+    assert err.type == "encryption_unavailable"
+    assert err.headers.get("Retry-After") == expected_header
+    assert err.directive is not None
+    assert err.directive.strategy == "wait"
+    if expected_header is not None:
+        assert err.directive.parameters == {"retry_after_seconds": 3}
+    assert "old-access" not in err.detail
+    assert "k1:" not in err.detail
+
+
+@pytest.mark.asyncio
+async def test_refresh_already_sent_to_the_vendor_still_seals_and_commits_after_deadline(
+    sqlite_ctx: MagicMock,
+) -> None:
+    """Past the point of no return the rotated grant is saved, whatever the request budget."""
+    fake = _fake_backend(sqlite_ctx)
+    resolved = await _seed_credential_and_token(
+        sqlite_ctx,
+        refresh_token="rt-1",
+        expires_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+
+    async def _slow_refresh(ctx: Context, *, token: OAuthTokenView) -> RefreshResult:
+        await asyncio.sleep(0.3)  # outlasts the 0.1s request deadline
+        return RefreshResult(
+            access_token="new-access",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            refresh_token="rt-2",
+        )
+
+    sqlite_ctx.providers.get.return_value.refresh = AsyncMock(side_effect=_slow_refresh)
+
+    with bind_request_deadline(0.1):
+        token = await TokenRefresher(sqlite_ctx).ensure_fresh(resolved=resolved, caller="test")
+
+    assert token == "new-access"
+    row = await _get_token_row(sqlite_ctx)
+    assert row is not None and row.encrypted_refresh_token is not None
+    assert (
+        await fake.decrypt(
+            row.encrypted_refresh_token, context=oauth_refresh_token_context(_CRED_ID)
+        )
+        == "rt-2"
+    )

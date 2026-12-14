@@ -59,7 +59,7 @@ class SessionScope:
         self._commit = commit
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[Any]:
+    async def transaction(self, *, max_wait_s: float | None = None) -> AsyncIterator[Any]:
         self.opened += 1
         if not self._commit:
             yield self.session
@@ -80,7 +80,7 @@ class FailingTransactions:
         self.opened = 0
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[Any]:
+    async def transaction(self, *, max_wait_s: float | None = None) -> AsyncIterator[Any]:
         self.opened += 1
         raise self.error
         yield  # pragma: no cover - never reached; makes this an async generator
