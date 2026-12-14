@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 import pytest
@@ -45,6 +46,7 @@ from jentic_one.shared.auth.grant_renewal import GrantRenewalPolicy, GrantRenewa
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.aws.sigv4 import SigV4Material, sign_request
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto import EncryptionContext
 from jentic_one.shared.models.audit import AuditAction, AuditTargetType
 from jentic_one.shared.schemas import APIReference as BrokerAPIReference
 from jentic_one.shared.web import deps as shared_deps
@@ -577,6 +579,39 @@ async def test_apply_credential_refuses_what_the_marker_does_not_own(
             )
         assert exc_info.value.reason == "not found", credential_id
         assert str(exc_info.value) == f"Credential '{credential_id}' is unavailable: not found"
+
+
+@pytest.mark.parametrize("kind", ["api_key", "sigv4"])
+async def test_apply_credential_holds_no_control_connection_while_decrypting(
+    integration_context: Context, clean: None, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Each decrypt is a backend call: the read session is closed before any runs."""
+    ctx = integration_context
+    if kind == "api_key":
+        payload = _api_key_payload()
+        expected_type = seam.CredentialType.API_KEY
+    else:
+        payload = _sigv4_payload(session_token="managed-seam-session")  # pragma: allowlist secret
+        expected_type = seam.CredentialType.SIGV4
+    header = await seam.create_managed_credential(ctx, payload, identity=_OWNER, managed_by=_MARKER)
+    pool: Any = ctx.control_db.engine.sync_engine.pool
+    baseline = int(pool.checkedout())
+    seen: list[int] = []
+    decrypt = ctx.encryption.decrypt
+
+    async def _spy(blob: str, *, context: EncryptionContext) -> str:
+        seen.append(int(pool.checkedout()))
+        return await decrypt(blob, context=context)
+
+    monkeypatch.setattr(ctx.encryption, "decrypt", _spy)
+    await seam.apply_credential(
+        ctx,
+        header.id,
+        httpx.Request("POST", _UPSTREAM, content=b"{}"),
+        managed_by=_MARKER,
+        expected_type=expected_type,
+    )
+    assert seen == [baseline] * (1 if kind == "api_key" else 2)
 
 
 async def test_apply_credential_refuses_a_none_marker_without_decrypting(
