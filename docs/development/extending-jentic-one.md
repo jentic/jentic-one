@@ -185,15 +185,17 @@ async def build_vault_backend(ctx: EncryptionBuildContext) -> EncryptionService:
     return MyVaultEncryptionService(settings, legacy=ctx.build_local())
 
 
-register_encryption_backend("my-vault", build_vault_backend)
+register_encryption_backend("my-vault", build_vault_backend, config_section="my_vault")
 ```
 
-Operators select it with `credentials.encryption.backend: my-vault`. Build the
-backend on the public helpers in `jentic_one.shared.crypto` (`aead` for
-AES-256-GCM, `blob` for the `<key_id>:<format>:<payload>` wire format and the
-envelope layout) rather than importing a crypto library directly. Every blob
-must start with a key id the backend lists in `key_ids`, and every encrypt
-must return a fresh ciphertext.
+Operators select it with `credentials.encryption.backend: my-vault`. Pass
+`config_section` to claim the backend's section: startup then fails if
+`my_vault` is configured while another backend is selected, instead of silently
+ignoring those settings. Build the backend on the public helpers in
+`jentic_one.shared.crypto` (`aead` for AES-256-GCM, `blob` for the
+`<key_id>:<format>:<payload>` wire format and the envelope layout) rather than
+importing a crypto library directly. Every blob must start with a key id the
+backend lists in `key_ids`, and every encrypt must return a fresh ciphertext.
 
 ### 2. Build an `AppContainer` and compose the app
 
