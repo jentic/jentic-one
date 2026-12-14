@@ -43,6 +43,23 @@ make perf-help         # every target, incl. the agent probes below
 | Grafana (`make perf-obs`) | What's happening server-side while it runs? | Prometheus scrape of the surfaces + postgres-exporter. Anonymous access is read-only (Viewer, `127.0.0.1` only); edit `obs/grafana/dashboards/broker-perf.json`, or log in as Grafana's built-in `admin` for Explore. Its password is `PERF_GRAFANA_ADMIN_PASSWORD` (default `admin`); Grafana's first-login prompt to change it can be skipped, so the default stays unless you set it. The UI listens on `127.0.0.1` only. |
 | `report.py` (`make perf-report`) | How did this run compare to the last ones? | Static HTML (Plotly.js) over the latest overhead / dbcost / capacity / profile results (overhead also as a trend), plus links to every py-spy flamegraph and the latest Locust CSV. |
 
+### Encryption-backend cases
+
+`bench_overhead` measures the credential encryption contract on
+`bearer-post-small`, the case that decrypts a stored secret on every call:
+
+| Case | Variant | Shows |
+| --- | --- | --- |
+| `bearer-post-small-enc-fake` | `enc-fake` | The contract layer alone: the fake backend over the local keyset, no added latency. Compare with `bearer-post-small`. |
+| `bearer-post-small-enc-5ms` / `-enc-50ms` | `enc-5ms` / `enc-50ms` | A slow backend: injected latency on every encryption operation, passed through to the caller. |
+
+The variants set `PERF_HOOKS_PATH=/perf-hooks`, `PERF_ENCRYPTION_BACKEND=test-fake` and
+`PERF_ENCRYPTION_LATENCY_MS` / `PERF_ENCRYPTION_FAIL`. The perf hook
+(`agent/hooks/sitecustomize.py`) then registers `FakeEncryptionBackend` in the broker
+before startup. The app keeps `local`, and the fake wraps the same keyset, so provisioned
+credentials stay readable. A KMS-backed backend's own cases (warm and cold data-key
+cache, probe freshness) belong to the package that ships it.
+
 ### Reading the overhead numbers
 
 * **Overhead = broker − direct** for the same request at the same rate.

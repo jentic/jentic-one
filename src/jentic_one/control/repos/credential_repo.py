@@ -93,10 +93,12 @@ class CredentialRepository:
         provider_account_ref: str | None = None,
         server_variables: dict[str, str] | None = None,
         state: str = "connected",
+        credential_id: str | None = None,
         managed_by_kind: str | None = None,
         managed_by_ref: str | None = None,
     ) -> Credential:
         credential = Credential(
+            **({"id": credential_id} if credential_id is not None else {}),
             type=type,
             name=name,
             api_vendor=api_vendor,

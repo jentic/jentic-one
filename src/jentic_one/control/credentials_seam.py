@@ -57,6 +57,8 @@ from urllib.parse import unquote, unquote_plus
 import httpx
 
 from jentic_one.control.core.schema.credentials import Credential
+from jentic_one.control.core.schema.customer_api_keys import CustomerAPIKey
+from jentic_one.control.core.schema.sigv4_credentials import Sigv4Credential
 from jentic_one.control.repos import CredentialRepository
 from jentic_one.control.services.credentials.errors import (
     CredentialManagedError,
@@ -76,7 +78,13 @@ from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.aws.sigv4 import SigV4Material, merge_signed_headers, sign_request
 from jentic_one.shared.context import Context
 from jentic_one.shared.credentials.placement import api_key_placement
-from jentic_one.shared.crypto.encryption import DecryptionError
+from jentic_one.shared.crypto import DecryptionError
+from jentic_one.shared.crypto.contexts import (
+    FIELD_API_KEY,
+    FIELD_SECRET_ACCESS_KEY,
+    FIELD_SESSION_TOKEN,
+    credential_secret_context,
+)
 from jentic_one.shared.http.injection import strip_colliding_query_params
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
 from jentic_one.shared.url_validation import reject_url_userinfo
@@ -195,7 +203,9 @@ async def _resolve_material(
     credential raises ``CredentialUnavailableError(id, "not found")`` before
     any other check. For the caller's own credential, applies the broker's own
     filter (``active`` and ``connected``) and checks the type against
-    ``expected_type``. Nothing is cached or logged here.
+    ``expected_type``. Nothing is cached or logged here. The decrypts run
+    after the read session closes, so no pooled connection is held across a
+    backend call.
 
     Raises ``TypeError`` when ``managed_by`` is not a ``ManagedBy`` (``None``
     must never match an unmanaged credential) and ``ValueError`` for an
@@ -205,6 +215,10 @@ async def _resolve_material(
         raise TypeError("managed_by must be a ManagedBy")
     if expected_type not in _MATERIAL_TYPES:
         raise ValueError(f"No material is resolved for credential type '{expected_type}'")
+    # Read the row and copy out what decrypting needs, then leave the session:
+    # the decrypts are backend calls (network I/O on a remote backend), and a
+    # pooled connection must not stay checked out across them.
+    stored: CustomerAPIKey | Sigv4Credential | None
     async with ctx.control_db.read_session() as session:
         credential = await CredentialRepository.get_header(session, credential_id)
         # Marker first, one reason for every mismatch: no existence oracle.
@@ -220,34 +234,47 @@ async def _resolve_material(
         if to_wire(StoredCredentialType(credential.type)) != expected_type:
             raise CredentialUnavailableError(credential_id, f"not a {expected_type} credential")
         await CredentialRepository.load_material(session, [credential])
-        try:
-            if expected_type == CredentialType.API_KEY:
-                cak = credential.customer_api_key
-                if cak is None:
-                    raise CredentialUnavailableError(credential_id, "no stored key")
-                return _ApiKeyMaterial(
-                    key=ctx.encryption.decrypt(cak.encrypted_key),
-                    field_name=cak.field_name,
-                    location=cak.location,
-                )
-            sig = credential.sigv4_credential
-            if sig is None:
+        if expected_type == CredentialType.API_KEY:
+            stored = credential.customer_api_key
+            if stored is None:
+                raise CredentialUnavailableError(credential_id, "no stored key")
+        else:
+            stored = credential.sigv4_credential
+            if stored is None:
                 raise CredentialUnavailableError(credential_id, "no stored keys")
-            return SigV4Material(
-                access_key_id=sig.access_key_id,
-                secret_access_key=ctx.encryption.decrypt(sig.encrypted_secret_access_key),
-                region=sig.region,
-                service=sig.service,
-                session_token=(
-                    ctx.encryption.decrypt(sig.encrypted_session_token)
-                    if sig.encrypted_session_token
-                    else None
+    # Loaded attributes stay readable after the session closes (it does not
+    # expire them); nothing below touches a lazy relationship.
+    try:
+        if isinstance(stored, CustomerAPIKey):
+            return _ApiKeyMaterial(
+                key=await ctx.encryption.decrypt(
+                    stored.encrypted_key,
+                    context=credential_secret_context(credential_id, FIELD_API_KEY),
                 ),
+                field_name=stored.field_name,
+                location=stored.location,
             )
-        except DecryptionError:
-            # ``from None``: the decryption error carries nothing the caller
-            # needs, and the chain must not drag ciphertext context along.
-            raise CredentialUnavailableError(credential_id, "decryption failed") from None
+        return SigV4Material(
+            access_key_id=stored.access_key_id,
+            secret_access_key=await ctx.encryption.decrypt(
+                stored.encrypted_secret_access_key,
+                context=credential_secret_context(credential_id, FIELD_SECRET_ACCESS_KEY),
+            ),
+            region=stored.region,
+            service=stored.service,
+            session_token=(
+                await ctx.encryption.decrypt(
+                    stored.encrypted_session_token,
+                    context=credential_secret_context(credential_id, FIELD_SESSION_TOKEN),
+                )
+                if stored.encrypted_session_token
+                else None
+            ),
+        )
+    except DecryptionError:
+        # ``from None``: the decryption error carries nothing the caller
+        # needs, and the chain must not drag ciphertext context along.
+        raise CredentialUnavailableError(credential_id, "decryption failed") from None
 
 
 def _merge_cookie_header(inbound: str | None, cookies: Mapping[str, str]) -> str:

@@ -25,7 +25,7 @@ from jentic_one.mcp import approvals
 from jentic_one.mcp.tools import CallEnv, dispatch_mcp_tool_call
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.config import AuthConfig, EncryptionConfig, ServerConfig
-from jentic_one.shared.crypto.encryption import EncryptionService
+from jentic_one.shared.crypto import EncryptionUnavailableError, LocalEncryptionService
 from jentic_one.shared.jobs.hold import HELD_AGENT_DIRECTIVE, HELD_EXPLAINED_AGENT_DIRECTIVE
 from jentic_one.shared.models import ActorType
 
@@ -62,7 +62,7 @@ def _env(
     server.mcp.broker_url = "http://127.0.0.1:8100"
     ctx.config.server = server
     ctx.instance_id = None
-    ctx.encryption = EncryptionService(
+    ctx.encryption = LocalEncryptionService(
         EncryptionConfig.model_validate(
             {"active_id": "v1", "entries": [{"id": "v1", "material": _KEY}]}
         )
@@ -368,3 +368,22 @@ async def test_get_execution_result_requires_exactly_one_id(
     refused = await dispatch_mcp_tool_call(_env(), "get_execution_result", arguments)
     assert isinstance(refused, mcp_types.CallToolResult) and refused.is_error
     assert _json(refused)["error_code"] == "MISSING_ARGUMENT"
+
+
+async def test_a_url_elicitation_client_still_gets_the_held_result_when_sealing_fails(
+    held_broker: list[httpx.Request],
+    job_polls: Callable[[list[str]], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hold is already filed, so a backend failure never becomes a tool error."""
+    job_polls(["held"])
+
+    async def _fail(*args: Any, **kwargs: Any) -> str:
+        raise EncryptionUnavailableError("throttled", backend="kms")
+
+    monkeypatch.setattr(approvals, "seal_request_state", _fail)
+    result = await _execute(_env({"elicitation": {"url": {}}}))
+
+    assert isinstance(result, mcp_types.CallToolResult)
+    assert not result.is_error
+    assert _json(result)["body"] == _ENVELOPE

@@ -66,5 +66,5 @@ def test_only_an_agents_call_with_a_named_binding_and_a_keyset_is_held(
     error = CredentialBindingExpiredError("ended")
     error.ended_credential_id = credential_id
     ctx = MagicMock()
-    ctx.has_encryption_keyset = keyset
+    ctx.encryption_enabled = keyset
     assert _renewable(ctx, identity, error) is expected

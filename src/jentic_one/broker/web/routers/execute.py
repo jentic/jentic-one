@@ -154,6 +154,7 @@ from jentic_one.shared.broker.protocols import (
 )
 from jentic_one.shared.config import UpstreamClientConfig
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto.contexts import cookie_context, held_payload_context
 from jentic_one.shared.discovery.errors import DiscoveryError, OperationNotFoundError
 from jentic_one.shared.events import (
     emit_event_best_effort,
@@ -1362,10 +1363,11 @@ def _async_job_payload(
     return payload
 
 
-def _captured_cookie(
+async def _captured_cookie(
     request: Request,
     ctx: Context,
     *,
+    execution_id: str,
     upstream_url: str | None = None,
     server_variables_unresolved: bool = False,
     scope_key: str | None = None,
@@ -1377,11 +1379,13 @@ def _captured_cookie(
     encryption fails, the request is refused (503) rather than queued without
     the caller's cookies. When the target URL is already resolved, foreign or
     unscoped cookie pairs are filtered at the web edge before encryption.
+    ``execution_id`` must be the id persisted on the job row: the worker reads
+    the cookie back under that id.
     """
     cookie = _inbound_cookie(request)
     if cookie is None:
         return None
-    if not ctx.has_encryption_keyset or getattr(ctx, "encryption", None) is None:
+    if not ctx.encryption_enabled:
         logger.error("async_execution_cookie_not_kept", reason="no_encryption_keyset")
         raise AsyncCookieEncryptionUnavailableError(
             "This call carries a Cookie header, but the deployment has no credentials "
@@ -1395,7 +1399,9 @@ def _captured_cookie(
         if cookie is None:
             return None
     try:
-        return ctx.encryption.encrypt(cookie)
+        return await ctx.encryption.encrypt(
+            cookie, context=cookie_context(execution_id=execution_id)
+        )
     except Exception as exc:
         logger.error("async_execution_cookie_not_kept", reason="encryption_failed")
         raise AsyncCookieEncryptionUnavailableError(
@@ -1432,7 +1438,7 @@ def _renewable(ctx: Context, identity: Identity, exc: CredentialBindingExpiredEr
         identity.actor_type == ActorType.AGENT
         and bool(exc.ended_credential_id)
         and exc.holds_for_renewal
-        and ctx.has_encryption_keyset
+        and ctx.encryption_enabled
     )
 
 
@@ -1508,7 +1514,7 @@ async def _hold_call(
     pending review's link).
     """
     kind = HeldExecutionKind.GRANT_RENEWAL if ended is not None else HeldExecutionKind.EXECUTION
-    if not ctx.has_encryption_keyset:
+    if not ctx.encryption_enabled:
         raise ApprovalHoldUnavailableError(
             "This call needs human approval, but the deployment has no credentials "
             "encryption keyset to keep the held request in (credentials.encryption)",
@@ -1530,9 +1536,10 @@ async def _hold_call(
         allowed_credential_ids=allowed_credential_ids,
         body=body,
         headers=replay_headers(request.headers),
-        inbound_cookie_enc=_captured_cookie(
+        inbound_cookie_enc=await _captured_cookie(
             request,
             ctx,
+            execution_id=execution_id,
             upstream_url=ctx_req.upstream_url,
             server_variables_unresolved=ctx_req.server_variables_unresolved,
             scope_key=cookie_scope,
@@ -1542,7 +1549,9 @@ async def _hold_call(
         auth_method=auth_method,
     )
     payload: dict[str, object] = {
-        ENCRYPTED_PAYLOAD_KEY: ctx.encryption.encrypt(json.dumps(raw_payload))
+        ENCRYPTED_PAYLOAD_KEY: await ctx.encryption.encrypt(
+            json.dumps(raw_payload), context=held_payload_context(execution_id=execution_id)
+        )
     }
 
     async with stage(ServerTimingStage.PERSIST), ctx.admin_db.transaction() as session:
@@ -1733,9 +1742,10 @@ async def _handle_async(
         allowed_credential_ids=allowed_credential_ids,
         body=body,
         headers=replay_headers(request.headers),
-        inbound_cookie_enc=_captured_cookie(
+        inbound_cookie_enc=await _captured_cookie(
             request,
             ctx,
+            execution_id=execution_id,
             upstream_url=ctx_req.upstream_url,
             server_variables_unresolved=ctx_req.server_variables_unresolved,
             scope_key=cookie_scope,

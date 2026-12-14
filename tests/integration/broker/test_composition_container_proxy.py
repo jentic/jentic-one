@@ -55,6 +55,7 @@ from jentic_one.shared.broker.protocols import (
 from jentic_one.shared.broker.schemas import ExecuteRequestContext
 from jentic_one.shared.config import AppConfig
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto.contexts import FIELD_API_KEY, credential_secret_context
 from jentic_one.shared.models import ActorType, StoredCredentialType
 from jentic_one.shared.schemas import APIReference, OperationInfo
 from jentic_one.shared.web.container import AppContainer
@@ -168,7 +169,9 @@ async def _seed(ctx: Context) -> None:
             CustomerAPIKey(
                 id=f"key-{_CRED_ID}",
                 credential_id=_CRED_ID,
-                encrypted_key=ctx.encryption.encrypt(_INJECTED_KEY),
+                encrypted_key=await ctx.encryption.encrypt(
+                    _INJECTED_KEY, context=credential_secret_context(_CRED_ID, FIELD_API_KEY)
+                ),
                 location="header",
                 field_name="X-Api-Key",
             )

@@ -56,6 +56,7 @@ from jentic_one.control.services.credentials.token_endpoint import same_origin
 from jentic_one.control.services.integrations import device_authorization as df
 from jentic_one.shared.config import resolved_control_egress
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto.contexts import device_code_context
 
 
 class DeviceAuthorizationConnectProvider(OAuth2Provider):
@@ -103,7 +104,9 @@ class DeviceAuthorizationConnectProvider(OAuth2Provider):
             scopes=scopes,
             egress=resolved_control_egress(ctx.config),
         )
-        encrypted_device_code = ctx.encryption.encrypt(result.device_code)
+        encrypted_device_code = await ctx.encryption.encrypt(
+            result.device_code, context=device_code_context(credential_id)
+        )
         expires_at = datetime.now(UTC) + timedelta(seconds=result.expires_in)
         flow_nonce = generate_nonce()
 

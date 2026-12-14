@@ -136,6 +136,7 @@ from jentic_one.shared.agent_text import MAX_AGENT_TEXT_INPUT_LEN
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permissions import has_effective_permission
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto import EncryptionBackendError
 from jentic_one.shared.discovery.errors import OperationNotFoundError
 from jentic_one.shared.jobs.hold import (
     EXPLAINED_AGENT_DIRECTIVE,
@@ -992,9 +993,20 @@ async def _answer_held(
     door = approvals.front_door(env.client_capabilities, env.protocol_version)
     _log_front_door(env, door, envelope)
     if door == approvals.FRONT_DOOR_URL_ELICITATION:
-        state = approvals.seal_request_state(
-            env.ctx.encryption, envelope=envelope, agent_id=env.identity.sub
-        )
+        try:
+            state = await approvals.seal_request_state(
+                env.ctx.encryption, envelope=envelope, agent_id=env.identity.sub
+            )
+        except EncryptionBackendError as exc:
+            # The hold is already filed: never turn it into a tool error the agent
+            # might retry. Without sealed retry state, answer with the held result.
+            logger.warning(
+                "mcp_request_state_seal_failed",
+                held_execution_id=envelope.get("held_execution_id"),
+                backend=exc.backend,
+                error_code=exc.code,
+            )
+            return tool_result(env.ctx, payload)
         return approvals.url_elicitation_result(
             review_url=envelope["review_url"],
             message=approvals.review_message(method, path),
@@ -1009,7 +1021,7 @@ async def _resume_held(env: CallEnv, token: str) -> ToolCallResult:
     The elicitation response the client sends back is consent to open the
     review page only — it never decides the approval.
     """
-    state = approvals.open_request_state(env.ctx.encryption, token, agent_id=env.identity.sub)
+    state = await approvals.open_request_state(env.ctx.encryption, token, agent_id=env.identity.sub)
     if state is None:
         raise invalid_params("Invalid or expired requestState")
     _log_front_door(env, "url_elicitation_retry", {"held_execution_id": state["held_execution_id"]})
