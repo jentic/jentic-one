@@ -98,6 +98,7 @@ from jentic_one.shared.events.mcp_session import (
     schedule_mcp_http_session_emit,
     valid_session_id_or_none,
 )
+from jentic_one.shared.logging import bind_request_actor
 from jentic_one.shared.models.actors import Origin as ActorOrigin
 from jentic_one.shared.web.links import deployment_base_url
 
@@ -701,6 +702,7 @@ class McpMount:
             raise
         except Exception:
             return None
+        bind_request_actor(identity.actor_type.value, identity.sub)
         return identity
 
     def _stash_call_state(

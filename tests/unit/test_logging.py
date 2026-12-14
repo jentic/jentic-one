@@ -29,8 +29,10 @@ from uvicorn.config import LOGGING_CONFIG
 
 from jentic_one.shared.config import AppConfig
 from jentic_one.shared.logging import (
+    ACCESS_LOG_EVENT,
     RequestIDMiddleware,
     add_otel_context,
+    bind_request_actor,
     configure_logging,
     install_server_log_filters,
     mark_response_aborted,
@@ -540,6 +542,74 @@ def test_access_log_line_reaches_uvicorn_handler_masked(
     out = capsys.readouterr().out
     assert f'"GET /oauth/callback?code={REDACTED}&state={REDACTED} HTTP/1.1" 302' in out
     assert "c_secret" not in out and "s_secret" not in out
+
+
+def test_configure_logging_routes_uvicorn_loggers_to_the_root_handlers(
+    minimal_config: AppConfig,
+) -> None:
+    logging.config.dictConfig(LOGGING_CONFIG)
+    configure_logging(minimal_config)
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        server_logger = logging.getLogger(name)
+        assert server_logger.handlers == []
+        assert server_logger.propagate is True
+        assert server_logger.level == logging.INFO
+
+
+def _json_lines(out: str) -> list[dict[str, object]]:
+    return [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+
+
+def test_access_line_is_a_structured_event_with_the_request_context(
+    minimal_config: AppConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # minimal_config logs at WARNING: access lines stay at INFO regardless.
+    configure_logging(minimal_config)
+    structlog.contextvars.bind_contextvars(request_id="req_access")
+    bind_request_actor("agent", "agnt_access")
+    try:
+        logging.getLogger("uvicorn.access").info(
+            _ACCESS_FMT, "127.0.0.1:5000", "GET", "/credentials?vendor=v_secret", "1.1", 200
+        )
+    finally:
+        structlog.contextvars.unbind_contextvars("request_id", "actor_type", "actor_id")
+
+    (line,) = _json_lines(capsys.readouterr().out)
+    assert line["event"] == ACCESS_LOG_EVENT
+    assert line["level"] == "info"
+    assert {k: line[k] for k in ("client", "method", "path", "http_version", "status_code")} == {
+        "client": "127.0.0.1:5000",
+        "method": "GET",
+        "path": f"/credentials?vendor={REDACTED}",
+        "http_version": "1.1",
+        "status_code": 200,
+    }
+    assert (line["request_id"], line["actor_type"], line["actor_id"]) == (
+        "req_access",
+        "agent",
+        "agnt_access",
+    )
+    assert "timestamp" in line
+    assert "positional_args" not in line
+
+
+def test_other_stdlib_lines_keep_their_message_and_get_the_request_context(
+    minimal_config: AppConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure_logging(minimal_config)
+    structlog.contextvars.bind_contextvars(request_id="req_stdlib")
+    try:
+        logging.getLogger("uvicorn.error").warning("worker %s %s", "restarted", 3)
+        logging.getLogger("uvicorn.access").info("unexpected %s", "shape")
+    finally:
+        structlog.contextvars.unbind_contextvars("request_id")
+
+    lines = _json_lines(capsys.readouterr().out)
+    assert [(line["event"], line["request_id"]) for line in lines] == [
+        ("worker restarted 3", "req_stdlib"),
+        ("unexpected shape", "req_stdlib"),
+    ]
+    assert not any("positional_args" in line for line in lines)
 
 
 def _incomplete_response_kept(*, aborted: bool, msg: str) -> bool:

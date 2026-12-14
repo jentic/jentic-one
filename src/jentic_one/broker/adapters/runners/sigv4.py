@@ -21,7 +21,7 @@ from dataclasses import replace
 
 from jentic_one.broker.adapters.runners.base import capabilities_of
 from jentic_one.broker.core.errors import UpstreamUrlNotAllowedError
-from jentic_one.shared.aws.sigv4 import sign_request
+from jentic_one.shared.aws.sigv4 import merge_signed_headers, sign_request
 from jentic_one.shared.broker.execution import (
     RunnerRequest,
     RunnerResult,
@@ -64,18 +64,9 @@ class SigV4SigningRunner(UpstreamRunner):
             body=request.body,
             material=request.signing,
         )
-        # Merge signed headers over the outbound set, matching header names
-        # case-insensitively: a forwarded ``Authorization`` (capital A) must be
-        # *replaced* by our ``authorization``, not duplicated into two headers
-        # that AWS would reject. Then drop the now-consumed signing material so it
-        # never travels further or lands in a repr.
-        signed_lower = {name.lower() for name in sig_headers}
-        merged = {
-            name: value
-            for name, value in request.headers.items()
-            if name.lower() not in signed_lower
-        }
-        merged.update(sig_headers)
+        # Drop the now-consumed signing material so it never travels further or
+        # lands in a repr.
+        merged = merge_signed_headers(request.headers, sig_headers)
         return replace(request, headers=merged, signing=None)
 
     async def run(self, request: RunnerRequest) -> RunnerResult:

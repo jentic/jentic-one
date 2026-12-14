@@ -20,7 +20,6 @@ from jentic_one.shared.crypto import (
 from jentic_one.shared.crypto.denials import AccessDenial, AccessDeniedReporter
 from jentic_one.shared.crypto.errors import EncryptionAccessDeniedError
 from jentic_one.shared.db import DatabaseSession
-from jentic_one.shared.events import emit_event
 from jentic_one.shared.models.events import EventSeverity, EventType
 from jentic_one.shared.provider_config_store import load_provider_configs
 from jentic_one.shared.release_check import ReleaseChecker
@@ -482,6 +481,10 @@ class Context:
         self.register_background_task(loop.create_task(self._emit_access_denied(denial)))
 
     async def _emit_access_denied(self, denial: AccessDenial) -> None:
+        # Imported here: shared.events pulls in the admin repos, which import
+        # shared.auth, which imports this module.
+        from jentic_one.shared.events import emit_event
+
         try:
             async with self.admin_db.transaction() as session:
                 await emit_event(

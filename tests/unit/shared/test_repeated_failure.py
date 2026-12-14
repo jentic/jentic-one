@@ -442,6 +442,9 @@ async def test_execution_handler_emits_repeated_failure(session: AsyncSession) -
             return ActorAuthority(active=True, holds_permission=True)
 
     class _Injector:
+        async def take_use(self, **_: Any) -> None:
+            return None
+
         async def inject(self, **_: object) -> InjectedAuth:
             return InjectedAuth(headers={}, query_params={}, cookies={}, credential_id=_CREDENTIAL)
 

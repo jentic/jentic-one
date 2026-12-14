@@ -638,9 +638,9 @@ describe("the credential inventory's header matches what the viewer lists", () =
 		const sheet = within(await screen.findByRole('dialog', { name: 'Credentials' }));
 
 		const workspaceWide =
-			'Every credential in this workspace — any agent can be bound to them.';
+			'Every credential in this workspace — any agent can be bound to those not managed by an extension.';
 		const own =
-			'Your credentials and the ones shared with you — your agents can be bound to them.';
+			'Your credentials and the ones shared with you — your agents can be bound to any not managed by an extension.';
 		if (isAdmin) {
 			expect(sheet.getByText(workspaceWide)).toBeInTheDocument();
 			expect(sheet.queryByText(own)).toBeNull();

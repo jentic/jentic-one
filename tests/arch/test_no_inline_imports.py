@@ -25,6 +25,10 @@ ALLOWED_LAZY_IMPORTS: set[tuple[str, str]] = {
         "jentic_one.control.services.credentials.providers.registry",
     ),
     (
+        "shared/context.py",
+        "jentic_one.shared.events",
+    ),
+    (
         "shared/auth/verify.py",
         "jentic_one.admin.services.permission_service",
     ),
@@ -44,6 +48,9 @@ They must be lazy-loaded to avoid ImportError on surfaces that don't install the
 
 The ProviderRegistry import in context.py is lazy to break the circular dependency
 (shared.context -> control.services -> shared.context).
+
+The ``emit_event`` lazy import in context.py breaks the cycle
+shared.context -> shared.events -> admin.repos -> shared.auth -> shared.context.
 
 The PermissionService lazy import in shared.auth.verify breaks the cycle where
 shared.auth -> admin.services -> admin.services.schemas -> shared.auth.

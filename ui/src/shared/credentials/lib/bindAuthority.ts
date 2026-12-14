@@ -25,8 +25,26 @@ export function viewerIsOrgAdmin(viewer: BindViewer | null | undefined): boolean
 }
 
 /**
- * The credentials this viewer may bind: every one for an `org:admin`, otherwise
- * only the ones they created. An unknown viewer gets the list unfiltered — the
+ * Whether the viewer may change an existing binding of an agent owned by
+ * `agentOwnerId` — renew, suspend or resume it. The server takes the agent's
+ * owner or an `org:admin` for that, on top of the credential check
+ * ({@link credentialEditableBy}): a credential's creator sees every agent bound
+ * to it, but cannot change another user's agent's binding (a 404). An unknown
+ * viewer may, as for the other UX-only gates here; an owner that is null (an
+ * unclaimed agent) or wasn't reported is not the viewer.
+ */
+export function agentBindingChangeableBy(
+	agentOwnerId: string | null | undefined,
+	viewer: BindViewer | null | undefined,
+): boolean {
+	if (!viewer || viewerIsOrgAdmin(viewer)) return true;
+	return agentOwnerId != null && agentOwnerId === viewer.id;
+}
+
+/**
+ * The credentials this viewer may bind: every unmanaged one for an `org:admin`,
+ * otherwise only the unmanaged ones they created (an extension-managed
+ * credential is never bindable). An unknown viewer gets the list unfiltered — the
  * server still enforces, and hiding everything while `/users/me` loads would
  * misclassify every pick as "needs a new credential". The same owner-or-admin
  * rule decides who may edit a credential ({@link credentialEditableBy}).
@@ -35,8 +53,11 @@ export function credentialsBindableBy(
 	credentials: Credential[],
 	viewer: BindViewer | null | undefined,
 ): Credential[] {
-	if (!viewer || viewerIsOrgAdmin(viewer)) return credentials;
-	return credentials.filter((c) => credentialEditableBy(c, viewer));
+	// A credential an extension manages is never bindable, whoever asks (the
+	// server answers 409 `credential_managed`).
+	const unmanaged = credentials.filter((c) => c.managed_by == null);
+	if (!viewer || viewerIsOrgAdmin(viewer)) return unmanaged;
+	return unmanaged.filter((c) => credentialEditableBy(c, viewer));
 }
 
 /**

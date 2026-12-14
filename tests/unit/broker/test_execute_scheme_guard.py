@@ -112,6 +112,7 @@ def _build_route_harness(
     monkeypatch.setattr(execute_mod, "validate_upstream_url_async", _validate)
     monkeypatch.setattr(execute_mod, "authorize_execution", _authorize)
     monkeypatch.setattr(execute_mod, "_resolve_credentials", _resolve_credentials)
+    monkeypatch.setattr(execute_mod, "_take_use", AsyncMock(return_value=None))
     monkeypatch.setattr(execute_mod, "file_hold", _file_hold)
     monkeypatch.setattr(execute_mod, "enqueue_job", _enqueue_job)
     monkeypatch.setattr(exec_service_mod, "record_execution", AsyncMock(return_value="exec_1"))

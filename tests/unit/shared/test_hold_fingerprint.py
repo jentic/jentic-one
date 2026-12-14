@@ -62,6 +62,18 @@ def test_denied_and_expired_problems_are_permission_denied() -> None:
     assert approval_resume_failed_problem("held_1")["held_execution"]["state"] == "approved"
 
 
+def test_a_denied_or_expired_renewal_says_the_agent_cannot_ask_again() -> None:
+    for problem in (
+        approval_denied_problem("held_1", "no", renewal=True),
+        approval_expired_problem("held_1", renewal=True),
+    ):
+        assert "cannot ask for renewal again" in problem["detail"]
+        assert "from the console" in problem["detail"]
+    # An ordinary held call may simply be sent again.
+    assert "renewal" not in approval_denied_problem("held_1", None)["detail"]
+    assert "renewal" not in approval_expired_problem("held_1")["detail"]
+
+
 def test_query_string_is_part_of_the_fingerprint() -> None:
     assert _fp(None, query="limit=10") != _fp(None, query="limit=20")
     assert _fp(None, query="limit=10") != _fp(None)
