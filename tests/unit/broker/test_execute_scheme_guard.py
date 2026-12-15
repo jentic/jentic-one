@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +27,7 @@ from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import ResolveResult, RuleVerdict
 from jentic_one.shared.config import AppConfig
 from jentic_one.shared.crypto import LocalEncryptionService
+from jentic_one.shared.deadline import bind_request_deadline
 from jentic_one.shared.jobs.protocols import InjectedAuth
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.credentials import CredentialType, StoredCredentialType
@@ -250,3 +253,38 @@ def test_https_request_allowed_when_operation_is_https_only(
     assert counts["authorize"] == 1
     assert counts["runner"] == 1
     assert forwarded_urls == ["https://api.vendor.example/v1/charges"]
+
+
+@pytest.mark.parametrize("stalled", ["egress", "discover", "authorize"])
+def test_a_stalled_pre_dispatch_phase_is_a_504_within_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    sample_config_dict: dict[str, Any],
+    stalled: str,
+) -> None:
+    """Egress, discovery and authorization each end at the request deadline."""
+    client, counts, _ = _build_route_harness(
+        monkeypatch, sample_config_dict, plaintext_http_allowed=True
+    )
+
+    async def _hang(*_args: Any, **_kwargs: Any) -> Any:
+        await asyncio.sleep(30)
+
+    app = client.app
+    if stalled == "egress":
+        monkeypatch.setattr(execute_mod, "validate_upstream_url_async", _hang)
+    elif stalled == "discover":
+        app.state.broker_registry_resolver = SimpleNamespace(resolve_operation=_hang)  # type: ignore[attr-defined]
+    else:
+        monkeypatch.setattr(execute_mod, "authorize_execution", _hang)
+    # Shrink the deadline via the module's config lookup.
+    monkeypatch.setattr(
+        execute_mod, "bind_request_deadline", lambda _s: bind_request_deadline(0.05)
+    )
+
+    start = time.monotonic()
+    resp = client.get("/http://api.vendor.example/v1/charges")
+
+    assert time.monotonic() - start < 2.0
+    assert resp.status_code == 504, resp.text
+    assert resp.json()["type"] == "deadline_exceeded"
+    assert counts["runner"] == 0

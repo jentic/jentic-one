@@ -174,6 +174,7 @@ from jentic_one.shared.deadline import (
     bind_request_deadline,
     ensure_not_expired,
     restart_request_deadline,
+    within_deadline,
     within_encryption_deadline,
 )
 from jentic_one.shared.discovery.errors import DiscoveryError, OperationNotFoundError
@@ -738,7 +739,7 @@ async def _handle_within_deadline(
             pre_send=True,
         )
 
-    upstream_url = await _check_egress(raw_url, ctx)
+    upstream_url = await within_deadline(_check_egress(raw_url, ctx))
 
     resolver: RegistryResolverProtocol = request.app.state.broker_registry_resolver
 
@@ -747,9 +748,9 @@ async def _handle_within_deadline(
     # lookup — never an uncaught 500 mid-discovery.
     pins = parse_revisions(_revision_header(request))
 
-    with stage(ServerTimingStage.DISCOVER):
-        resolved = await discover(resolver, method=method, url=upstream_url)
+    async def _discover_all() -> Response | tuple[ResolveResult, dict[str, str] | None]:
         pinned_revisions: dict[str, str] | None = None
+        resolved = await discover(resolver, method=method, url=upstream_url)
         if resolved is None and pins:
             # No live revision serves this URL; a pinned (e.g. never-promoted draft)
             # revision still may.
@@ -791,6 +792,15 @@ async def _handle_within_deadline(
                         revision_id
                     )
                 }
+        return resolved, pinned_revisions
+
+    with stage(ServerTimingStage.DISCOVER):
+        # Discovery, pin resolution and the unregistered-URL hook all read from
+        # dependencies that can stall; none may outlive the request deadline.
+        discovered = await within_deadline(_discover_all())
+    if isinstance(discovered, Response):
+        return discovered
+    resolved, pinned_revisions = discovered
 
     if urlsplit(upstream_url).scheme == "http" and not resolved.plaintext_http_allowed:
         raise UpstreamUrlNotAllowedError(
@@ -814,28 +824,30 @@ async def _handle_within_deadline(
     # toolkit-derivation path was deleted in Phase 6b.
     with stage(ServerTimingStage.RULES):
         try:
-            authorization = await authorize_execution(
-                ctx=ctx,
-                identity=identity,
-                api=resolved.api,
-                operation_id=resolved.operation.id,
-                method=method,
-                path=rule_request_path(
-                    resolved.operation.relative_path,
-                    upstream_url,
+            authorization = await within_deadline(
+                authorize_execution(
+                    ctx=ctx,
+                    identity=identity,
+                    api=resolved.api,
                     operation_id=resolved.operation.id,
-                ),
-                upstream_url=upstream_url,
-                instance=request.url.path,
-                credential_deriver=credential_deriver,
-                agent_rule_evaluator=agent_rule_evaluator,
-                credential_name=request.headers.get("jentic-credential-name"),
-                credential_id=request.headers.get("jentic-credential-id"),
-                request_server_variables=ctx_req.server_variables,
-                server_variables_unresolved=ctx_req.server_variables_unresolved,
-                trace_id=ctx_req.trace_id,
-                operation_path=resolved.operation.path,
-                spec_operation_id=resolved.operation.operation_id,
+                    method=method,
+                    path=rule_request_path(
+                        resolved.operation.relative_path,
+                        upstream_url,
+                        operation_id=resolved.operation.id,
+                    ),
+                    upstream_url=upstream_url,
+                    instance=request.url.path,
+                    credential_deriver=credential_deriver,
+                    agent_rule_evaluator=agent_rule_evaluator,
+                    credential_name=request.headers.get("jentic-credential-name"),
+                    credential_id=request.headers.get("jentic-credential-id"),
+                    request_server_variables=ctx_req.server_variables,
+                    server_variables_unresolved=ctx_req.server_variables_unresolved,
+                    trace_id=ctx_req.trace_id,
+                    operation_path=resolved.operation.path,
+                    spec_operation_id=resolved.operation.operation_id,
+                )
             )
         except CredentialBindingExpiredError as exc:
             # The agent's binding has ended: hold the call so its owner can
