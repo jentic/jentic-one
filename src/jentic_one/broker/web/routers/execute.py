@@ -130,6 +130,7 @@ from jentic_one.broker.services.execution.streaming_persistence import (
 )
 from jentic_one.broker.services.idempotency import (
     IdempotencyClaimLease,
+    IdempotencyOutcome,
     IdempotencyState,
     SharedStateIdempotencyStore,
     StoredResponse,
@@ -221,7 +222,7 @@ from jentic_one.shared.tracing import (
 )
 from jentic_one.shared.url import has_host_server_variable
 from jentic_one.shared.url_validation import validate_upstream_url_async
-from jentic_one.shared.web.background_tasks import get_background_tasks
+from jentic_one.shared.web.background_tasks import BackgroundTaskRegistry, get_background_tasks
 from jentic_one.shared.web.deps import get_ctx
 from jentic_one.shared.web.errors import (
     encryption_backend_error_handler,
@@ -949,7 +950,14 @@ async def _handle_within_deadline(
                 server_variables=ctx_req.server_variables,
             )
             with stage(ServerTimingStage.IDEMPOTENCY):
-                outcome_idem = await idempotency.begin(identity.sub, idem_key, fp)
+                outcome_idem = await _begin_idempotency_within_deadline(
+                    idempotency,
+                    identity.sub,
+                    idem_key,
+                    fp,
+                    background_tasks=get_background_tasks(request.app),
+                    release_timeout_s=ctx.config.broker.streaming_persist_timeout_s,
+                )
             if outcome_idem.state is IdempotencyState.CONFLICT:
                 raise IdempotencyConflictError(
                     detail="Idempotency-Key reused with a different request.",
@@ -1033,6 +1041,53 @@ async def _handle_within_deadline(
         reset_current_cookie_scope(cookie_scope_token)
 
 
+async def _release_late_claim(
+    claim: asyncio.Future[IdempotencyOutcome],
+    store: SharedStateIdempotencyStore,
+    caller: str,
+    key: str,
+    fingerprint: str,
+) -> None:
+    """Give back an idempotency claim that landed after its request timed out."""
+    try:
+        outcome = await claim
+    except Exception:
+        return  # the claim write failed: there is nothing to release
+    if outcome.state is IdempotencyState.FRESH:
+        await store.release(caller, key, fingerprint, claim_id=outcome.claim_id)
+
+
+async def _begin_idempotency_within_deadline(
+    store: SharedStateIdempotencyStore,
+    caller: str,
+    key: str,
+    fingerprint: str,
+    *,
+    background_tasks: BackgroundTaskRegistry | None,
+    release_timeout_s: float,
+) -> IdempotencyOutcome:
+    """Claim the idempotency key, but not past the request deadline.
+
+    The claim write cannot be undone by cancelling it, so it runs shielded. If
+    the deadline passes first the caller gets the deadline error, and a claim
+    that lands afterwards is released by a supervised background task: nothing
+    was sent, so a retry must be able to claim the key at once instead of
+    waiting out the pending TTL.
+    """
+    claim = asyncio.ensure_future(store.begin(caller, key, fingerprint))
+    try:
+        return await within_deadline(asyncio.shield(claim))
+    except RequestDeadlineExpiredError:
+        spawned = background_tasks is not None and background_tasks.spawn(
+            _release_late_claim(claim, store, caller, key, fingerprint),
+            kind="idempotency_late_claim_release",
+            timeout_s=release_timeout_s,
+        )
+        if not spawned:
+            logger.warning("idempotency_late_claim_not_released", reason="no_background_registry")
+        raise
+
+
 def _ensure_predispatch_budget(ctx: Context) -> None:
     """Refuse to dispatch once the request deadline has passed (nothing has been sent)."""
     ensure_not_expired()
@@ -1083,7 +1138,8 @@ async def _execute_buffered(
     ctx_req.credential_id = injection.credential_id
     ctx_req.credential_name = injection.credential_name
     if injection.server_variables or ctx_req.server_variable_defaults:
-        await _check_egress(ctx_req.upstream_url, ctx)
+        # Resolves the credential's host (DNS): bounded like every pre-dispatch wait.
+        await within_deadline(_check_egress(ctx_req.upstream_url, ctx))
     # The request deadline is the cutoff for everything before dispatch. The upstream
     # call then gets the runner's own full budget, so slow credentials cannot shrink it.
     # Checked before the use is taken, so a refused call never spends quota; taking
@@ -1167,7 +1223,8 @@ async def _handle_streaming(
     ctx_req.credential_id = injection.credential_id
     ctx_req.credential_name = injection.credential_name
     if injection.server_variables or ctx_req.server_variable_defaults:
-        await _check_egress(ctx_req.upstream_url, ctx)
+        # Resolves the credential's host (DNS): bounded like every pre-dispatch wait.
+        await within_deadline(_check_egress(ctx_req.upstream_url, ctx))
     _ensure_predispatch_budget(ctx)
     await _take_use(ctx_req, ctx, identity, injection)
 
