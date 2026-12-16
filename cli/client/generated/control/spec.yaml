@@ -4005,6 +4005,7 @@ components:
           - awaiting_app
           - polling
           - connected
+          - failed
           examples:
           - connected
           type: string
@@ -20596,6 +20597,7 @@ paths:
           - awaiting_app
           - polling
           - connected
+          - failed
           examples:
           - polling
           title: State

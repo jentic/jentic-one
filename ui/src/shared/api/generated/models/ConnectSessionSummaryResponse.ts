@@ -71,6 +71,7 @@ export namespace ConnectSessionSummaryResponse {
         AWAITING_APP = 'awaiting_app',
         POLLING = 'polling',
         CONNECTED = 'connected',
+        FAILED = 'failed',
     }
 }
 
