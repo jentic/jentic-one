@@ -34,6 +34,7 @@ from sqlalchemy import delete, select, text, update
 
 from jentic_one.admin.core.schema.audit import AuditEntry
 from jentic_one.admin.core.schema.events import Event
+from jentic_one.admin.repos.user_repo import UserRepository
 from jentic_one.control.core.schema.connect_session_outcomes import ConnectSessionOutcome
 from jentic_one.control.core.schema.connect_sessions import ConnectSession
 from jentic_one.control.core.schema.credentials import Credential
@@ -1549,6 +1550,23 @@ def _client(ctx: Context, identity: Identity) -> AsyncClient:
 
 
 _API_BODY = {"api": {"vendor": _VENDOR, "name": _NAME, "version": _VERSION}}
+
+
+async def test_http_list_serves_a_session_cancelled_by_disabling_its_user(env: Context) -> None:
+    # Disabling a user fails their open sessions and keeps the rows; the list
+    # must serve that ``failed`` state instead of answering 500.
+    await _import(env, _KEY_SCHEME)
+    created = await _connect(env)
+    async with env.control_db.transaction() as session:
+        await UserRepository.cancel_open_connect_sessions(session, user_id=_AGENT_ID)
+    async with _client(env, _ADMIN) as client:
+        listed = await client.get("/connect-sessions")
+        filtered = await client.get("/connect-sessions", params={"state": "failed"})
+    assert listed.status_code == 200, listed.text
+    states = {row["session_id"]: row["state"] for row in listed.json()["data"]}
+    assert states[created.session_id] == "failed"
+    assert filtered.status_code == 200, filtered.text
+    assert [row["session_id"] for row in filtered.json()["data"]] == [created.session_id]
 
 
 async def test_http_connect_api_target_and_error_bodies(
