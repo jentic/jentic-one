@@ -1070,14 +1070,18 @@ async def _begin_idempotency_within_deadline(
 
     The claim write cannot be undone by cancelling it, so it runs shielded. If
     the deadline passes first the caller gets the deadline error, and a claim
-    that lands afterwards is released by a supervised background task: nothing
+    that lands afterwards is released by a supervised background task, as it is
+    when the request is cancelled (e.g. the client disconnects): nothing
     was sent, so a retry must be able to claim the key at once instead of
     waiting out the pending TTL.
     """
     claim = asyncio.ensure_future(store.begin(caller, key, fingerprint))
     try:
         return await within_deadline(asyncio.shield(claim))
-    except RequestDeadlineExpiredError:
+    except (RequestDeadlineExpiredError, asyncio.CancelledError):
+        # Cancellation (a client disconnect, a server shutdown) leaves the shielded
+        # write running just as the deadline does, so both hand it to cleanup. The
+        # exception is re-raised, so a cancellation carries on.
         spawned = background_tasks is not None and background_tasks.spawn(
             _release_late_claim(claim, store, caller, key, fingerprint),
             kind="idempotency_late_claim_release",

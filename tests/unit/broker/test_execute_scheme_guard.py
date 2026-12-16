@@ -389,3 +389,25 @@ async def test_a_claim_that_lands_after_the_deadline_is_released() -> None:
         )
     await asyncio.wait_for(store.release_seen.wait(), timeout=2)
     assert store.released == ["claim-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_lands_after_the_request_is_cancelled_is_released() -> None:
+    store = _StalledClaimStore()
+    registry = BackgroundTaskRegistry()
+    request = asyncio.ensure_future(
+        execute_mod._begin_idempotency_within_deadline(
+            store,  # type: ignore[arg-type]
+            "caller",
+            "k1",
+            "fp",
+            background_tasks=registry,
+            release_timeout_s=5.0,
+        )
+    )
+    await asyncio.sleep(0.05)  # the claim write is in flight
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request  # the cancellation carries on
+    await asyncio.wait_for(store.release_seen.wait(), timeout=2)
+    assert store.released == ["claim-1"]
