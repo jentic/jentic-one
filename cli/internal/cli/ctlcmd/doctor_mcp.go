@@ -108,7 +108,7 @@ func (d *doctor) checkMCPEntryBinary(we mcpWrittenEntry) {
 	switch {
 	case we.entry.Command == "sudo":
 		d.add(section, row, statusWarn, "sudo-shim entry from an older release's MCP isolation step",
-			"run `jentic reset` to remove its service account, then `jentic setup` to write a plain entry")
+			"run `jentic reset --account-only` to remove its service account, then `jentic setup` to write a plain entry")
 	case pinned == "":
 		d.add(section, row, statusWarn, "entry does not name a jentic binary",
 			"re-run `jentic setup` to rewrite the entry")

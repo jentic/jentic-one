@@ -20,14 +20,20 @@ import (
 	"github.com/jentic/jentic-one/cli/internal/theme"
 )
 
-// confirmFullReset is the single whole-slate acknowledgement for `jentic
-// reset`: type "reset" to tear down the agent account and wipe the operator's
-// own identity state. The operator has already been shown every plan above.
-func (a *app) confirmFullReset() (bool, error) {
+var (
+	resetAccountExists = localagent.AgentAccountExists
+	runResetCommand    = (*exec.Cmd).Run
+)
+
+func (a *app) confirmReset(accountOnly bool) (bool, error) {
+	title := "Type 'reset' to tear down everything above, or anything else to abort"
+	if accountOnly {
+		title = "Type 'reset' for account cleanup only, or anything else to abort"
+	}
 	var typed string
 	if err := prompt.NewForm(huh.NewGroup(
 		prompt.Input().
-			Title("Type 'reset' to tear down everything above, or anything else to abort").
+			Title(title).
 			Value(&typed),
 	)).Run(); err != nil {
 		if errors.Is(err, huh.ErrUserAborted) {
@@ -150,7 +156,7 @@ func (a *app) execResetSteps(paths config.Paths, plan resetPlan, deleteHome bool
 		} else {
 			step.Cmd.Stderr = a.Err
 		}
-		err := step.Cmd.Run()
+		err := runResetCommand(step.Cmd)
 		if step.BestEffort && aclStderr.Len() > 0 {
 			_, _ = a.Err.Write(ux.RedactBytes(aclStderr.Bytes()))
 		}
@@ -272,7 +278,7 @@ func surveyReset(ctx context.Context, operator, operatorHome string, acct config
 		plan.surveyErr = fmt.Errorf("invalid recorded agent user: %w", err)
 		return plan
 	}
-	accountExists, err := localagent.AgentAccountExists(ctx, agentUser)
+	accountExists, err := resetAccountExists(ctx, agentUser)
 	if err != nil {
 		plan.surveyErr = err
 		return plan

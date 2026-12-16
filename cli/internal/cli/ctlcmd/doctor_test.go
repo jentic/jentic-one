@@ -326,8 +326,8 @@ func agentAccountRow(t *testing.T, app *app) (doctorRow, bool) {
 
 // A created agent account whose OS user still exists is a leftover of an older
 // release (nothing creates one any more): doctor must warn and name
-// `jentic reset` as the cleanup path. The current OS user stands in for the
-// agent account, since only an existing user may trigger the warning.
+// `jentic reset --account-only` as the cleanup path. The current OS user
+// stands in for the agent account, since only an existing user may trigger the warning.
 func TestDoctorWarnsLeftoverAgentAccount(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("agent accounts are POSIX users")
@@ -342,14 +342,14 @@ func TestDoctorWarnsLeftoverAgentAccount(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected a leftover agent account warning:\n%s", app.Out.(*bytes.Buffer).String())
 	}
-	if r.Status != "warn" || !strings.Contains(r.Hint, "jentic reset") {
+	if r.Status != "warn" || !strings.Contains(r.Hint, "`jentic reset --account-only`") {
 		t.Errorf("leftover account row should warn with a reset hint, got %+v", r)
 	}
 }
 
 // Older setups recorded a declined account (AccountCreated false) with no OS
 // user behind it, and a created account's user may already be gone. Neither is
-// worth sending the operator to `jentic reset` (which wipes their identity).
+// worth sending the operator to account cleanup.
 func TestDoctorIgnoresAgentRecordWithoutAccount(t *testing.T) {
 	for name, acct := range map[string]config.AgentAccount{
 		"declined":     {User: "alice-local-agent", AccountCreated: false},

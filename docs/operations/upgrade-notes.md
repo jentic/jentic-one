@@ -92,16 +92,15 @@ and carries all of these notes.
   sudo-shim isolation (`_jentic-<runtime>` service users and the root-owned
   `/usr/local/libexec/jentic/jentic` copy). `jentic run` is now an unknown
   command; `jentic setup` registers the agent, installs the skill, and writes
-  the plain `jentic mcp` entry. A machine that already has an agent account or
-  MCP service account keeps it until you run **`jentic reset`**, which still
-  deletes the users, revokes the ACL grants, removes the sudoers lines and the
-  root-owned copy, and then wipes your local jentic identity state (re-run
-  `jentic setup` afterwards). `jenticctl doctor` warns about any that remain,
-  and about a sudo-shim MCP entry left in a runtime config; on a machine
-  without `jenticctl`, `jentic reset` shows what it would remove before it
-  changes anything. To keep a coding
-  agent away from the instance's files, run it in a container or VM, or run
-  the instance on another machine — see
+  the plain `jentic mcp` entry. Run `jentic reset --account-only` to remove
+  leftover agent and MCP service accounts, revoke their ACL grants, and
+  remove their sudoers entries and the root-owned copy. The command previews
+  the cleanup and preserves your local jentic identity state. A full
+  `jentic reset` also wipes that state. `jenticctl doctor` warns about leftover
+  accounts and sudo-shim MCP entries. If a runtime config still uses a sudo
+  shim, run `jentic setup` after cleanup to write a plain entry.
+  To keep a coding agent away from the instance's files, run it in a container
+  or VM, or run the instance on another machine — see
   [same-host options](../security/same-host/README.md) and
   [hardening same-host MCP](../security/same-host/mcp-same-host-hardening.md).
 - **The connect-session rejection cooldown is off by default.**

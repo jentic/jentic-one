@@ -355,13 +355,12 @@ func (d *doctor) checkAgent() {
 // dedicated `<operator>-local-agent` Unix account (recorded in the XDG agent
 // state, with a read-only legacy fallback) and the `_jentic-<runtime>` MCP
 // service accounts plus the root-owned jentic copy they ran. Nothing in this
-// CLI creates them, so any that exist predate it — `jentic reset` is the only
-// teardown path, and doctor names it. Read-only and warn-only, like the rest
-// of doctor; a clean machine renders no section at all.
+// CLI creates them, so doctor points to account-only cleanup.
+// This check only warns. A clean machine renders no section at all.
 func (d *doctor) checkLocalAgent() {
 	const (
 		section = "Local agent"
-		hint    = "run `jentic reset` to remove it (this CLI no longer uses or creates agent accounts)"
+		hint    = "run `jentic reset --account-only` to remove it and keep your jentic identity state"
 	)
 
 	// A load failure just skips the record check — doctor must stay warn-only.
