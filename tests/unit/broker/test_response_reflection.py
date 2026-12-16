@@ -8,6 +8,7 @@ from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI, Response
@@ -102,6 +103,10 @@ def _outcome(
             trace_id="ab" * 16,
         ),
     )
+
+
+async def _fake_encrypt(_value: str, **_kwargs: Any) -> str:
+    return "ciphertext"
 
 
 def _header(items: list[tuple[str, str]], name: str) -> str:
@@ -433,6 +438,7 @@ async def test_idempotent_replay_record_has_no_secret(
     monkeypatch.setattr(execute_mod, "validate_upstream_url_async", _validate)
     monkeypatch.setattr(execute_mod, "authorize_execution", _authorize)
     monkeypatch.setattr(execute_mod, "_resolve_credentials", _resolve)
+    monkeypatch.setattr(execute_mod, "_take_use", AsyncMock(return_value=None))
     monkeypatch.setattr(execute_mod, "run_execution", _run_execution)
 
     app = FastAPI()
@@ -515,7 +521,7 @@ async def test_broker_held_response_omits_upstream_status_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     @asynccontextmanager
-    async def transaction() -> AsyncIterator[object]:
+    async def transaction(*, max_wait_s: float | None = None) -> AsyncIterator[object]:
         yield object()
 
     async def fake_file_hold(*_args: Any, **_kwargs: Any) -> HoldOutcome:
@@ -529,8 +535,8 @@ async def test_broker_held_response_omits_upstream_status_marker(
 
     monkeypatch.setattr(execute_mod, "file_hold", fake_file_hold)
     ctx = SimpleNamespace(
-        has_encryption_keyset=True,
-        encryption=SimpleNamespace(encrypt=lambda _value: "ciphertext"),
+        encryption_enabled=True,
+        encryption=SimpleNamespace(encrypt=_fake_encrypt),
         admin_db=SimpleNamespace(transaction=transaction),
         config=SimpleNamespace(
             held_executions=SimpleNamespace(ttl_seconds=60, max_pending_per_agent=10),

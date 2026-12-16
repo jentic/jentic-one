@@ -22,6 +22,9 @@ from jentic_one.shared.redaction import redact_event, redact_url_query
 
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="")
 
+#: structlog context keys :func:`bind_request_actor` adds for the rest of a request.
+_ACTOR_CONTEXT_KEYS = ("actor_type", "actor_id")
+
 _REQUEST_ID_MAX_LENGTH = 128
 _REQUEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9\-_]+$")
 
@@ -86,6 +89,59 @@ class _AccessLogQueryFilter(logging.Filter):
 # Third-party loggers whose DEBUG output is raw outbound wire detail (see
 # ``configure_logging``). Gated together by ``logging.http_wire_trace``.
 _WIRE_TRACE_LOGGERS: tuple[str, ...] = ("httpcore", "hpack")
+
+
+#: uvicorn's loggers; :func:`_route_server_loggers` sends them to the root handlers.
+_SERVER_LOGGERS: tuple[str, ...] = ("uvicorn", "uvicorn.error", "uvicorn.access")
+#: Event name of uvicorn's access line once :func:`_structure_access_record` parses it.
+ACCESS_LOG_EVENT = "http_request"
+
+
+def _route_server_loggers() -> None:
+    """Send uvicorn's server and access lines through the structlog formatter.
+
+    ``jentic_one.__main__`` starts uvicorn with ``log_config=None``, so uvicorn
+    installs no handlers of its own: its loggers propagate to the root handlers
+    configured above. The access line then carries the request's
+    ``request_id`` and authenticated actor like every other line (uvicorn logs
+    it from the request task, inside :class:`RequestIDMiddleware`). They stay
+    at ``INFO`` whatever the root level, as under uvicorn's default config.
+    """
+    for name in _SERVER_LOGGERS:
+        server_logger = logging.getLogger(name)
+        server_logger.handlers.clear()
+        server_logger.propagate = True
+        server_logger.setLevel(logging.INFO)
+
+
+def _structure_access_record(
+    _logger: Any, _method: str, event_dict: structlog.types.EventDict
+) -> structlog.types.EventDict:
+    """Turn uvicorn's access line into fields instead of one formatted string.
+
+    uvicorn logs ``'%s - "%s %s HTTP/%s" %d'`` with ``(client, method,
+    path_with_query, http_version, status)``; ``_AccessLogQueryFilter`` has
+    already masked the query values in ``path_with_query``. The formatter hands
+    a stdlib record's arguments over as ``positional_args`` (it clears
+    ``record.args``); they are dropped from every line. Any other record, or an
+    access record of another shape, keeps its formatted message.
+    """
+    args = event_dict.pop("positional_args", None)
+    record = event_dict.get("_record")
+    if not isinstance(record, logging.LogRecord) or record.name != "uvicorn.access":
+        return event_dict
+    if not (isinstance(args, tuple) and len(args) == 5):
+        return event_dict
+    client, method, path, http_version, status_code = args
+    event_dict.update(
+        event=ACCESS_LOG_EVENT,
+        client=client,
+        method=method,
+        path=path,
+        http_version=http_version,
+        status_code=status_code,
+    )
+    return event_dict
 
 
 def _install_httpx_url_filter() -> None:
@@ -155,6 +211,16 @@ def configure_logging(config: AppConfig) -> None:
     )
 
     formatter = structlog.stdlib.ProcessorFormatter(
+        pass_foreign_args=True,
+        # Lines from stdlib loggers (uvicorn, httpx, ...) get the same request
+        # context, level and timestamp as structlog's own lines.
+        foreign_pre_chain=[
+            structlog.contextvars.merge_contextvars,
+            structlog.stdlib.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso"),
+            _structure_access_record,
+            add_otel_context,
+        ],
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             redact_event,
@@ -194,6 +260,7 @@ def configure_logging(config: AppConfig) -> None:
     # values (query-located API keys) before any handler formats it.
     _install_httpx_url_filter()
     install_server_log_filters()
+    _route_server_loggers()
 
 
 def install_server_log_filters() -> None:
@@ -240,6 +307,18 @@ def _install_aborted_response_filter() -> None:
     error_logger = logging.getLogger("uvicorn.error")
     if not any(isinstance(f, _AbortedResponseFilter) for f in error_logger.filters):
         error_logger.addFilter(_AbortedResponseFilter())
+
+
+def bind_request_actor(actor_type: str, actor_id: str) -> None:
+    """Tag every later log line of the current request with its authenticated caller.
+
+    Called by the identity dependencies once a credential verifies, so the
+    request's log lines carry ``actor_type`` and ``actor_id`` next to their
+    ``request_id``. :class:`RequestIDMiddleware` removes both when the request
+    ends. A value passed explicitly to a log call wins over the bound one
+    (``merge_contextvars`` only fills missing keys).
+    """
+    structlog.contextvars.bind_contextvars(actor_type=actor_type, actor_id=actor_id)
 
 
 def _is_valid_request_id(value: str) -> bool:
@@ -312,4 +391,5 @@ class RequestIDMiddleware:
         try:
             await self._app(scope, receive, _request_id_send(send, req_id))
         finally:
-            structlog.contextvars.unbind_contextvars("request_id")
+            # ``bind_request_actor`` keys too: keep them off the next request.
+            structlog.contextvars.unbind_contextvars("request_id", *_ACTOR_CONTEXT_KEYS)

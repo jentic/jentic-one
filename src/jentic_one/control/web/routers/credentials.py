@@ -18,7 +18,10 @@ from jentic_one.control.services.credentials.connect_service import (
     ConnectFlowError,
     ConnectService,
 )
-from jentic_one.control.services.credentials.errors import CredentialNotFoundError
+from jentic_one.control.services.credentials.errors import (
+    CredentialManagedError,
+    CredentialNotFoundError,
+)
 from jentic_one.control.services.credentials.providers.base import (
     NotConnectableError,
     ProviderError,
@@ -71,6 +74,7 @@ from jentic_one.control.web.schemas.credentials import (
     CredentialRedactedResponse,
     CredentialUpdateRequest,
     DeviceAuthorizationConnectChallengeResponse,
+    ManagedByResponse,
     ProviderDiscoveryEntryResponse,
     ProviderDiscoveryResponse,
     RuleSetAttachRequest,
@@ -91,8 +95,10 @@ from jentic_one.control.web.schemas.permission_rules import (
     PermissionTestResponse,
     ScopeOptionSchema,
 )
+from jentic_one.shared.auth.grant_policy import AfterExpiry, grant_end_reason, idle_deadline
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto.errors import EncryptionAccessDeniedError, EncryptionBackendError
 from jentic_one.shared.models.credentials import CredentialType
 from jentic_one.shared.web import get_ctx, get_current_identity
 from jentic_one.shared.web import openapi_examples as ex
@@ -135,6 +141,11 @@ def _to_redacted_response(view: CredentialRedactedView) -> CredentialRedactedRes
         server_variables=view.server_variables,
         oauth_app_registration_id=view.oauth_app_registration_id,
         oauth_app_registration_name=view.oauth_app_registration_name,
+        managed_by=(
+            ManagedByResponse(kind=view.managed_by.kind, ref=view.managed_by.ref)
+            if view.managed_by is not None
+            else None
+        ),
     )
 
 
@@ -270,12 +281,8 @@ async def list_credentials(
 # type), we 302-redirect the popup to a tiny public SPA route that owns the
 # user-facing "you can close this" experience and runs window.close().
 #
-# Only a coarse status travels in the query string — never a reason. The
-# parent SPA learns the real outcome by polling GET /credentials/{id}; the
-# actual cause (missing state, connect failure, provider error) is recorded
-# via structured logging for operators. ``status=error`` carries no detail
-# so no PII / IDs / provider-internal text can leak through the redirect URL
-# (which is visible in browser history, referrer headers, and server logs).
+# Only the status and an optional fixed recovery action travel in the URL.
+# The parent reads the authoritative outcome from the API.
 #
 # Served same-origin in every deploy mode (the SPA bundle is mounted under
 # ``SPA_MOUNT_PATH``, see shared/web/static.py), so a root-absolute path reaches
@@ -292,6 +299,14 @@ def _oauth_callback_success() -> RedirectResponse:
     # 303 See Other: force the popup to GET the SPA return route regardless of
     # how it arrived, and avoid any body on the API origin.
     return RedirectResponse(f"{_CONNECT_RETURN_PATH}?status=ok", status_code=303)
+
+
+def _oauth_encryption_error(exc: EncryptionBackendError) -> RedirectResponse:
+    # Only bounded, public recovery actions may appear in browser history.
+    recovery = "contact_operator" if isinstance(exc, EncryptionAccessDeniedError) else "try_later"
+    return RedirectResponse(
+        f"{_CONNECT_RETURN_PATH}?status=error&recovery={recovery}", status_code=303
+    )
 
 
 def _oauth_callback_error() -> RedirectResponse:
@@ -446,6 +461,8 @@ async def _complete_oauth_callback(
             result = await session_svc.complete_from_callback(
                 raw_state=raw_state, code=code, browser_binding=binding
             )
+        except EncryptionBackendError as exc:
+            return _oauth_encryption_error(exc)
         except StateError as exc:
             _logger.warning(
                 "oauth_callback.connect_session.state_invalid",
@@ -475,6 +492,8 @@ async def _complete_oauth_callback(
 
     try:
         credential_id = await svc.complete(raw_state, callback, browser_binding=binding)
+    except EncryptionBackendError as exc:
+        return _oauth_encryption_error(exc)
     except ConnectFlowError as exc:
         # ``error_type`` names the underlying cause (e.g.
         # ``StateBrowserMismatchError`` for a callback from another browser),
@@ -489,6 +508,9 @@ async def _complete_oauth_callback(
         return _oauth_callback_error()
     except CredentialNotFoundError:
         _logger.warning("oauth_callback.credential_not_found")
+        return _oauth_callback_error()
+    except CredentialManagedError:
+        _logger.warning("oauth_callback.credential_managed")
         return _oauth_callback_error()
     except ProviderError as exc:
         _logger.warning("oauth_callback.provider_error", error=str(exc))
@@ -548,6 +570,10 @@ async def list_credential_agents(
     the caller may see.
     Suspended bindings are included with their flag set and, when known, the
     reason (`api_deleted` when the credential's API was deleted).
+    Expired bindings are included too, with `expires_at` and `expired` set.
+    Each row carries `last_attempted_use_at`: when that agent last attempted a
+    call through this credential (null if never), and `renewal_period`: what
+    `:renew` would grant.
     """
     data, has_more, next_cursor = await svc.list_agents(
         credential_id, cursor=cursor, limit=limit, identity=identity
@@ -557,11 +583,23 @@ async def list_credential_agents(
             CredentialAgentResponse(
                 agent_id=row.agent_id,
                 agent_name=row.agent_name,
+                owner_id=row.agent_owner_id,
                 status=row.agent_status,
                 bound_at=row.bound_at,
                 suspended=row.suspended,
                 suspended_reason=row.suspended_reason,
                 rule_set_id=row.rule_set_id,
+                expires_at=row.expires_at,
+                renewal_period=row.renewal_period,
+                expired=(reason := grant_end_reason(row.policy())) is not None,
+                expired_reason=reason,
+                max_idle_period=row.max_idle_period,
+                idle_expires_at=idle_deadline(row.policy()),
+                idle_warning=row.idle_warning,
+                after_expiry=AfterExpiry(row.after_expiry),
+                max_quota=row.max_quota,
+                quota_remaining=row.quota_remaining,
+                last_attempted_use_at=row.last_attempted_use_at,
             )
             for row in data
         ],
@@ -607,6 +645,9 @@ def binding_access_response(
         rule_set=rule_set,
         granted_scopes=access.granted_scopes,
         suspended=access.suspended,
+        expires_at=access.expires_at,
+        expired=(access_reason := grant_end_reason(access.policy)) is not None,
+        expired_reason=access_reason,
         scopes_editable=scopes.supported if scopes is not None else False,
         scope_catalog=(
             [
@@ -1074,7 +1115,13 @@ async def delete_rule_set(
 @router.patch(
     "/credentials/{credential_id}",
     summary="Update or rotate credential",
-    responses=not_found(),
+    responses=with_responses(
+        not_found(),
+        conflict(
+            "The credential is managed by an extension and is changed only through it "
+            "(`credential_managed`), or an immutable field changed (`immutable_field`)"
+        ),
+    ),
 )
 async def update_credential(
     credential_id: Annotated[
@@ -1085,7 +1132,11 @@ async def update_credential(
     identity: Identity = get_current_identity(required_permissions=["credentials:write"]),
     svc: CredentialService = Depends(get_credential_service),
 ) -> CredentialRedactedResponse:
-    """Update or rotate a credential."""
+    """Update or rotate a credential.
+
+    A credential managed by an extension (`managed_by` set) returns 409
+    `credential_managed`: the extension that manages it changes it.
+    """
     payload = CredentialUpdate(
         type=CredentialType(body.type),
         name=body.name,
@@ -1115,7 +1166,13 @@ async def update_credential(
     "/credentials/{credential_id}",
     status_code=204,
     summary="Delete credential",
-    responses=not_found(),
+    responses=with_responses(
+        not_found(),
+        conflict(
+            "The credential is managed by an extension; only an `org:admin` may "
+            "delete it here (`credential_managed`)"
+        ),
+    ),
 )
 async def delete_credential(
     credential_id: Annotated[
@@ -1125,7 +1182,11 @@ async def delete_credential(
     identity: Identity = get_current_identity(required_permissions=["credentials:write"]),
     svc: CredentialService = Depends(get_credential_service),
 ) -> Response:
-    """Delete a credential."""
+    """Delete a credential.
+
+    A credential managed by an extension (`managed_by` set) returns 409
+    `credential_managed` unless the caller holds `org:admin`.
+    """
     await svc.delete(credential_id, identity=identity)
     return Response(status_code=204)
 
@@ -1168,7 +1229,10 @@ async def get_connect_flow_status(
             422: problem("Request validation failed or scope widening requires review"),
         },
         not_found(),
-        conflict("Credential is not connectable"),
+        conflict(
+            "Credential is not connectable, or it is managed by an extension and is "
+            "changed only through it (`credential_managed`)"
+        ),
     ),
     response_model=ConnectChallengeResponse,
 )
@@ -1192,6 +1256,8 @@ async def connect_credential(
     Requested ``scopes`` may only narrow the credential's stored scopes;
     widening scopes requires a connect session (422
     ``scope_widening_requires_review``).
+    A credential managed by an extension (`managed_by` set) returns 409
+    ``credential_managed``, even for its owner or ``org:admin``.
 
     Discriminates on the provider's returned challenge: OAuth2
     authorization-code providers return an ``authorize_url`` for popup

@@ -48,6 +48,11 @@ from jentic_one.shared.config import (
     resolved_control_egress,
 )
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto.contexts import (
+    app_registration_client_secret_context,
+    credential_client_secret_context,
+)
+from jentic_one.shared.crypto.service import EncryptionContext
 
 # Re-exported for existing importers of these error types through
 # ``providers.direct_oauth2`` (they now live on the shared OAuth2 base).
@@ -327,6 +332,26 @@ class DirectOAuth2Provider(OAuth2Provider):
         through a disabled shared app, and the operator flipped the switch
         expecting exactly that behaviour.
         """
+        # Read the rows in one short session and close it before decrypting: the
+        # encryption backend can be slow, and on PostgreSQL a session left open
+        # across it holds a transaction open the whole time.
+        client_id, token_url, encrypted_secret, secret_context = await self._load_client_material(
+            ctx, credential_id=credential_id
+        )
+        client_secret = await ctx.encryption.decrypt(encrypted_secret, context=secret_context)
+        return client_id, token_url, client_secret
+
+    async def _load_client_material(
+        self,
+        ctx: Context,
+        *,
+        credential_id: str,
+    ) -> tuple[str, str, str, EncryptionContext]:
+        """Return ``(client_id, token_url, encrypted_client_secret, secret_context)``.
+
+        Reads only; the session is closed before this returns, so the caller
+        decrypts with no database session open.
+        """
         async with ctx.control_db.session() as session:
             credential = await CredentialRepository.get_by_id(session, credential_id)
             if credential is None:
@@ -348,14 +373,22 @@ class DirectOAuth2Provider(OAuth2Provider):
                         f"oauth_app_registration {registration.id!r} is missing its "
                         "authorization_code_details extension"
                     )
-                client_secret = ctx.encryption.decrypt(ac.encrypted_client_secret)
-                return registration.client_id, ac.token_url, client_secret
+                return (
+                    registration.client_id,
+                    ac.token_url,
+                    ac.encrypted_client_secret,
+                    app_registration_client_secret_context(registration.id),
+                )
 
             occ = await OAuthClientCredentialRepository.get_by_credential(session, credential_id)
             if occ is None:
                 raise ProviderError(f"No oauth_client_credentials for credential {credential_id!r}")
-            client_secret = ctx.encryption.decrypt(occ.encrypted_client_secret)
-            return occ.client_id, occ.token_url, client_secret
+            return (
+                occ.client_id,
+                occ.token_url,
+                occ.encrypted_client_secret,
+                credential_client_secret_context(credential_id),
+            )
 
     async def _exchange_code(
         self,

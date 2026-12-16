@@ -3,6 +3,7 @@ import { Card, StatusText, TruncateWithTooltip, VendorIcon } from '@/shared/ui';
 import { apiRefDisplayName, formatApiVersion } from '@/shared/lib';
 import { formatApiReference, type Credential } from '@/shared/credentials/api';
 import { CredentialTypeBadge } from './CredentialTypeBadge';
+import { ManagedByBadge, isManagedCredential } from './managedBy';
 import {
 	CredentialActions,
 	CredentialMetaLine,
@@ -91,6 +92,7 @@ export function CredentialGroupCard({
 	const placements = new Set(credentials.map(credentialAuthPlacement));
 	const sharedPlacement = placements.size === 1 ? [...placements][0] : null;
 	const repeatedNames = repeatedCredentialNames(credentials);
+	const bindingNote = groupBindingNote(credentials);
 
 	return (
 		<Card
@@ -129,8 +131,7 @@ export function CredentialGroupCard({
 					)}
 					<p className="text-muted-foreground mt-1.5 text-xs leading-snug">
 						{sharedPlacement ? `${sharedPlacement}. ` : ''}
-						Any of these can be bound to an agent — you choose which when you add the
-						API.
+						{bindingNote}
 						{repeatedNames.size > 0 &&
 							' Some share a name; rename one to tell them apart.'}
 					</p>
@@ -159,6 +160,22 @@ export function CredentialGroupCard({
 			</ul>
 		</Card>
 	);
+}
+
+/**
+ * Which rows an agent can be bound to. A credential an extension manages can't
+ * be bound (the API refuses it with 409 `credential_managed`), so the note
+ * never promises that every row can be when some are managed.
+ */
+function groupBindingNote(credentials: readonly Credential[]): string {
+	const managed = credentials.filter(isManagedCredential).length;
+	if (managed === 0) {
+		return 'Any of these can be bound to an agent — you choose which when you add the API.';
+	}
+	if (managed === credentials.length) {
+		return 'These are managed by an extension and can’t be bound to an agent.';
+	}
+	return 'Any of these except the managed ones can be bound to an agent — you choose which when you add the API.';
 }
 
 function normalizedName(cred: Credential): string {
@@ -252,6 +269,7 @@ function CredentialRow({
 						</StatusText>
 					)}
 					<CredentialTypeBadge credential={cred} />
+					<ManagedByBadge managedBy={cred.managed_by} />
 					{readOnly && <SharedWithYouBadge />}
 				</div>
 				<p

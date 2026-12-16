@@ -15,6 +15,7 @@ from jentic_one.shared.auth.permission_catalog import compute_effective
 from jentic_one.shared.context import Context
 from jentic_one.shared.db.errors import DatabaseUnavailableError
 from jentic_one.shared.events.mcp_session import SESSION_ID_HEADER, schedule_mcp_session_emit
+from jentic_one.shared.logging import bind_request_actor
 from jentic_one.shared.models import ActorType
 from jentic_one.shared.models.actors import Origin
 from jentic_one.shared.web.auth import extract_credential
@@ -69,6 +70,7 @@ async def resolve_identity(request: Request) -> Identity:
         ) from None
 
     identity.origin = derive_origin(request.headers.get("user-agent"))
+    bind_request_actor(identity.actor_type.value, identity.sub)
 
     # First authenticated MCP request per session emits ``mcp.session_started``
     # (fire-and-forget; two header checks on the non-MCP fast path). This is the

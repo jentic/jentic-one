@@ -60,6 +60,7 @@ Operate the catalog:
 Integrate apps:
 
 - [Register an OAuth client](guides/oauth-clients.md) — third-party apps authenticating users
+- [Workload identity federation](guides/workload-identity-federation.md) — a dedicated OIDC issuer for short-lived per-user tokens exchanged for cloud credentials
 - [CLI README](../cli/README.md) — the `jentic` / `jenticctl` overview: command groups, onboarding, local vs remote; every flag is in the [CLI reference](reference/cli.md)
 
 Agent runbook: [use](agent/use.md) — discover → check access → execute, as executable steps.

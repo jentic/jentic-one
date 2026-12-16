@@ -10,9 +10,80 @@ applies to every one of them. The full change list is in
 Upgrading from **0.39.x or older**: go through **0.40.x** and then **0.41.1**
 before moving on — see [0.41.0](#0410) for why.
 
-## Unreleased
+## 0.46.0
 
-Changes on `main` since 0.44.0; they ship in the next release.
+- **Breaking for log parsers: uvicorn's access line is a structured event.**
+  The server now writes each request's access line through the app's log
+  formatter as an `http_request` event with `client`, `method`, `path` (query
+  values masked), `http_version`, `status_code` and `request_id`, still one
+  line per request. Every log line of an authenticated request also carries
+  `actor_type` and `actor_id`. A parser or alert that matches uvicorn's
+  plain-text `client - "GET /path HTTP/1.1" 200` format no longer matches:
+  match on `event="http_request"` and its fields instead.
+
+- **Credential bindings can end.** A new `grant_expiry` config section sets
+  the org's defaults and maximums for new bindings (`default_expires_in`,
+  `max_expires_in`, `default_idle_period`, `max_idle_period`,
+  `single_use_by_default`) and the owner's warning schedule. Every default is
+  unset, so neither existing nor new bindings get an end date, idle limit or
+  use count unless you set one. A call through a binding that has ended gets
+  `403 credential_binding_expired`; with the default `after_expiry: hold`,
+  the first such call is held as a `grant_renewal` for the agent's owner to
+  renew and run. `PATCH /agents/{id}/credentials/{credential_id}` refuses an
+  `expires_at` that is not in the future with a `422` validation error, and
+  an end date beyond `grant_expiry.max_expires_in` with
+  `422 grant_policy_limit_exceeded`.
+
+- **Upgrade the CLI with the server.** A held call's `202` now asks the agent
+  to explain it, and links `POST /executions/holds/{id}:explain` (also the
+  `explain_held_call` MCP tool and `jentic executions explain`). The broker
+  sends `agent_directive` as an object, which CLIs before 0.46.0 do not
+  parse: `jentic execute` then exits `0` with the raw `202` instead of `3`
+  with the review link.
+
+- **Credentials can be managed by an extension.** A control migration adds two
+  nullable columns to `credentials`, `managed_by_kind` and `managed_by_ref`
+  (with a both-or-neither check constraint and an index). Existing credentials
+  stay unmanaged and behave as before; none is marked by the upgrade. A
+  credential an in-process extension created through
+  `jentic_one.control.credentials_seam` carries `managed_by: {kind, ref}` in
+  credential responses, and returns **`409 credential_managed`** when you try to
+  bind it to an agent (`POST /agents/{id}/credentials`), resume, renew or edit
+  such a binding (`POST /agents/{id}/credentials/{credential_id}:resume`,
+  `POST …:renew`, `PATCH /agents/{id}/credentials/{credential_id}`), edit it
+  (`PATCH /credentials/{id}`), reconnect it (`POST /credentials/{id}/connect`)
+  or delete it (`DELETE /credentials/{id}`); an `org:admin` may still delete
+  it. The broker never injects such a credential
+  into an agent call; the extension applies it to its own outgoing requests
+  through the seam, which only ever uses a credential carrying that
+  extension's own marker. See
+  [Managed credentials](../development/extending-jentic-one.md#managed-credentials).
+
+- **Logs and error details mask bare tokens and provider keys.** Central
+  redaction now masks a platform token that appears on its own in free text
+  (an agent API key `jak_…`, a client secret `jcs_…`, an access, refresh or
+  registration token `at_…`/`rt_…`/`rat_…`, an invite token `inv_…`) and
+  common upstream key shapes
+  (`sk-…` keys, AWS `AKIA…`/`ASIA…` access key ids), keeping only the prefix:
+  `jak_***REDACTED***`. Log queries that matched on such a value need another
+  key.
+
+- **Rolling back past grant expiry needs the snapshot (or the downgrade),
+  never just the old image.** This release adds end dates, idle limits and
+  use counts to credential bindings. Older code ignores those columns, so
+  running it on the new schema (a `helm rollback` or an image re-pin without
+  restoring the database) lets every ended binding authorize again. Restore
+  the pre-upgrade [snapshot](upgrades.md#the-contract) as usual. If you use
+  the break-glass schema downgrade instead, it fails closed: it suspends every
+  binding that carries an end date, idle limit or use count
+  (`binding_expired` when it had ended, `binding_policy_removed` otherwise).
+  Resume each one deliberately afterwards; the older code will never end
+  them.
+
+## 0.45.1
+
+0.45.0 was tagged but never published, so 0.45.1 is the first 0.45 release
+and carries all of these notes.
 
 - **Breaking: `jentic run` and local agent accounts are removed.** The CLI no
   longer creates a dedicated `<you>-local-agent` Unix user (with its home-dir

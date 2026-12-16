@@ -21,6 +21,7 @@ from jentic_one.shared.http.injection import (
     apply_injection,
     clear_upstream_cookie_scopes,
     record_upstream_set_cookie,
+    strip_colliding_query_params,
 )
 from jentic_one.shared.jobs.protocols import InjectedAuth
 
@@ -629,3 +630,14 @@ def test_foreign_host_cannot_evict_vendor_domain_cookie_via_forged_domain_max_ag
         inbound_cookie="sid=keep",
     )
     assert headers == {"Cookie": "sid=keep"}
+
+
+def test_strip_colliding_query_params_drops_encoded_collisions_and_keeps_raw_segments() -> None:
+    out = strip_colliding_query_params(
+        "a=%2F1&api%5Fkey=caller&b=x+y&api_key=again", {"api_key": "k"}
+    )
+    assert out == "a=%2F1&b=x+y&api_key=k"
+
+
+def test_strip_colliding_query_params_on_empty_query() -> None:
+    assert strip_colliding_query_params("", {"k": "v w"}) == "k=v+w"

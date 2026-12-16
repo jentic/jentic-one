@@ -23,10 +23,12 @@ from starlette.routing import Route
 
 from jentic_one import __version__
 from jentic_one.registry.services.import_service import ImportHandler
+from jentic_one.shared.auth.federation.signer import check_federation_signer
 from jentic_one.shared.catalog import CatalogAutoImportProtocol
 from jentic_one.shared.context import Context
 from jentic_one.shared.events import emit_event_best_effort
 from jentic_one.shared.events.repeated_failure import RepeatedFailureCounter
+from jentic_one.shared.jobs.binding_idle_warning_scanner import BindingIdleWarningScanner
 from jentic_one.shared.jobs.catalog_update_scanner import CatalogUpdateScanner
 from jentic_one.shared.jobs.connect_poll_scanner import ConnectPollScanner
 from jentic_one.shared.jobs.credential_expiry_scanner import CredentialExpiryScanner
@@ -328,7 +330,7 @@ def _start_worker(
                 security_config=ctx.config.security,
                 # Same predicate the broker's hold path files under, so a held
                 # payload the broker encrypted is one this worker can decrypt.
-                encryption=ctx.encryption if ctx.has_encryption_keyset else None,
+                encryption=ctx.encryption if ctx.encryption_enabled else None,
                 repeated_failure_counter=repeated_failure_counter,
             ),
         )
@@ -371,6 +373,23 @@ def _start_expiry_scanner(
     )
     task = asyncio.create_task(scanner.run())
     _logger.info("credential_expiry_scanner_task_started")
+    return _BackgroundHandle(scanner, task)
+
+
+def _start_idle_warning_scanner(
+    ctx: Context,
+    enabled_apps: set[str],
+) -> _BackgroundHandle | None:
+    """Start the daily job that warns owners before a binding's idle limit.
+
+    Bindings and events both live in the **admin** DB; the job runs where the
+    admin surface does (it reads bindings the auth and admin surfaces write).
+    """
+    if "admin" not in enabled_apps or not ctx.has_db("admin"):
+        return None
+    scanner = BindingIdleWarningScanner(ctx.admin_db, config=ctx.config.grant_expiry)
+    task = asyncio.create_task(scanner.run())
+    _logger.info("binding_idle_warning_scanner_task_started")
     return _BackgroundHandle(scanner, task)
 
 
@@ -461,6 +480,7 @@ async def _background_services(
     """Start and stop the background worker and periodic scanners."""
     worker_handle = _start_worker(ctx, enabled_apps, **(worker_kwargs or {}))
     expiry_handle = _start_expiry_scanner(ctx, enabled_apps)
+    idle_warning_handle = _start_idle_warning_scanner(ctx, enabled_apps)
     catalog_handle = _start_catalog_update_scanner(ctx, enabled_apps)
     connect_poll_handle = _start_connect_poll_scanner(
         ctx,
@@ -472,6 +492,7 @@ async def _background_services(
     finally:
         await _stop_background(connect_poll_handle)
         await _stop_background(catalog_handle)
+        await _stop_background(idle_warning_handle)
         await _stop_background(expiry_handle)
         await _stop_background(worker_handle, drain=True)
 
@@ -632,6 +653,9 @@ def create_surface_app(
     control-plane identity surface.
     """
     container = container or AppContainer.default(ctx)
+    # An unknown federation signer (or unusable PEM signing key) fails app
+    # assembly, like an unknown state backend, rather than the first mint.
+    check_federation_signer(ctx.config.auth)
     # The broker verifies callers with its own data-plane validator; every other
     # surface needs the admin DB for the platform verifier, so a misconfigured
     # context fails here rather than 500ing every authenticated request.
@@ -643,14 +667,17 @@ def create_surface_app(
         # The process's shared-state backend closes last, after the surface's
         # own extra_lifespan (the broker's runners) has exited.
         try:
-            async with _surface_lifespan(app):
-                yield
+            await ctx.startup()
+            try:
+                async with _surface_lifespan(app):
+                    yield
+            finally:
+                await ctx.shutdown()
         finally:
             await ctx.close_state_backend()
 
     @asynccontextmanager
     async def _surface_lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        await ctx.startup()
         instrument_databases(ctx)
         telemetry_handle = await _start_telemetry(ctx)
         # Container-injected lifespans enter after the surface's own
@@ -702,7 +729,6 @@ def create_surface_app(
                 await background_tasks.drain(ctx.config.services.background_task_drain_timeout_s)
                 await _stop_telemetry(telemetry_handle)
                 await _run_shutdown_handlers(app)
-                await ctx.shutdown()
 
     # ``server.public_base_url`` names the control/auth surfaces' origin; a
     # standalone broker runs on its own, so it keeps the same-origin server.
@@ -958,20 +984,24 @@ def create_combined_app(
     """
     container = container or AppContainer.default(ctx)
     structlog.get_logger(__name__).info("creating combined app", apps=apps)
+    check_federation_signer(ctx.config.auth)
     _require_admin_db(ctx, f"combined control-plane app {apps}")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         try:
-            async with _combined_lifespan(app):
-                yield
+            await ctx.startup()
+            try:
+                async with _combined_lifespan(app):
+                    yield
+            finally:
+                await ctx.shutdown()
         finally:
             # The process's shared-state backend closes once, last.
             await ctx.close_state_backend()
 
     @asynccontextmanager
     async def _combined_lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        await ctx.startup()
         instrument_databases(ctx)
         telemetry_handle = await _start_telemetry(ctx)
         # Container-injected lifespans (default empty) — entered after
@@ -986,7 +1016,6 @@ def create_combined_app(
                 await background_tasks.drain(ctx.config.services.background_task_drain_timeout_s)
                 await _stop_telemetry(telemetry_handle)
                 await _run_shutdown_handlers(app)
-                await ctx.shutdown()
 
     root = FastAPI(lifespan=lifespan, **fastapi_metadata_kwargs(ctx.config.server.public_base_url))
     root.state.ctx = ctx

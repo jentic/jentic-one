@@ -470,7 +470,7 @@ class _TimedScope(SessionScope):
     """A transaction whose body takes ``_PERSIST_S`` — the write ``persist`` must time."""
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[Any]:
+    async def transaction(self, *, max_wait_s: float | None = None) -> AsyncIterator[Any]:
         async with super().transaction() as session:
             await asyncio.sleep(_PERSIST_S)
             yield session

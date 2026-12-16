@@ -12,7 +12,7 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from starlette.requests import Request
 
 from jentic_one.admin.core.schema.agents import Agent
@@ -32,11 +32,15 @@ from jentic_one.broker.web.routers.execute import _handle_hold
 from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.broker.protocols import RuleVerdict
 from jentic_one.shared.context import Context
+from jentic_one.shared.crypto import EncryptionContext
+from jentic_one.shared.crypto.contexts import held_payload_context
+from jentic_one.shared.jobs.execution_handler import ExecutionHandler
 from jentic_one.shared.jobs.hold import (
     ENCRYPTED_PAYLOAD_KEY,
     HELD_AGENT_DIRECTIVE,
     HELD_EXPLAINED_AGENT_DIRECTIVE,
 )
+from jentic_one.shared.jobs.protocols import UpstreamExecRequest, UpstreamExecResult
 from jentic_one.shared.models import (
     ActorStatus,
     ActorType,
@@ -181,7 +185,15 @@ async def test_hold_answers_the_held_envelope_and_stores_an_encrypted_payload(
     payload = job.payload or {}
     assert set(payload) == {ENCRYPTED_PAYLOAD_KEY}
     assert b"amount" not in json.dumps(payload).encode()
-    decrypted = json.loads(ctx.encryption.decrypt(payload[ENCRYPTED_PAYLOAD_KEY]))
+    # The payload is bound to the execution id persisted on the job row.
+    assert job.execution_id
+    decrypted = json.loads(
+        await ctx.encryption.decrypt(
+            payload[ENCRYPTED_PAYLOAD_KEY],
+            context=held_payload_context(execution_id=job.execution_id),
+        )
+    )
+    assert decrypted["execution_id"] == job.execution_id
     assert decrypted["method"] == "POST"
     assert decrypted["credential_id"] == "cred_holdpath"
     # Only the replay allow-list is kept: the run sends the body as described
@@ -402,3 +414,52 @@ async def test_a_different_query_or_body_files_a_new_hold(
         other_body["held_execution_id"],
     }
     assert len(ids) == 4
+
+
+class _StopAfterDecryptError(Exception):
+    """Ends the run once the handler has asked for its first decrypt."""
+
+
+class _RecordingDecrypt:
+    def __init__(self) -> None:
+        self.contexts: list[EncryptionContext] = []
+
+    async def decrypt(self, blob: str, *, context: EncryptionContext) -> str:
+        self.contexts.append(context)
+        raise _StopAfterDecryptError
+
+
+class _UnusedExecutor:
+    async def execute(self, request: UpstreamExecRequest, *, db: Any) -> UpstreamExecResult:
+        raise AssertionError("the run stops at the first decrypt")
+
+
+async def test_the_worker_reads_the_held_payload_under_the_job_rows_execution_id(
+    integration_context: Context, clean: None
+) -> None:
+    """The worker binds the held payload to ``jobs.execution_id``, else the job id."""
+    ctx = integration_context
+    envelope = await _hold(ctx)
+    async with ctx.admin_db.session() as session:
+        row = await session.get(HeldExecution, envelope["held_execution_id"])
+        assert row is not None
+        job = await session.get(Job, row.job_id)
+        assert job is not None and job.execution_id
+        job_id, execution_id, payload = job.id, job.execution_id, job.payload
+
+    async def _run() -> EncryptionContext:
+        encryption = _RecordingDecrypt()
+        handler = ExecutionHandler(executor=_UnusedExecutor(), encryption=encryption)  # type: ignore[arg-type]
+        with pytest.raises(_StopAfterDecryptError):
+            await handler.execute(
+                job_id, ctx.admin_db, payload=payload, created_by=_AGENT.sub, actor_type="agent"
+            )
+        assert len(encryption.contexts) == 1
+        return encryption.contexts[0]
+
+    assert await _run() == held_payload_context(execution_id=execution_id)
+
+    async with ctx.admin_db.transaction() as session:
+        await session.execute(update(Job).where(Job.id == job_id).values(execution_id=None))
+
+    assert await _run() == held_payload_context(execution_id=None, job_id=job_id)

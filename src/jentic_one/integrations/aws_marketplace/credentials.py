@@ -28,12 +28,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
 
 import httpx
 import structlog
 
 from jentic_one.shared.aws.sigv4 import SigV4Material
+from jentic_one.shared.aws.sts import StsError, assume_role_with_web_identity
 
 _log = structlog.get_logger(__name__)
 
@@ -44,6 +44,8 @@ _ECS_CREDENTIALS_HOST = "http://169.254.170.2"
 # Refresh temporary credentials this many seconds before they actually expire,
 # so an in-flight check never signs with material AWS already rejects.
 _EXPIRY_SKEW_S = 120.0
+# DurationSeconds sent on the IRSA exchange: STS's default when it is omitted.
+_WEB_IDENTITY_DURATION_S = 3600
 
 
 class CredentialResolutionError(Exception):
@@ -164,50 +166,26 @@ class CredentialProvider:
             token = Path(env["AWS_WEB_IDENTITY_TOKEN_FILE"]).read_text().strip()
         except OSError as exc:
             raise CredentialResolutionError("web identity token file unreadable") from exc
-        body = urlencode(
-            {
-                "Action": "AssumeRoleWithWebIdentity",
-                "Version": "2011-06-15",
-                "RoleArn": env["AWS_ROLE_ARN"],
-                "RoleSessionName": "jentic-entitlement",
-                "WebIdentityToken": token,
-            }
-        )
         try:
-            response = await self._http.post(
-                f"https://sts.{self._region}.amazonaws.com/",
-                content=body,
-                headers={
-                    "content-type": "application/x-www-form-urlencoded",
-                    "accept": "application/json",
-                },
+            credentials = await assume_role_with_web_identity(
+                self._http,
+                region=self._region,
+                role_arn=env["AWS_ROLE_ARN"],
+                role_session_name="jentic-entitlement",
+                web_identity_token=token,
+                # STS's own default when the parameter is absent.
+                duration_seconds=_WEB_IDENTITY_DURATION_S,
             )
-            response.raise_for_status()
-            doc = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
+        except (StsError, ValueError) as exc:
             raise CredentialResolutionError("STS AssumeRoleWithWebIdentity failed") from exc
-        try:
-            credentials = doc["AssumeRoleWithWebIdentityResponse"][
-                "AssumeRoleWithWebIdentityResult"
-            ]["Credentials"]
-        except (KeyError, TypeError) as exc:
-            raise CredentialResolutionError("unexpected STS response shape") from exc
-        expiration = credentials.get("Expiration")
-        # STS's JSON serialisation returns the expiry as an epoch number.
-        refresh_at: float | None
-        if isinstance(expiration, int | float):
-            refresh_at = time.monotonic() + max(
-                expiration - datetime.now(UTC).timestamp() - _EXPIRY_SKEW_S, 0.0
-            )
-        else:
-            refresh_at = _expiry_to_monotonic_deadline(expiration)
+        remaining = (credentials.expiration - datetime.now(UTC)).total_seconds()
         return _CachedMaterial(
             material=self._material(
-                access_key_id=credentials["AccessKeyId"],
-                secret_access_key=credentials["SecretAccessKey"],
-                session_token=credentials.get("SessionToken"),
+                access_key_id=credentials.access_key_id,
+                secret_access_key=credentials.secret_access_key,
+                session_token=credentials.session_token,
             ),
-            refresh_at=refresh_at,
+            refresh_at=time.monotonic() + max(remaining - _EXPIRY_SKEW_S, 0.0),
         )
 
     def _material(

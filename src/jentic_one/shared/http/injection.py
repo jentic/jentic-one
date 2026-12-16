@@ -598,8 +598,13 @@ def filter_inbound_cookie(
     return "; ".join(kept) or None
 
 
-def _strip_colliding_query_params(raw_query: str, injected_params: Mapping[str, str]) -> str:
-    """Remove caller query parameters that collide with injected parameter names, then append."""
+def strip_colliding_query_params(raw_query: str, injected_params: Mapping[str, str]) -> str:
+    """Remove caller query parameters that collide with injected parameter names, then append.
+
+    A caller segment is dropped when its raw, percent-decoded or plus-decoded name
+    equals an injected name; every other raw segment is kept byte-exact. Shared by
+    the broker's ``apply_injection`` and the credentials seam's ``apply_credential``.
+    """
     kept_segments: list[str] = []
     if raw_query:
         for segment in raw_query.split("&"):
@@ -689,7 +694,7 @@ def apply_injection(
         parsed = urlparse(url)
         url = urlunparse(
             parsed._replace(
-                query=_strip_colliding_query_params(parsed.query, injection.query_params)
+                query=strip_colliding_query_params(parsed.query, injection.query_params)
             )
         )
 

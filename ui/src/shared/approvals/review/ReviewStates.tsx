@@ -11,7 +11,7 @@ import { Button, Skeleton, SkeletonRows, Tooltip, UserText } from '@/shared/ui';
 import { cn, formatTimestamp } from '@/shared/lib/utils';
 import { useApproval } from '@/shared/approvals/hooks';
 import { isDecidable } from '@/shared/approvals/approvalState';
-import type { HeldCallDetail } from '@/shared/approvals/heldCall';
+import { isRenewalCall, type HeldCallDetail } from '@/shared/approvals/heldCall';
 import { CallStatusCard } from '@/shared/approvals/review/CallStatusCard';
 import { usePeopleNames } from '@/shared/approvals/review/people';
 import { waitingSince } from '@/shared/approvals/heldCallCopy';
@@ -115,6 +115,8 @@ export function SettledCallState({
 		call.state === 'expired' ||
 		(call.state === 'pending' && !isDecidable(call.state, call.expires_at));
 	const approved = call.state === 'approved';
+	// A renewal denied or left to expire is final: the agent can't ask again.
+	const renewal = isRenewalCall(call);
 	const by = nameOf(call.decided_by, 'someone');
 	const byLabel = by === 'You' ? 'you' : by;
 	const hours = holdHours(call.created_at, call.expires_at);
@@ -140,11 +142,20 @@ export function SettledCallState({
 				title="Expired"
 				action={action}
 			>
-				<p>
-					Nobody decided {hours ? `within ${hours} h` : 'in time'}, so the call expired
-					and didn&apos;t run. <UserText>{agentName}</UserText> can ask again if it still
-					needs to.
-				</p>
+				{renewal ? (
+					<p data-testid="renewal-expired-final">
+						Nobody decided {hours ? `within ${hours} h` : 'in time'}, which counts as
+						denying the renewal. The call didn&apos;t run, and{' '}
+						<UserText>{agentName}</UserText> can&apos;t ask for this access again: only
+						renewing it from the agent&apos;s access panel restores it.
+					</p>
+				) : (
+					<p>
+						Nobody decided {hours ? `within ${hours} h` : 'in time'}, so the call
+						expired and didn&apos;t run. <UserText>{agentName}</UserText> can ask again
+						if it still needs to.
+					</p>
+				)}
 				{route}
 			</StateMessage>
 		);
@@ -197,7 +208,14 @@ export function SettledCallState({
 					) : (
 						'Already decided.'
 					)}{' '}
-					There&apos;s nothing left to do here.
+					{renewal && !approved ? (
+						<span data-testid="renewal-denied-final">
+							<UserText>{agentName}</UserText> can&apos;t ask for this access again:
+							only renewing it from the agent&apos;s access panel restores it.
+						</span>
+					) : (
+						<>There&apos;s nothing left to do here.</>
+					)}
 				</p>
 				{call.decision_reason && (
 					<p className="text-foreground" dir="auto">
@@ -227,6 +245,8 @@ export interface ReviewReceipt {
 	kind: 'approved' | 'denied' | 'conflict' | 'expired';
 	heldId: string;
 	headline: string;
+	/** An approval that re-granted the agent's ended access first. */
+	regranted?: boolean;
 }
 
 export function ReceiptLine({
@@ -254,7 +274,11 @@ export function ReceiptLine({
 					</ReceiptIcon>
 					<p className="text-foreground-sub min-w-0 flex-1 text-[12.5px] leading-5">
 						<span className="text-foreground-name font-semibold">
-							{receipt.kind === 'approved' ? 'Approved' : 'Denied'}
+							{receipt.kind === 'approved'
+								? receipt.regranted
+									? 'Re-granted access'
+									: 'Approved'
+								: 'Denied'}
 						</span>{' '}
 						· <UserText>{receipt.headline}</UserText>
 					</p>

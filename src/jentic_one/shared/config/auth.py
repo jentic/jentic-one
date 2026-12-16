@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 from typing import Any
 from urllib.parse import urlparse
 
 import structlog
-from pydantic import BaseModel, Field, PrivateAttr, SecretStr, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr, field_validator, model_validator
 
 from jentic_one.shared.config._common import ConfigError, _csv_to_list, _normalize_optional_base_url
 from jentic_one.shared.config.encryption import _KEY_ID_RE
@@ -374,6 +375,238 @@ class LocalLoginConfig(BaseModel):
     )
 
 
+#: ``auth.federation.issuer`` path shape when this process serves the documents:
+#: ``/federation/<name>``, one lowercase segment (the route's ``{name}``).
+FEDERATION_ISSUER_PATH_RE = re.compile(r"^/federation/([a-z0-9-]+)$")
+
+#: The built-in federation signer (PEM keys from ``auth.federation.signing``).
+FEDERATION_PEM_SIGNER = "pem"
+
+_FEDERATION_DEFAULT_AUDIENCE = "sts.amazonaws.com"
+
+
+class FederationSigningKeyConfig(BaseModel):
+    """A private EC P-256 key the built-in ``pem`` signer signs federation tokens with."""
+
+    kid: str = Field(
+        description=(
+            "Key id stamped in the ``kid`` header of federation tokens signed with "
+            "this key and published in the federation JWKS (``[a-zA-Z0-9_-]+``)."
+        ),
+    )
+    private_key_pem: SecretStr = Field(
+        description=(
+            "PEM-encoded EC P-256 private key (ES256). Set it only on the process "
+            "that mints federation tokens; never reuse an ``auth.id_signing`` key."
+        ),
+    )
+
+    @field_validator("kid")
+    @classmethod
+    def _validate_kid(cls, v: str) -> str:
+        if not _KEY_ID_RE.match(v):
+            raise ValueError("kid must match [a-zA-Z0-9_-]+")
+        return v
+
+    @field_validator("private_key_pem")
+    @classmethod
+    def _validate_private_key(cls, v: SecretStr) -> SecretStr:
+        # Lazy: shared.crypto.signing imports this package.
+        from jentic_one.shared.crypto.signing import load_p256_private_key_pem
+
+        load_p256_private_key_pem(v.get_secret_value(), label="federation signing key")
+        return v
+
+
+class FederationPublishedKeyConfig(BaseModel):
+    """A public EC P-256 key published in the federation JWKS without its private half."""
+
+    kid: str = Field(
+        description="Key id of the published key in the federation JWKS (``[a-zA-Z0-9_-]+``).",
+    )
+    public_pem: str = Field(
+        description="PEM-encoded (SubjectPublicKeyInfo) EC P-256 public key.",
+    )
+
+    @field_validator("kid")
+    @classmethod
+    def _validate_kid(cls, v: str) -> str:
+        if not _KEY_ID_RE.match(v):
+            raise ValueError("kid must match [a-zA-Z0-9_-]+")
+        return v
+
+    @field_validator("public_pem")
+    @classmethod
+    def _validate_public_key(cls, v: str) -> str:
+        from jentic_one.shared.crypto.signing import load_p256_public_key_pem
+
+        load_p256_public_key_pem(v, label="federation published key")
+        return v
+
+
+def _validate_federation_issuer(issuer: str, *, serve_discovery: bool) -> str:
+    """Check a federation issuer URL and return it unchanged.
+
+    ``https://host[:port][/path]`` with no query, fragment, userinfo or trailing
+    slash. When this process serves the documents the path must be
+    ``/federation/<name>``.
+    """
+    parsed = urlparse(issuer)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("auth.federation.issuer must be an absolute https:// URL")
+    if parsed.query or parsed.fragment or "?" in issuer or "#" in issuer:
+        raise ValueError("auth.federation.issuer must not carry a query or a fragment")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("auth.federation.issuer must not carry userinfo")
+    if issuer.endswith("/"):
+        raise ValueError("auth.federation.issuer must not end with a slash")
+    if serve_discovery and not FEDERATION_ISSUER_PATH_RE.match(parsed.path):
+        raise ValueError(
+            "auth.federation.serve_discovery requires the issuer path to be "
+            "/federation/<name> (one segment of [a-z0-9-]); use static hosting "
+            "for any other path"
+        )
+    return issuer
+
+
+class FederationConfig(BaseModel):
+    """Workload identity federation: a dedicated OIDC issuer for outbound federation tokens.
+
+    Off by default. When on, an in-process extension can mint short-lived
+    tokens (``jentic_one.shared.auth.federation.mint_federation_token``) that a
+    relying party such as a cloud provider's STS trusts through this issuer's
+    discovery document and JWKS. The issuer and its keys are separate from the
+    login issuer and ``auth.id_signing``: a login ID token is never a
+    federation token.
+    """
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Enable federation token minting and, with "
+            "``auth.federation.serve_discovery``, the issuer's discovery and JWKS "
+            "routes (both answer a plain 404 when off)."
+        ),
+    )
+    issuer: str = Field(
+        default="",
+        description=(
+            "Federation issuer URL (``https://``, a path allowed, no query, "
+            "fragment or trailing slash), stamped as ``iss``. Required when "
+            "enabled. With ``serve_discovery`` its path must be "
+            "``/federation/<name>``."
+        ),
+    )
+    serve_discovery: bool = Field(
+        default=False,
+        description=(
+            "Serve ``<issuer>/.well-known/openid-configuration`` and "
+            "``<issuer>/jwks.json`` from this process (auth surface). Off: "
+            "publish them as static files (``jentic-one federation-documents``)."
+        ),
+    )
+    signer: str = Field(
+        default=FEDERATION_PEM_SIGNER,
+        description=(
+            "Name of the registered federation signer "
+            "(``register_federation_signer``). ``pem`` signs with "
+            "``signing``. An unknown name fails at startup."
+        ),
+    )
+    signing: list[FederationSigningKeyConfig] = Field(
+        default_factory=list,
+        description=(
+            "EC P-256 private keys for the ``pem`` signer; the first entry signs. "
+            "Set only on the process that mints tokens. Their public halves are "
+            "published too."
+        ),
+    )
+    published: list[FederationPublishedKeyConfig] = Field(
+        default_factory=list,
+        description=(
+            "EC P-256 public keys published in the federation JWKS, so the "
+            "serving process holds no private key. A ``kid`` also in "
+            "``signing`` must carry the same key."
+        ),
+    )
+    allowed_audiences: list[str] = Field(
+        default_factory=lambda: [_FEDERATION_DEFAULT_AUDIENCE],
+        description=(
+            "The ``aud`` values a caller may request; any other is refused. "
+            "Accepts a YAML list or a comma-separated string. Must not be empty "
+            "when enabled."
+        ),
+    )
+    max_ttl_seconds: int = Field(
+        default=900,
+        ge=60,
+        le=3600,
+        description="Longest lifetime (seconds) of a minted federation token (60 to 3600).",
+    )
+
+    @field_validator("allowed_audiences", mode="before")
+    @classmethod
+    def _split_audiences(cls, value: Any) -> Any:
+        return _csv_to_list(value) if isinstance(value, str) else value
+
+    @field_validator("allowed_audiences", mode="after")
+    @classmethod
+    def _validate_audiences(cls, value: list[str]) -> list[str]:
+        audiences = [a.strip() for a in value]
+        if any(not a for a in audiences):
+            raise ValueError("auth.federation.allowed_audiences entries must not be empty")
+        return audiences
+
+    @model_validator(mode="after")
+    def _validate_federation(self) -> FederationConfig:
+        if self.issuer:
+            _validate_federation_issuer(self.issuer, serve_discovery=self.serve_discovery)
+        if self.enabled:
+            if not self.issuer:
+                raise ValueError("auth.federation.issuer is required when federation is enabled")
+            if not self.allowed_audiences:
+                raise ValueError("auth.federation.allowed_audiences must not be empty when enabled")
+        self._check_key_ids()
+        return self
+
+    def _check_key_ids(self) -> None:
+        signing = self._fingerprints(published=False)
+        published = self._fingerprints(published=True)
+        for kid, fingerprint in published.items():
+            if kid in signing and signing[kid] != fingerprint:
+                raise ValueError(
+                    f"auth.federation: kid {kid!r} names different keys in signing and published"
+                )
+
+    def _fingerprints(self, *, published: bool) -> dict[str, str]:
+        # Lazy: shared.crypto.signing imports this package.
+        from jentic_one.shared.crypto.signing import (
+            load_p256_private_key_pem,
+            load_p256_public_key_pem,
+            public_key_spki_fingerprint,
+        )
+
+        out: dict[str, str] = {}
+        field = "published" if published else "signing"
+        entries: list[FederationSigningKeyConfig] | list[FederationPublishedKeyConfig]
+        entries = self.published if published else self.signing
+        for key in entries:
+            if key.kid in out:
+                raise ValueError(f"auth.federation.{field}: duplicate kid {key.kid!r}")
+            if isinstance(key, FederationPublishedKeyConfig):
+                pub = load_p256_public_key_pem(key.public_pem, label=f"key {key.kid!r}")
+            else:
+                pub = load_p256_private_key_pem(
+                    key.private_key_pem.get_secret_value(), label=f"key {key.kid!r}"
+                ).public_key()
+            out[key.kid] = public_key_spki_fingerprint(pub)
+        return out
+
+    def key_fingerprints(self) -> dict[str, str]:
+        """SPKI fingerprint of every configured federation key, by ``kid``."""
+        return {**self._fingerprints(published=True), **self._fingerprints(published=False)}
+
+
 class AuthConfig(BaseModel):
     """Platform-actors OAuth surface configuration."""
 
@@ -457,6 +690,37 @@ class AuthConfig(BaseModel):
         ),
     )
     oauth_rate_limit: OAuthRateLimitConfig = Field(default_factory=OAuthRateLimitConfig)
+    federation: FederationConfig = Field(default_factory=FederationConfig)
+
+    @model_validator(mode="after")
+    def _federation_keys_are_not_id_signing_keys(self) -> AuthConfig:
+        """Refuse a federation key that is (or shares a ``kid`` with) an ``auth.id_signing`` key.
+
+        A relying party trusting the federation issuer must never accept a
+        login ID token, so the two key sets stay disjoint by id and by key.
+        """
+        federation = self.federation
+        if not federation.signing and not federation.published:
+            return self
+        from jentic_one.shared.crypto.signing import signing_key_spki_fingerprint
+
+        id_kids = {k.kid for k in self.id_signing}
+        id_fingerprints = {
+            signing_key_spki_fingerprint(k.private_key_pem.get_secret_value())
+            for k in self.id_signing
+        }
+        for kid, fingerprint in federation.key_fingerprints().items():
+            if kid in id_kids:
+                raise ValueError(
+                    f"auth.federation key {kid!r} reuses an auth.id_signing kid; "
+                    "federation keys must be dedicated"
+                )
+            if fingerprint in id_fingerprints:
+                raise ValueError(
+                    f"auth.federation key {kid!r} is an auth.id_signing key; "
+                    "federation keys must be dedicated"
+                )
+        return self
 
     def model_post_init(self, __context: object) -> None:
         """Ensure the SPA platform client is always registered.

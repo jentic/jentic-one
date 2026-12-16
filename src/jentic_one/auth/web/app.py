@@ -21,6 +21,7 @@ from jentic_one.auth.web.routers import (
     consent,
     consent_agent,
     discovery,
+    federation,
     identity,
     local_login,
     oauth,
@@ -54,6 +55,9 @@ def get_routers() -> list[tuple[APIRouter, str, list[str]]]:
         # the root protected-resource alias, and the /mcp 401 challenge. All
         # gated by server.mcp.oauth.enabled (404 when off).
         (discovery.mcp_router, "", []),
+        # Workload identity federation issuer documents (discovery + JWKS).
+        # Gated by auth.federation.enabled + serve_discovery (404 when off).
+        (federation.router, "", []),
         # The interactive AuthCode+PKCE flow, split by leg. Order is the
         # OpenAPI path order of the schema-visible routes.
         (approval.router, "", []),

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import quote, unquote
@@ -227,6 +228,21 @@ def sign_request(
     if material.session_token:
         out["x-amz-security-token"] = material.session_token
     return out
+
+
+def merge_signed_headers(
+    headers: Mapping[str, str], sig_headers: Mapping[str, str]
+) -> dict[str, str]:
+    """Merge ``sig_headers`` over ``headers``, matching names case-insensitively.
+
+    A forwarded ``Authorization`` (capital A) must be *replaced* by the signer's
+    ``authorization``, not duplicated into two headers that AWS would reject.
+    Every other header is kept as is.
+    """
+    signed_lower = {name.lower() for name in sig_headers}
+    merged = {name: value for name, value in headers.items() if name.lower() not in signed_lower}
+    merged.update(sig_headers)
+    return merged
 
 
 def _hmac(key: bytes, msg: str) -> bytes:

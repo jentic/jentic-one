@@ -34,3 +34,7 @@ Integrate apps:
 
 - [Register an OAuth client](oauth-clients.md) — third-party apps
   authenticating users through Jentic One.
+- [Workload identity federation](workload-identity-federation.md) — a
+  dedicated OIDC issuer whose short-lived per-user tokens an extension
+  exchanges for cloud credentials (for example AWS STS), with no static
+  cloud keys stored.

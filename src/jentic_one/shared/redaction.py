@@ -14,7 +14,9 @@ Two complementary strategies:
   ``api_key``, ``set-cookie``, ``client_secret`` …) regardless of their value
   shape.
 * **Value-based** — free-text strings are scanned for embedded auth material
-  (``Bearer <token>``, ``Basic <b64>``) so a credential that lands in an
+  (``Bearer <token>``, ``Basic <b64>``, compact JWTs, bare platform tokens such
+  as ``jak_``/``at_`` keys and ``inv_`` invite tokens, common provider key
+  shapes such as ``sk-`` and ``AKIA`` keys) so a credential that lands in an
   otherwise-innocuous field (an error message, a URL) is still masked.
 
 Both are applied recursively across nested dicts / lists / tuples so the whole
@@ -86,6 +88,37 @@ _VALUE_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (
         re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+"),
         REDACTED,
+    ),
+    # Bare platform tokens: agent API keys (``jak_``), client secrets (``jcs_``),
+    # OAuth access/refresh tokens (``at_``/``rt_``) and registration access
+    # tokens (``rat_``). Each is the prefix plus ``secrets.token_urlsafe(32)``,
+    # exactly 43 URL-safe base64 characters, so the match is anchored on that
+    # length with no identifier character on either side. That keeps ordinary
+    # words and identifiers (``created_at_x``, ``format_v2``, a 27-character
+    # KSUID behind a short prefix) out of it. The prefix is kept so a log still
+    # says which kind of token was masked.
+    (
+        re.compile(r"(?<![A-Za-z0-9_-])(jak|jcs|at|rt|rat)_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"),
+        rf"\1_{REDACTED}",
+    ),
+    # Invite tokens (``inv_``): the prefix plus 32 random bytes as lowercase,
+    # unpadded base32, exactly 52 characters of ``a-z2-7``. Anyone holding one
+    # can accept the invite, so it is masked like the other platform tokens.
+    (
+        re.compile(r"(?<![A-Za-z0-9_-])inv_[a-z2-7]{52}(?![A-Za-z0-9_-])"),
+        f"inv_{REDACTED}",
+    ),
+    # Common upstream provider key shapes. ``sk-`` keys (``sk-...``,
+    # ``sk-proj-...``, ``sk-ant-...``) need a long body that contains a digit,
+    # so kebab-case words that happen to start with ``sk-`` are left alone. AWS
+    # access key ids are ``AKIA``/``ASIA`` plus 16 uppercase alphanumerics.
+    (
+        re.compile(r"(?<![A-Za-z0-9_-])sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}"),
+        f"sk-{REDACTED}",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])(AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])"),
+        rf"\1{REDACTED}",
     ),
 )
 
@@ -216,3 +249,14 @@ def redact_event(
     through the formatter, so this is the single app-wide redaction chokepoint.
     """
     return {key: _redact_member(key, value) for key, value in event_dict.items()}
+
+
+def secret_preview(cleartext: str) -> str:
+    """Return a redacted preview of a secret: an ellipsis plus its last 3 characters.
+
+    Secrets of 3 characters or fewer are fully masked. Stored next to a
+    credential so a user can recognise it without revealing it.
+    """
+    if len(cleartext) <= 3:
+        return "…***"
+    return "…" + cleartext[-3:]
