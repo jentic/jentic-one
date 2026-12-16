@@ -173,7 +173,9 @@ async def approved_agent_id(
             description="Agent for /me tests",
             created_by="usr_test",
         )
-        await AgentRepository.set_approval(session, agent.id, approved_by=admin_user_id)
+        await AgentRepository.set_approval(
+            session, agent.id, approved_by=admin_user_id, owner_if_unowned=admin_user_id
+        )
         # Direct credential bindings (theme 5 phase 1): one resolvable, one
         # orphaned — exercising both the named and graceful name=None paths.
         await AgentCredentialBindingRepository.bind(

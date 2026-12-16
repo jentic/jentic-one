@@ -34,6 +34,7 @@ from jentic_one.admin.services.errors import (
 )
 from jentic_one.admin.services.invite_service import InviteService
 from jentic_one.admin.services.metrics import audit_events_counter
+from jentic_one.admin.services.permission_resolver import PermissionResolver
 from jentic_one.admin.services.permission_service import PermissionService
 from jentic_one.admin.services.schemas.invites import InviteIssued
 from jentic_one.admin.services.schemas.users import (
@@ -192,7 +193,9 @@ class UserService:
 
         async with self._ctx.admin_db.transaction() as session:
             if payload.permissions:
-                await perm_service.validate_grants(granted_by, payload.permissions, session=session)
+                perm_service.validate_grants(
+                    await PermissionResolver.for_caller(session, identity), payload.permissions
+                )
             existing = await UserRepository.get_by_email(session, payload.email)
             if existing is not None:
                 raise EmailAlreadyExistsError(payload.email)
@@ -293,9 +296,10 @@ class UserService:
         The target is resolved through the caller's ``User`` access filter, so
         a user the caller cannot read answers not found (404) whatever the
         payload. Every change then passes ``ensure_can_manage`` against the
-        caller's stored grants, and an email change additionally passes
-        ``ensure_can_change_email``. All checks run before any write or audit
-        entry, and the response is the scoped re-read.
+        caller's authority (``PermissionResolver.for_caller``, user or agent),
+        and an email change additionally passes ``ensure_can_change_email``.
+        All checks run before any write or audit entry, and the response is
+        the scoped re-read.
         """
         access_filters = build_access_filters(identity, User)
         async with self._ctx.admin_db.transaction() as session:
@@ -304,9 +308,10 @@ class UserService:
                 raise UserNotFoundError(user_id)
 
             permission_sets = await UserPermissionGrantRepository.get_permission_sets(
-                session, [user_id, identity.sub]
+                session, [user_id]
             )
-            ensure_can_manage(user_id, identity, permission_sets)
+            caller = await PermissionResolver.for_caller(session, identity)
+            ensure_can_manage(user_id, caller, permission_sets.get(user_id, set()))
             # A deleted row keeps its tombstone email: rewriting it would make
             # the retained row look like a live account again.
             ensure_not_deleted(user, "update")
@@ -321,7 +326,7 @@ class UserService:
                 payload.email is not None and payload.email.lower() != user.email.lower()
             )
             if email_changed:
-                ensure_can_change_email(user_id, identity, permission_sets)
+                ensure_can_change_email(user_id, caller)
 
             if payload.email is not None:
                 existing = await UserRepository.get_by_email(session, payload.email)
@@ -377,7 +382,8 @@ class UserService:
 
         The target is resolved through the caller's ``User`` access filter, so
         a user the caller cannot read answers not found (404); a visible user
-        then passes ``ensure_can_manage`` against the caller's stored grants.
+        then passes ``ensure_can_manage`` against the caller's authority
+        (``PermissionResolver.for_caller``, user or agent).
         """
         user = await UserRepository.get_by_id(
             session, user_id, filters=build_access_filters(identity, User, for_write=True)
@@ -385,9 +391,10 @@ class UserService:
         if user is None:
             raise UserNotFoundError(user_id)
         permission_sets = await UserPermissionGrantRepository.get_permission_sets(
-            session, [user_id, identity.sub]
+            session, [user_id]
         )
-        ensure_can_manage(user_id, identity, permission_sets)
+        caller = await PermissionResolver.for_caller(session, identity)
+        ensure_can_manage(user_id, caller, permission_sets.get(user_id, set()))
         return user
 
     async def delete(self, user_id: str, *, identity: Identity) -> None:

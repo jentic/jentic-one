@@ -315,6 +315,20 @@ class ClaimActorNotAllowedError(AuthServiceError):
         self.actor_type = actor_type
 
 
+class AgentCreatorNotAllowedError(AuthServiceError):
+    """Raised when the caller cannot create or adopt an agent.
+
+    A new agent is owned by the calling user, or by the calling agent's owner
+    (ownerless if that agent is ownerless). An agent that is not active, or
+    whose owner is inactive or deleted, holds no authority, so it may neither
+    create an agent nor adopt one by approving it.
+    """
+
+    def __init__(self, actor_id: str) -> None:
+        super().__init__(f"Actor '{actor_id}' may not create or adopt agents")
+        self.actor_id = actor_id
+
+
 class RateLimitExceededError(AuthServiceError):
     """Raised when a pre-auth rate limit is exceeded (429)."""
 

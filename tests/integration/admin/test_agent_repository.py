@@ -181,7 +181,9 @@ async def test_set_approval(admin_db: DatabaseSession, test_owner: str) -> None:
         agent_id = agent.id
 
     async with admin_db.session() as session:
-        approved = await AgentRepository.set_approval(session, agent_id, approved_by=test_owner)
+        approved = await AgentRepository.set_approval(
+            session, agent_id, approved_by=test_owner, owner_if_unowned=test_owner
+        )
         await session.commit()
         assert approved.status == "active"
         assert approved.approved_by == test_owner

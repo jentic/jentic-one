@@ -15,6 +15,7 @@ from jentic_one.admin.core.permissions import (
     ORG_ADMIN,
     USERS_READ,
     USERS_WRITE,
+    compute_effective,
 )
 from jentic_one.admin.core.schema.audit import AuditEntry
 from jentic_one.admin.core.schema.user_permission_grants import UserPermissionGrant
@@ -34,6 +35,7 @@ from jentic_one.admin.services.errors import (
     UnknownPermissionError,
     UserNotFoundError,
 )
+from jentic_one.admin.services.permission_resolver import ActorAuthority
 from jentic_one.admin.services.permission_service import PermissionService
 from jentic_one.admin.services.schemas.auth import LoginPayload
 from jentic_one.admin.services.schemas.users import UserCreatePayload
@@ -44,7 +46,7 @@ from jentic_one.shared.auth.permission_catalog import DEFAULT_AGENT_PERMISSIONS,
 from jentic_one.shared.auth.tokens import InvalidTokenError
 from jentic_one.shared.auth.verify import verify_token
 from jentic_one.shared.context import Context
-from jentic_one.shared.models import InviteState
+from jentic_one.shared.models import ActorType, InviteState
 
 pytestmark = pytest.mark.integration
 
@@ -126,11 +128,23 @@ async def test_get_assigned_for_user(integration_context: Context, admin_user: s
     assert ORG_ADMIN in assigned
 
 
+def _user(user_id: str) -> Identity:
+    return Identity(sub=user_id, email="", actor_type=ActorType.USER)
+
+
+def _authority(*permissions: str) -> ActorAuthority:
+    """A user caller holding ``permissions`` (expanded), as the resolver builds one."""
+    held = frozenset(compute_effective(set(permissions)))
+    return ActorAuthority(
+        actor_type=ActorType.USER, actor_id="usr_caller", active=True, held=held, delegable=held
+    )
+
+
 async def test_list_catalogue_excludes_org_admin_for_non_admin(
     integration_context: Context, regular_user: str
 ) -> None:
     service = PermissionService(integration_context)
-    entries = await service.list_catalogue(regular_user)
+    entries = await service.list_catalogue(_user(regular_user))
     names = [e.name for e in entries]
     assert ORG_ADMIN not in names
     assert USERS_WRITE in names
@@ -140,7 +154,7 @@ async def test_list_catalogue_includes_org_admin_for_admin(
     integration_context: Context, admin_user: str
 ) -> None:
     service = PermissionService(integration_context)
-    entries = await service.list_catalogue(admin_user)
+    entries = await service.list_catalogue(_user(admin_user))
     names = [e.name for e in entries]
     assert ORG_ADMIN in names
 
@@ -164,7 +178,9 @@ async def test_list_catalogue_grantable_follows_agent_permission_ceiling(
         await session.commit()
     service = PermissionService(integration_context)
 
-    grantable = {e.name: e.grantable_by_caller for e in await service.list_catalogue(regular_user)}
+    grantable = {
+        e.name: e.grantable_by_caller for e in await service.list_catalogue(_user(regular_user))
+    }
     assert grantable["agents:write"] is False
     assert grantable[USERS_WRITE] is True
     assert grantable[USERS_READ] is True
@@ -174,7 +190,7 @@ async def test_list_catalogue_grantable_follows_agent_permission_ceiling(
     assert grantable[EVENTS_WRITE] is False
     assert grantable[CREDENTIALS_WRITE] is False
 
-    admin_view = await service.list_catalogue(admin_user)
+    admin_view = await service.list_catalogue(_user(admin_user))
     assert all(e.grantable_by_caller for e in admin_view)
 
 
@@ -183,7 +199,7 @@ async def test_validate_grants_unknown_permission(
 ) -> None:
     service = PermissionService(integration_context)
     with pytest.raises(UnknownPermissionError):
-        await service.validate_grants(admin_user, ["nonexistent:perm"])
+        service.validate_grants(_authority(ORG_ADMIN), ["nonexistent:perm"])
 
 
 async def test_validate_grants_non_grantable(
@@ -191,7 +207,7 @@ async def test_validate_grants_non_grantable(
 ) -> None:
     service = PermissionService(integration_context)
     with pytest.raises(PermissionNotGrantableError):
-        await service.validate_grants(regular_user, [EVENTS_WRITE])
+        service.validate_grants(_authority(USERS_READ), [EVENTS_WRITE])
 
 
 async def test_validate_grants_org_admin_forbidden_for_non_admin(
@@ -199,7 +215,7 @@ async def test_validate_grants_org_admin_forbidden_for_non_admin(
 ) -> None:
     service = PermissionService(integration_context)
     with pytest.raises(OrgAdminGrantForbiddenError):
-        await service.validate_grants(regular_user, [ORG_ADMIN])
+        service.validate_grants(_authority(USERS_READ), [ORG_ADMIN])
 
 
 async def test_validate_grants_tolerates_retired_scopes(
@@ -212,7 +228,8 @@ async def test_validate_grants_tolerates_retired_scopes(
     the retired string is stored as-is and grants nothing.
     """
     service = PermissionService(integration_context)
-    await service.validate_grants(admin_user, sorted(RETIRED_PERMISSIONS))  # must not raise
+    retired = sorted(RETIRED_PERMISSIONS)
+    service.validate_grants(_authority(ORG_ADMIN), retired)  # must not raise
 
 
 async def test_set_assigned(integration_context: Context, admin_user: str) -> None:

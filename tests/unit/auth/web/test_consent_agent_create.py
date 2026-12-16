@@ -382,7 +382,6 @@ def test_create_happy_path_creates_agent_and_reenters_consent(
     payload = call.args[0]
     assert payload.name == "my-assistant"  # whitespace-stripped
     assert payload.permissions is None  # platform defaults, never invented
-    assert call.kwargs["owner_id"] == "usr_new"
     assert call.kwargs["status"] is ActorStatus.ACTIVE  # agents:write holder → ACTIVE arm
     identity = call.kwargs["identity"]
     assert identity.sub == "usr_new"
@@ -428,7 +427,8 @@ def test_create_provisions_deferred_user_then_creates(
 
     assert resp.status_code == 303
     svc.provision_from_claims.assert_awaited_once()
-    assert agent_svc.create.await_args.kwargs["owner_id"] == "usr_new"
+    # The consenting user is the caller, so the service makes them the owner.
+    assert agent_svc.create.await_args.kwargs["identity"].sub == "usr_new"
 
 
 @patch("jentic_one.auth.services.authorize_service.AgentService")

@@ -71,6 +71,11 @@ async def users(integration_context: Context, clean_grants: None) -> AsyncGenera
     """
     for user_id in (OWNER, OTHER, ADMIN):
         await seeds.seed_user(integration_context, user_id)
+    # The ceiling reads the caller's stored grants (PermissionResolver), so each
+    # caller holds what its identity below presents.
+    await seeds.seed_permissions(integration_context, ADMIN, ["org:admin"])
+    for user_id in (OWNER, OTHER):
+        await seeds.seed_permissions(integration_context, user_id, list(_WRITER_PERMS))
     yield
     async with integration_context.admin_db.session() as session:
         await session.execute(delete(Agent).where(Agent.owner_id.in_([OWNER, OTHER, ADMIN])))
@@ -793,7 +798,8 @@ async def test_non_admin_owner_cannot_approve_authored_grant_above_caller_ceilin
     integration_context: Context,
     users: None,
 ) -> None:
-    await seeds.seed_permissions(integration_context, OTHER, ["users:write", *list(_WRITER_PERMS)])
+    # OTHER holds only agents:read/agents:write (the ``users`` fixture), so
+    # users:write is above the approver's ceiling.
     agent_id = await seeds.seed_agent(
         integration_context,
         owner_id=OTHER,

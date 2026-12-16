@@ -37,7 +37,8 @@ _ALLOWLIST: dict[str, str] = {
         "org-wide runtime provider config, secrets redacted; route gated by config:read"
     ),
     "PermissionService.list_catalogue": (
-        "static permission catalogue; takes the caller's id to compute grantable_by_caller"
+        "static permission catalogue, no rows; takes the caller's identity only to resolve "
+        "their authority (PermissionResolver.for_caller) for grantable_by_caller"
     ),
     "AuthorizeService.list_consentable_agents": (
         "consent flow: keyed on the authenticated consenting user's id, lists only their agents"

@@ -2,19 +2,40 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from jentic_one.admin.services.permission_resolver import ActorAuthority
 from jentic_one.auth.services.agent_service import AgentService
 from jentic_one.auth.services.errors import ActorNotFoundError, InvalidTransitionError
 from jentic_one.auth.services.schemas.agents import AgentCreatePayload
 from jentic_one.shared.auth.identity import Identity
-from jentic_one.shared.auth.permission_catalog import DEFAULT_AGENT_PERMISSIONS
+from jentic_one.shared.auth.permission_catalog import DEFAULT_AGENT_PERMISSIONS, compute_effective
 from jentic_one.shared.config import GrantExpiryConfig
+from jentic_one.shared.models import ActorType
 
 pytestmark = pytest.mark.usefixtures("no_api_key")
+
+
+@pytest.fixture(autouse=True)
+def _org_admin_caller() -> Iterator[None]:
+    """The caller's resolved authority: an ``org:admin`` user (``_identity()``).
+
+    The session is mocked here, so the resolver's reads are stubbed; the
+    resolver itself is covered against a real database.
+    """
+    held = frozenset(compute_effective({"org:admin"}))
+    authority = ActorAuthority(
+        actor_type=ActorType.USER, actor_id="usr_owner1", active=True, held=held, delegable=held
+    )
+    with patch(
+        "jentic_one.auth.services.agent_service.PermissionResolver.for_caller",
+        new=AsyncMock(return_value=authority),
+    ):
+        yield
 
 
 def _make_ctx() -> MagicMock:
@@ -69,7 +90,7 @@ async def test_create_agent_with_permissions(
     payload = AgentCreatePayload(
         name="test-agent", permissions=["capabilities:execute", "agents:write"]
     )
-    await svc.create(payload, owner_id="usr_owner1", identity=_identity())
+    await svc.create(payload, identity=_identity())
 
     assert mock_permission_repo.grant.call_count == 2
     calls = mock_permission_repo.grant.call_args_list
@@ -92,7 +113,7 @@ async def test_create_grants_default_permissions_when_none_specified(
 
     svc = AgentService(ctx)
     payload = AgentCreatePayload(name="test-agent")
-    await svc.create(payload, owner_id="usr_owner1", identity=_identity())
+    await svc.create(payload, identity=_identity())
 
     assert mock_permission_repo.grant.call_count == len(DEFAULT_AGENT_PERMISSIONS)
     granted = [call.kwargs["permission"] for call in mock_permission_repo.grant.call_args_list]
@@ -221,7 +242,7 @@ async def test_create_uses_explicit_permissions_over_defaults(
     svc = AgentService(ctx)
     explicit = ["capabilities:execute", "agents:write"]
     payload = AgentCreatePayload(name="test-agent", permissions=explicit)
-    await svc.create(payload, owner_id="usr_owner1", identity=_identity())
+    await svc.create(payload, identity=_identity())
 
     assert mock_permission_repo.grant.call_count == 2
     granted = [call.kwargs["permission"] for call in mock_permission_repo.grant.call_args_list]

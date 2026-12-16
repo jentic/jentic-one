@@ -45,6 +45,7 @@ vendored fallback under [`vendored/`](vendored/) guarded by
 - [`test_no_ml_in_core_surfaces.py`](test_no_ml_in_core_surfaces.py) — core surfaces never import ML embedding modules
 - [`test_search_filter_contract.py`](test_search_filter_contract.py) — every built-in search strategy applies the shared pin/active-state/api filter instead of restating it
 - [`test_mcp_handler_registration.py`](test_mcp_handler_registration.py) — no MCP handler is registered on the server after `build_mcp_server` returns
+- [`test_actor_authority_single_source.py`](test_actor_authority_single_source.py) — only `PermissionResolver` builds an `ActorAuthority`, the user-management and grant guards take one, and only allowlisted modules read the permission-grant tables
 - [`test_token_verifier_single_source.py`](test_token_verifier_single_source.py) — every control-plane process shape installs the same platform token-verifier chain
 - [`test_no_blocking_dns_in_async_egress.py`](test_no_blocking_dns_in_async_egress.py) — async egress code uses the async URL validators, never a blocking DNS resolve
 - [`test_error_handler_consistency.py`](test_error_handler_consistency.py) — MRO-walk error handling lives only in the shared module

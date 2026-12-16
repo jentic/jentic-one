@@ -121,7 +121,6 @@ async def test_unbind_disable_revoke_and_credential_delete_immediately_invalidat
             name="cache-inv-agent",
             permissions=[BROKER_EXECUTE_PERMISSION],
         ),
-        owner_id=_OWNER.sub,
         identity=_OWNER,
     )
     api_key = await auth_svc.register_api_key(agent.id, identity=_OWNER)
@@ -368,10 +367,11 @@ async def test_user_disable_delete_and_enable_immediately_invalidate_broker_cach
     admin_id = await _seed_user(ctx, "admin", permissions={ORG_ADMIN})
     admin = Identity(sub=admin_id, permissions=[ORG_ADMIN])
     user_id = await _seed_user(ctx, "owner")
+    # Created by the owner (who becomes its owner); BROKER_EXECUTE_PERMISSION is
+    # in the default agent baseline, so any user may grant it.
     agent = await AgentService(ctx).create(
         AgentCreatePayload(name="user-cache-inv-agent", permissions=[BROKER_EXECUTE_PERMISSION]),
-        owner_id=user_id,
-        identity=admin,
+        identity=Identity(sub=user_id),
     )
     api_key = await AgentAuthService(ctx).register_api_key(agent.id, identity=admin)
     user_token = await _issue_user_access_token(ctx, user_id)

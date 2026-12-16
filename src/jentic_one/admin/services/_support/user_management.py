@@ -17,8 +17,9 @@ from jentic_one.admin.services.errors import (
     UserDeletedError,
     UserManagementForbiddenError,
 )
-from jentic_one.shared.auth.identity import Identity
+from jentic_one.admin.services.permission_resolver import ActorAuthority
 from jentic_one.shared.auth.permission_catalog import RETIRED_PERMISSIONS
+from jentic_one.shared.models import ActorType
 
 
 def ensure_not_deleted(user: User, action: str) -> None:
@@ -31,45 +32,44 @@ def ensure_not_deleted(user: User, action: str) -> None:
         raise UserDeletedError(action)
 
 
+def _is_self(target_user_id: str, caller: ActorAuthority) -> bool:
+    return caller.actor_type == ActorType.USER and caller.actor_id == target_user_id
+
+
 def ensure_can_manage(
-    target_user_id: str, identity: Identity, permission_sets: dict[str, set[str]]
+    target_user_id: str, caller: ActorAuthority, target_assigned: set[str]
 ) -> None:
     """Check the caller may change the target's account status or permissions.
 
-    A caller may manage their own account, and an ``org:admin`` caller may
-    manage anyone. Otherwise the caller must already hold every permission the
-    target holds — the same ceiling ``PermissionService.validate_grants``
-    applies to granting — so a ``users:write`` holder cannot lock
-    out or strip a more privileged user. Like ``validate_grants``, the
-    caller's authority is their live stored grants, not the claims on the
-    presented token.
+    A user may manage their own account, and a caller holding ``org:admin``
+    may manage anyone. Otherwise every permission the target holds must be
+    one the caller may hand to others (``caller.delegable``) — the same
+    ceiling ``PermissionService.validate_grants`` applies to granting — so a
+    ``users:write`` holder cannot lock out or strip a more privileged user.
+    ``caller`` comes from ``PermissionResolver.for_caller`` and covers user
+    and agent callers alike.
 
-    ``permission_sets`` maps user id -> directly-granted permissions and must
-    contain both the target and the caller.
+    ``target_assigned`` is the target's directly-granted permissions.
     """
-    if target_user_id == identity.sub:
+    if _is_self(target_user_id, caller):
         return
-    caller_effective = compute_effective(permission_sets.get(identity.sub, set()))
-    if ORG_ADMIN in caller_effective:
+    if ORG_ADMIN in caller.held:
         return
-    target_assigned = permission_sets.get(target_user_id, set())
-    if not compute_effective(target_assigned - RETIRED_PERMISSIONS) <= caller_effective:
+    if not compute_effective(target_assigned - RETIRED_PERMISSIONS) <= caller.delegable:
         raise UserManagementForbiddenError(target_user_id)
 
 
-def ensure_can_change_email(
-    target_user_id: str, identity: Identity, permission_sets: dict[str, set[str]]
-) -> None:
+def ensure_can_change_email(target_user_id: str, caller: ActorAuthority) -> None:
     """Check the caller may change the target's email address.
 
     Stricter than :func:`ensure_can_manage`: only ``org:admin`` may change
     another user's email, whatever the target holds, because the email is
-    what an external IdP sign-in links the account by. Callers may always
+    what an external IdP sign-in links the account by. Users may always
     change their own email.
     """
-    if target_user_id == identity.sub:
+    if _is_self(target_user_id, caller):
         return
-    if ORG_ADMIN not in compute_effective(permission_sets.get(identity.sub, set())):
+    if ORG_ADMIN not in caller.held:
         raise UserManagementForbiddenError(
             target_user_id, f"Changing the email of user '{target_user_id}' requires org:admin"
         )
