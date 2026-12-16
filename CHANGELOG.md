@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.1](https://github.com/jentic/jentic-one/compare/v0.46.0...v0.46.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **control:** list a failed connect session instead of answering 500 ([#2215](https://github.com/jentic/jentic-one/issues/2215)) ([c0cea31](https://github.com/jentic/jentic-one/commit/c0cea3100a016b485f2cdc13c7d335f092d5b873))
+
 ## [0.46.0](https://github.com/jentic/jentic-one/compare/v0.45.1...v0.46.0) (2026-12-14)
 
 
