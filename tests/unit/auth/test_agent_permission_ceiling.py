@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from jentic_one.admin.services.permission_resolver import ActorAuthority
 from jentic_one.auth.services.agent_permission_ceiling import check_agent_permission_grant
 from jentic_one.auth.services.errors import (
     AgentPermissionExceedsOwnerError,
@@ -11,13 +12,13 @@ from jentic_one.auth.services.errors import (
     UnknownPermissionError,
 )
 from jentic_one.shared.auth.agent_permission_ceiling import cap_agent_permissions
-from jentic_one.shared.auth.identity import Identity
 from jentic_one.shared.auth.permission_catalog import (
     ALL_PERMISSIONS,
     DEFAULT_AGENT_PERMISSIONS,
     RETIRED_PERMISSIONS,
     compute_effective,
 )
+from jentic_one.shared.models import ActorType
 
 _OWNER_ARCHETYPES: dict[str, set[str] | None] = {
     "no-grants": set(),
@@ -29,62 +30,79 @@ _OWNER_ARCHETYPES: dict[str, set[str] | None] = {
 }
 
 
-def _identity(*permissions: str) -> Identity:
-    return Identity(sub="usr_caller", permissions=list(permissions))
+def _identity(*permissions: str) -> ActorAuthority:
+    """A user caller holding ``permissions`` (expanded), as the resolver builds one."""
+    held = frozenset(compute_effective(set(permissions)))
+    return ActorAuthority(
+        actor_type=ActorType.USER, actor_id="usr_caller", active=True, held=held, delegable=held
+    )
+
+
+def test_inactive_caller_may_grant_nothing() -> None:
+    """A caller the resolver found inactive grants nothing, not even the default baseline."""
+    caller = ActorAuthority(
+        actor_type=ActorType.AGENT,
+        actor_id="agnt_disabled",
+        active=False,
+        held=frozenset(),
+        delegable=frozenset(),
+    )
+    with pytest.raises(PermissionNotGrantableError):
+        check_agent_permission_grant([next(iter(DEFAULT_AGENT_PERMISSIONS))], caller=caller)
 
 
 @pytest.mark.parametrize("permission", ["org:admin", "agents:write"])
 def test_non_admin_cannot_grant_admin_only_permissions_even_if_held(permission: str) -> None:
     caller = _identity("agents:write", "agents:read")
     with pytest.raises(PermissionNotGrantableError):
-        check_agent_permission_grant([permission], identity=caller)
+        check_agent_permission_grant([permission], caller=caller)
 
 
 def test_non_admin_cannot_grant_permission_it_does_not_hold() -> None:
     caller = _identity("agents:write")
     with pytest.raises(PermissionNotGrantableError):
-        check_agent_permission_grant(["users:write"], identity=caller)
+        check_agent_permission_grant(["users:write"], caller=caller)
 
 
 def test_non_admin_can_grant_held_and_implied_permissions() -> None:
     # users:write implies users:read — the ceiling is the *effective* set.
     caller = _identity("agents:write", "users:write")
-    check_agent_permission_grant(["users:write", "users:read", "agents:read"], identity=caller)
+    check_agent_permission_grant(["users:write", "users:read", "agents:read"], caller=caller)
 
 
 def test_non_admin_can_grant_default_agent_baseline() -> None:
     caller = _identity("agents:write")
-    check_agent_permission_grant(list(DEFAULT_AGENT_PERMISSIONS), identity=caller)
+    check_agent_permission_grant(list(DEFAULT_AGENT_PERMISSIONS), caller=caller)
 
 
 def test_unknown_permission_rejected_for_everyone() -> None:
     with pytest.raises(UnknownPermissionError):
-        check_agent_permission_grant(["not-a:permission"], identity=_identity("org:admin"))
+        check_agent_permission_grant(["not-a:permission"], caller=_identity("org:admin"))
     with pytest.raises(UnknownPermissionError):
-        check_agent_permission_grant(["not-a:permission"], identity=_identity("agents:write"))
+        check_agent_permission_grant(["not-a:permission"], caller=_identity("agents:write"))
 
 
 def test_retired_permission_accepted_and_ignored() -> None:
-    check_agent_permission_grant(["toolkits:read"], identity=_identity("agents:write"))
+    check_agent_permission_grant(["toolkits:read"], caller=_identity("agents:write"))
     check_agent_permission_grant(
-        ["toolkits:read"], identity=_identity("org:admin"), owner_effective=set()
+        ["toolkits:read"], caller=_identity("org:admin"), owner_effective=set()
     )
 
 
 def test_org_admin_can_grant_anything_in_catalogue() -> None:
     check_agent_permission_grant(
-        ["org:admin", "agents:write", "users:write"], identity=_identity("org:admin")
+        ["org:admin", "agents:write", "users:write"], caller=_identity("org:admin")
     )
 
 
 def test_already_held_permissions_may_be_kept() -> None:
     caller = _identity("agents:write")
     check_agent_permission_grant(
-        ["org:admin", "capabilities:read"], identity=caller, already_held=["org:admin"]
+        ["org:admin", "capabilities:read"], caller=caller, already_held=["org:admin"]
     )
     with pytest.raises(PermissionNotGrantableError):
         check_agent_permission_grant(
-            ["org:admin", "agents:write"], identity=caller, already_held=["org:admin"]
+            ["org:admin", "agents:write"], caller=caller, already_held=["org:admin"]
         )
 
 
@@ -92,14 +110,14 @@ def test_already_held_permissions_exempt_from_owner_ceiling() -> None:
     admin = _identity("org:admin")
     check_agent_permission_grant(
         ["org:admin", "capabilities:read"],
-        identity=admin,
+        caller=admin,
         already_held=["org:admin"],
         owner_effective=set(),
     )
     with pytest.raises(AgentPermissionExceedsOwnerError) as exc_info:
         check_agent_permission_grant(
             ["org:admin", "agents:write"],
-            identity=admin,
+            caller=admin,
             already_held=["org:admin"],
             owner_effective=set(),
         )
@@ -111,14 +129,14 @@ def test_admin_cannot_grant_permission_above_non_admin_owner_ceiling(permission:
     admin = _identity("org:admin")
     owner_effective = compute_effective({"agents:write"})
     with pytest.raises(AgentPermissionExceedsOwnerError) as exc_info:
-        check_agent_permission_grant([permission], identity=admin, owner_effective=owner_effective)
+        check_agent_permission_grant([permission], caller=admin, owner_effective=owner_effective)
     assert exc_info.value.permission == permission
 
 
 def test_caller_ceiling_checked_before_owner_ceiling() -> None:
     caller = _identity("agents:write")
     with pytest.raises(PermissionNotGrantableError):
-        check_agent_permission_grant(["users:write"], identity=caller, owner_effective=set())
+        check_agent_permission_grant(["users:write"], caller=caller, owner_effective=set())
 
 
 @pytest.mark.parametrize(
@@ -140,15 +158,15 @@ def test_grant_owner_ceiling_matches_resolution_cap(
     _ = archetype_name
     admin = _identity("org:admin")
     if permission in RETIRED_PERMISSIONS:
-        check_agent_permission_grant([permission], identity=admin, owner_effective=owner_effective)
+        check_agent_permission_grant([permission], caller=admin, owner_effective=owner_effective)
         return
 
     kept = permission in set(cap_agent_permissions([permission], owner_effective))
     if kept:
-        check_agent_permission_grant([permission], identity=admin, owner_effective=owner_effective)
+        check_agent_permission_grant([permission], caller=admin, owner_effective=owner_effective)
     else:
         with pytest.raises(AgentPermissionExceedsOwnerError) as exc_info:
             check_agent_permission_grant(
-                [permission], identity=admin, owner_effective=owner_effective
+                [permission], caller=admin, owner_effective=owner_effective
             )
         assert exc_info.value.permission == permission

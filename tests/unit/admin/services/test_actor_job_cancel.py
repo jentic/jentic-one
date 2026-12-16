@@ -216,7 +216,7 @@ def user_deps() -> Iterator[dict[str, MagicMock]]:
         patch(f"{_USER_SVC}.InviteTokenRepository") as invites,
         patch(f"{_USER_SVC}.AuditRepository") as audit,
         patch(f"{_USER_SVC}.ensure_can_manage"),
-        patch(f"{_USER_SVC}.caller_effective", new_callable=AsyncMock, return_value=set()),
+        patch(f"{_USER_SVC}.PermissionResolver") as resolver,
         patch(f"{_USER_SVC}.ensure_not_last_active_admin", new_callable=AsyncMock),
         patch(f"{_USER_SVC}.cancel_queued_executions_for_actor", new_callable=AsyncMock) as cancel,
     ):
@@ -231,6 +231,7 @@ def user_deps() -> Iterator[dict[str, MagicMock]]:
         external.delete_for_user = AsyncMock()
         invites.get_active_for_user = AsyncMock(return_value=[])
         audit.record = AsyncMock()
+        resolver.for_caller = AsyncMock(return_value=MagicMock())
         cancel.return_value = 0
         yield {"users": users, "audit": audit, "cancel": cancel}
 

@@ -35,7 +35,9 @@ async def test_set_approval_assigns_owner_id_when_none() -> None:
     session.execute = AsyncMock(return_value=execute_result)
     session.flush = AsyncMock()
 
-    result = await AgentRepository.set_approval(session, "agnt_test1", approved_by="usr_admin1")
+    result = await AgentRepository.set_approval(
+        session, "agnt_test1", approved_by="usr_admin1", owner_if_unowned="usr_admin1"
+    )
 
     assert result.owner_id == "usr_admin1"
     assert result.approved_by == "usr_admin1"
@@ -52,7 +54,9 @@ async def test_set_approval_preserves_existing_owner_id() -> None:
     session.execute = AsyncMock(return_value=execute_result)
     session.flush = AsyncMock()
 
-    result = await AgentRepository.set_approval(session, "agnt_test1", approved_by="usr_admin1")
+    result = await AgentRepository.set_approval(
+        session, "agnt_test1", approved_by="usr_admin1", owner_if_unowned="usr_admin1"
+    )
 
     assert result.owner_id == "usr_original_owner"
     assert result.approved_by == "usr_admin1"

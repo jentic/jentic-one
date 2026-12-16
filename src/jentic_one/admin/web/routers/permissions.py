@@ -41,7 +41,7 @@ async def list_permissions(
     `org:admin` is listed only to callers who hold it. Use it to build an
     agent permission picker. Any signed-in caller may call it.
     """
-    entries = await perm_svc.list_catalogue(identity.sub)
+    entries = await perm_svc.list_catalogue(identity)
     return PermissionListResponse(
         data=[
             PermissionResponse(

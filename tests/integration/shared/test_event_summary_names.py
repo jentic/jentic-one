@@ -90,9 +90,7 @@ async def test_credential_stored_names_the_credential(ctx: Context) -> None:
 
 
 async def test_agent_created_names_the_agent(ctx: Context) -> None:
-    agent = await AgentService(ctx).create(
-        AgentCreatePayload(name=_AGENT_NAME), owner_id=_ADMIN.sub, identity=_ADMIN
-    )
+    agent = await AgentService(ctx).create(AgentCreatePayload(name=_AGENT_NAME), identity=_ADMIN)
 
     [event] = await _events(ctx, EventType.AGENT_CREATED)
     assert event.summary == f"Agent '{_AGENT_NAME}' created"
@@ -105,9 +103,7 @@ async def test_unbind_falls_back_to_the_credential_id_when_the_row_is_gone(
     """A suspension whose credential row no longer exists names the credential by id."""
     credential_id = await _store_credential(ctx)
     agents = AgentService(ctx)
-    agent = await agents.create(
-        AgentCreatePayload(name=_AGENT_NAME), owner_id=_ADMIN.sub, identity=_ADMIN
-    )
+    agent = await agents.create(AgentCreatePayload(name=_AGENT_NAME), identity=_ADMIN)
     await agents.bind_credential(agent.id, credential_id=credential_id, identity=_ADMIN)
     async with ctx.control_db.session() as session:
         await session.execute(delete(Credential).where(Credential.id == credential_id))

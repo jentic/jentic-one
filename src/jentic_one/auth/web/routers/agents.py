@@ -76,9 +76,12 @@ async def create_agent(
     identity: Identity = get_current_identity(required_permissions=["agents:write"]),
     agent_svc: AgentService = Depends(get_agent_service),
 ) -> AgentResponse:
-    """Create an agent owned by the caller.
+    """Create an agent owned by the caller, or by the calling agent's owner.
 
-    The agent is `active` immediately and owned by the caller. Supply `name`
+    The agent is `active` immediately. A user caller owns it. When the caller
+    is an agent, the new agent is owned by the calling agent's owner (no owner
+    if the calling agent has none) and its `parent_agent_id` is the calling
+    agent. Supply `name`
     (required), an optional `description`, and optional `permissions`. When
     `permissions` is omitted the agent gets the default agent permission set.
     When supplied, every permission must be one the caller may grant (see
@@ -93,7 +96,6 @@ async def create_agent(
         AgentCreatePayload(
             name=body.name, description=body.description, permissions=body.permissions
         ),
-        owner_id=identity.sub,
         identity=identity,
     )
     return _agent_response(view)

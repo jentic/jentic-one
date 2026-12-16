@@ -13,7 +13,6 @@ from jentic_one.admin.core.schema.users import User
 from jentic_one.admin.repos import UserPermissionGrantRepository, UserRepository
 from jentic_one.admin.scoping.filters import build_access_filters
 from jentic_one.admin.services._support.user_management import (
-    caller_effective,
     ensure_can_manage,
     ensure_not_deleted,
     ensure_not_last_active_admin,
@@ -24,6 +23,7 @@ from jentic_one.admin.services.errors import (
     UnknownPermissionError,
     UserNotFoundError,
 )
+from jentic_one.admin.services.permission_resolver import ActorAuthority, PermissionResolver
 from jentic_one.admin.services.schemas.permissions import (
     PermissionCatalogueEntry,
     PermissionsView,
@@ -51,22 +51,24 @@ class PermissionService:
     def __init__(self, ctx: Context) -> None:
         self._ctx = ctx
 
-    async def list_catalogue(self, caller_user_id: str) -> list[PermissionCatalogueEntry]:
-        """The permission catalogue as seen by the caller.
+    async def list_catalogue(self, identity: Identity) -> list[PermissionCatalogueEntry]:
+        """The permission catalogue as seen by the caller, user or agent.
 
-        ``grantable_by_caller`` follows the agent permission ceiling
-        (``is_agent_permission_grantable``) — the only UI consumer is the agent
-        permission picker, and the flag must never offer a permission that
-        ``POST /agents`` / ``PUT /agents/{id}/permissions`` would reject.
+        ``org:admin`` is listed only to a caller who holds it. ``grantable_by_caller``
+        is ``is_agent_permission_grantable`` over the caller's ``delegable`` set
+        (``PermissionResolver.for_caller``), the predicate and authority
+        ``POST /agents`` applies, so the agent permission picker never offers a
+        permission that ``POST /agents`` would reject. A caller that holds
+        nothing (a non-active agent, say) may grant nothing.
         """
-        caller_effective = await self.get_effective_for_user(caller_user_id)
-        caller_effective_set = set(caller_effective.effective)
+        async with self._ctx.admin_db.session() as session:
+            caller = await PermissionResolver.for_caller(session, identity)
 
         entries: list[PermissionCatalogueEntry] = []
         for perm in ALL_PERMISSIONS.values():
-            if perm.name == ORG_ADMIN and ORG_ADMIN not in caller_effective_set:
+            if perm.name == ORG_ADMIN and ORG_ADMIN not in caller.held:
                 continue
-            grantable = is_agent_permission_grantable(perm.name, caller_effective_set)
+            grantable = caller.active and is_agent_permission_grantable(perm.name, caller.delegable)
             entries.append(
                 PermissionCatalogueEntry(
                     name=perm.name,
@@ -134,13 +136,13 @@ class PermissionService:
             permission_sets = await UserPermissionGrantRepository.get_permission_sets(
                 session, [user_id]
             )
-            effective = await caller_effective(session, identity)
-            ensure_can_manage(user_id, identity, permission_sets, effective)
+            caller = await PermissionResolver.for_caller(session, identity)
+            ensure_can_manage(user_id, caller, permission_sets.get(user_id, set()))
             # Grants on a deleted row can never be exercised (delete is
             # terminal), so editing them would only write misleading audit.
             ensure_not_deleted(user, "change the permissions of")
-            self.validate_grants(effective, permissions)
-            if ORG_ADMIN in permission_sets[user_id] and ORG_ADMIN not in permissions:
+            self.validate_grants(caller, permissions)
+            if ORG_ADMIN in permission_sets.get(user_id, set()) and ORG_ADMIN not in permissions:
                 await ensure_not_last_active_admin(session, user_id)
 
             new_set = set(permissions)
@@ -192,11 +194,12 @@ class PermissionService:
         self._ctx.invalidate_broker_caches(user_id=user_id)
         return [g.permission for g in grants]
 
-    def validate_grants(self, granter_effective: set[str], permissions: list[str]) -> None:
-        """Validate that all permissions exist and the granter can grant them.
+    def validate_grants(self, caller: ActorAuthority, permissions: list[str]) -> None:
+        """Validate that all permissions exist and the caller may grant them to a user.
 
-        ``granter_effective`` is the caller's implication-expanded effective
-        set from ``caller_effective`` (user or agent).
+        ``caller`` comes from ``PermissionResolver.for_caller`` (user or
+        agent). ``org:admin`` is checked against ``caller.held``, every other
+        permission against ``caller.delegable``.
 
         ``RETIRED_PERMISSIONS`` members are accepted and skipped: a stored grant
         set written before a permission retirement (theme-5 Phase 5b) must
@@ -208,7 +211,7 @@ class PermissionService:
                 continue
             if perm not in ALL_PERMISSIONS:
                 raise UnknownPermissionError(perm)
-            if perm == ORG_ADMIN and ORG_ADMIN not in granter_effective:
+            if perm == ORG_ADMIN and ORG_ADMIN not in caller.held:
                 raise OrgAdminGrantForbiddenError()
-            if perm not in granter_effective:
+            if perm not in caller.delegable:
                 raise PermissionNotGrantableError(perm)

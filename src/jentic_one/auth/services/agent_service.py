@@ -26,6 +26,7 @@ from jentic_one.admin.repos import (
 )
 from jentic_one.admin.scoping.filters import build_access_filters
 from jentic_one.admin.services._support.actor_jobs import cancel_queued_executions_for_actor
+from jentic_one.admin.services.permission_resolver import ActorAuthority, PermissionResolver
 from jentic_one.auth.repos import (
     AgentControlPurgeRepository,
     BindingRuleRepository,
@@ -36,6 +37,7 @@ from jentic_one.auth.services.agent_permission_ceiling import check_agent_permis
 from jentic_one.auth.services.errors import (
     ActorNotFoundError,
     AgentAlreadyOwnedError,
+    AgentCreatorNotAllowedError,
     ClaimActorNotAllowedError,
     ClaimTokenInvalidError,
     CredentialBindingConflictError,
@@ -113,11 +115,17 @@ class AgentService:
         self,
         payload: AgentCreatePayload,
         *,
-        owner_id: str,
         identity: Identity,
         status: ActorStatus = ActorStatus.ACTIVE,
     ) -> AgentView:
-        """Create an agent for ``owner_id``; default posture is immediately ACTIVE.
+        """Create an agent; default posture is immediately ACTIVE.
+
+        A user caller owns the new agent. An agent caller's new agent is owned
+        by the calling agent's owner (ownerless if the caller is ownerless),
+        with ``parent_agent_id`` set to the calling agent; see
+        :meth:`_parentage`. Explicit ``permissions`` must pass the caller's
+        ceiling (``PermissionResolver.for_caller``) and, for an agent caller,
+        the new owner's.
 
         ``status=ActorStatus.PENDING`` is the consent-page hybrid arm (P4
         security review): a consenting user WITHOUT ``agents:write`` may still
@@ -133,20 +141,27 @@ class AgentService:
         """
         if status not in (ActorStatus.ACTIVE, ActorStatus.PENDING):
             raise ValueError(f"agents are created active or pending, not {status}")
-        permissions_to_grant: list[str] = []
-        if status is ActorStatus.ACTIVE:
-            if payload.permissions:
-                permissions_to_grant = list(dict.fromkeys(payload.permissions))
-                check_agent_permission_grant(permissions_to_grant, identity=identity)
-            else:
-                permissions_to_grant = list(DEFAULT_AGENT_PERMISSIONS)
         async with self._ctx.admin_db.transaction() as session:
+            caller = await PermissionResolver.for_caller(session, identity)
+            owner_id, parent_agent_id = self._parentage(caller)
+            permissions_to_grant: list[str] = []
+            if status is ActorStatus.ACTIVE:
+                if payload.permissions:
+                    permissions_to_grant = list(dict.fromkeys(payload.permissions))
+                    check_agent_permission_grant(
+                        permissions_to_grant,
+                        caller=caller,
+                        owner_effective=caller.owner_effective,
+                    )
+                else:
+                    permissions_to_grant = list(DEFAULT_AGENT_PERMISSIONS)
             agent = await AgentRepository.create(
                 session,
                 name=payload.name,
                 owner_id=owner_id,
                 registered_by=identity.sub,
                 description=payload.description,
+                parent_agent_id=parent_agent_id,
                 created_by=identity.sub,
                 status=status,
             )
@@ -169,6 +184,7 @@ class AgentService:
                 after={
                     "name": payload.name,
                     "owner_id": owner_id,
+                    "parent_agent_id": parent_agent_id,
                     "status": status.value,
                     "permissions": permissions_to_grant,
                 },
@@ -289,7 +305,12 @@ class AgentService:
             agent = await self._check_transition(
                 session, agent_id, ActorVerb.APPROVE, identity=identity
             )
-            effective_owner_id = agent.owner_id if agent.owner_id is not None else identity.sub
+            caller = await PermissionResolver.for_caller(session, identity)
+            # An unowned agent (an unclaimed self-registration) is adopted by the
+            # approver: a user, or an agent's owner (ownerless for an ownerless
+            # agent). An agent id can never be an owner.
+            adopting_owner_id = self._parentage(caller)[0] if agent.owner_id is None else None
+            effective_owner_id = agent.owner_id if agent.owner_id is not None else adopting_owner_id
             owner_effective = await self._owner_effective(session, effective_owner_id)
             existing_grants = await ActorPermissionGrantRepository.list_for_actor(
                 session, agent_id, actor_type=ActorType.AGENT
@@ -363,10 +384,12 @@ class AgentService:
             # registrant, not the approver, chose them).
             check_agent_permission_grant(
                 [g.permission for g in existing_grants if g.permission in ALL_PERMISSIONS],
-                identity=identity,
+                caller=caller,
                 owner_effective=owner_effective,
             )
-            agent = await AgentRepository.set_approval(session, agent_id, approved_by=identity.sub)
+            agent = await AgentRepository.set_approval(
+                session, agent_id, approved_by=identity.sub, owner_if_unowned=adopting_owner_id
+            )
             if not existing_grants:
                 for permission in DEFAULT_AGENT_PERMISSIONS:
                     await ActorPermissionGrantRepository.grant(
@@ -1126,7 +1149,7 @@ class AgentService:
             owner_effective = await self._owner_effective(session, agent.owner_id)
             check_agent_permission_grant(
                 permissions,
-                identity=identity,
+                caller=await PermissionResolver.for_caller(session, identity),
                 already_held=existing,
                 owner_effective=owner_effective,
             )
@@ -1307,6 +1330,22 @@ class AgentService:
                 actor_id=identity.sub,
             )
         return suspended_count
+
+    @staticmethod
+    def _parentage(caller: ActorAuthority) -> tuple[str | None, str | None]:
+        """``(owner_id, parent_agent_id)`` for an agent ``caller`` creates or adopts.
+
+        A user owns it. An agent's owner owns it (ownerless if the calling agent
+        is ownerless), and the calling agent is its parent. ``owner_id``
+        references ``users.id``, so an agent id is never an owner. A caller that
+        holds no authority (a non-active agent, or one whose owner is inactive
+        or deleted) may not create or adopt an agent.
+        """
+        if caller.actor_type == ActorType.USER:
+            return caller.actor_id, None
+        if caller.actor_type == ActorType.AGENT and caller.active:
+            return caller.owner_id, caller.actor_id
+        raise AgentCreatorNotAllowedError(caller.actor_id)
 
     async def _owner_effective(
         self, session: AsyncSession, owner_id: str | None

@@ -12,6 +12,7 @@ from jentic_one.admin.services.errors import PasswordHasherBusyError
 from jentic_one.auth.services.errors import (
     ActorNotFoundError,
     AgentAlreadyOwnedError,
+    AgentCreatorNotAllowedError,
     AgentPermissionExceedsOwnerError,
     ClaimActorNotAllowedError,
     ClaimTokenInvalidError,
@@ -49,6 +50,7 @@ _rate_limit_counter = _meter.create_counter(
 _ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     ActorNotFoundError: (404, "actor_not_found"),
     AgentAlreadyOwnedError: (409, "agent_already_owned"),
+    AgentCreatorNotAllowedError: (403, "agent_creator_not_allowed"),
     ClaimActorNotAllowedError: (403, "claim_actor_not_allowed"),
     ClaimTokenInvalidError: (400, "invalid_claim_token"),
     InvalidGrantError: (400, "invalid_grant"),

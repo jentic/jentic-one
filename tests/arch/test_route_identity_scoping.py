@@ -103,9 +103,6 @@ _ALLOWLIST: dict[str, str] = {
     "admin/oauth_clients.get_oauth_client": (
         "org-wide OAuth client registry, no owner column; gated by oauth-clients:read"
     ),
-    "admin/permissions.list_permissions": (
-        "static permission catalogue; passes identity.sub to compute grantable_by_caller"
-    ),
     # --- auth ---
     "auth/identity.get_me": (
         "self-lookup: _resolve_user/_resolve_agent read the caller's own row by identity.sub"

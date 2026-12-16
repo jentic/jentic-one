@@ -26,7 +26,7 @@ class AgentRepository:
         session: AsyncSession,
         *,
         name: str,
-        owner_id: str,
+        owner_id: str | None,
         registered_by: str,
         description: str | None = None,
         parent_agent_id: str | None = None,
@@ -143,7 +143,15 @@ class AgentRepository:
         return agent
 
     @staticmethod
-    async def set_approval(session: AsyncSession, agent_id: str, *, approved_by: str) -> Agent:
+    async def set_approval(
+        session: AsyncSession, agent_id: str, *, approved_by: str, owner_if_unowned: str | None
+    ) -> Agent:
+        """Activate a pending agent; an unowned one takes ``owner_if_unowned`` as owner.
+
+        ``owner_if_unowned`` is the approving user, or the approving agent's
+        owner (``None`` keeps the agent ownerless): an agent id can never be an
+        owner, since ``owner_id`` references ``users.id``.
+        """
         # Lock the row: approval sets owner_id only when still unowned, and a
         # concurrent `:claim` (which locks + commits owner_id) can interleave
         # under READ COMMITTED. Taking the same row lock serializes the two, so
@@ -158,7 +166,7 @@ class AgentRepository:
         agent.approved_by = approved_by
         agent.approved_at = datetime.now(UTC)
         if agent.owner_id is None:
-            agent.owner_id = approved_by
+            agent.owner_id = owner_if_unowned
         # Invalidate RAT in the same flush — approval and RAT clearing are one
         # logical operation per RFC 7592 (single-use credential).
         agent.registration_access_token_hash = None

@@ -666,7 +666,6 @@ class AuthorizeService:
         try:
             view = await agent_service.create(
                 AgentCreatePayload(name=agent_name, description=None, permissions=None),
-                owner_id=user_id,
                 identity=identity,
                 status=create_status,
             )
