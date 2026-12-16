@@ -119,9 +119,10 @@ export function ApiRowReveal({
 					onOpenRules={onOpenRules}
 					className="lg:col-start-3"
 				/>
-				{/* Recent calls take the room their rows need; the expiry rules
-				    sit to their right, out under the controls' column too. */}
-				<div className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-5 lg:col-span-2 lg:col-start-4 lg:grid-cols-[minmax(0,max-content)_minmax(0,1fr)]">
+				{/* Recent calls take the room left over; the expiry rules sit to
+				    their right in a fixed-width column, out under the controls'
+				    column too, so they line up from one API to the next. */}
+				<div className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-5 lg:col-span-2 lg:col-start-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
 					<RecentCallsSection
 						agentId={agentId}
 						tile={tile}
