@@ -3,7 +3,8 @@
  * keyboard focus, pinned open (any number at once) by a click, tap, Enter/Space
  * or its chevron; its Manage access opens the access sheet.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import {
 	act,
 	renderWithProviders,
@@ -917,5 +918,117 @@ describe('ApiRow chevron follows what is visibly open', () => {
 		expect(turned('Slack')).toBe(false);
 		expect(chevron('Slack')).toHaveAttribute('aria-expanded', 'false');
 		await waitFor(() => expect(revealOf('Slack')).toBeNull());
+	});
+});
+
+describe('ApiRow reveal expiry rules', () => {
+	const DAY = 86_400_000;
+	const inDays = (n: number) => new Date(Date.now() + n * DAY).toISOString();
+
+	/** Pin the row open and return its "Expiry rules" section. */
+	async function expiryRules(tile: ApiTileModel, extra: Omit<RowsProps, 'tiles'> = {}) {
+		renderRow(tile, extra);
+		fireEvent.click(chevron('Slack'));
+		const reveal = await screen.findByTestId('api-row-reveal');
+		return within(within(reveal).getByRole('region', { name: 'Expiry rules' }));
+	}
+
+	it('says so when nothing ends the access', async () => {
+		const rules = await expiryRules(makeTile());
+		expect(rules.getByText(/No expiry rules/)).toBeInTheDocument();
+		expect(rules.queryByText('End date')).toBeNull();
+	});
+
+	it('lists an end date alone', async () => {
+		const rules = await expiryRules(makeTile({ expiresAt: inDays(7) }));
+		expect(rules.getByText('End date').closest('li')).toHaveTextContent('Expires in 7 days');
+		expect(rules.queryByText('Idle limit')).toBeNull();
+		expect(rules.queryByText('Use limit')).toBeNull();
+	});
+
+	it('lists an idle limit alone', async () => {
+		const rules = await expiryRules(
+			makeTile({ maxIdlePeriod: 14 * 86_400, idleExpiresAt: inDays(10) }),
+		);
+		expect(rules.getByText('Idle limit').closest('li')).toHaveTextContent(
+			'Ends after 14 days unused',
+		);
+		expect(rules.queryByText('End date')).toBeNull();
+		expect(rules.queryByText('Use limit')).toBeNull();
+	});
+
+	it('lists a use limit alone', async () => {
+		const rules = await expiryRules(makeTile({ maxQuota: 5, quotaRemaining: 3 }));
+		expect(rules.getByText('Use limit').closest('li')).toHaveTextContent('3 of 5 uses left');
+		expect(rules.queryByText('End date')).toBeNull();
+		expect(rules.queryByText('Idle limit')).toBeNull();
+	});
+
+	it('lists every limit when they combine', async () => {
+		const rules = await expiryRules(
+			makeTile({
+				expiresAt: inDays(6),
+				maxIdlePeriod: 14 * 86_400,
+				idleExpiresAt: inDays(10),
+				maxQuota: 1,
+				quotaRemaining: 1,
+			}),
+		);
+		expect(rules.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+			expect.stringContaining('End date'),
+			expect.stringContaining('Idle limit'),
+			expect.stringContaining('Single use'),
+		]);
+	});
+
+	it('does not call a future end date passed when the uses ran out first', async () => {
+		const rules = await expiryRules(
+			makeTile({
+				expiresAt: inDays(7),
+				expired: true,
+				expiredReason: 'uses',
+				maxQuota: 5,
+				quotaRemaining: 0,
+			}),
+		);
+		const endDate = rules.getByText('End date').closest('li');
+		expect(endDate).toHaveTextContent('Expires in 7 days');
+		expect(endDate).not.toHaveTextContent(/Expired/);
+		expect(rules.getByText('Use limit').closest('li')).toHaveTextContent('All 5 uses taken');
+	});
+
+	it('says a passed end date has passed', async () => {
+		const rules = await expiryRules(
+			makeTile({ expiresAt: inDays(-2), expired: true, expiredReason: 'end_date' }),
+		);
+		expect(rules.getByText('End date').closest('li')).toHaveTextContent('Expired 2 days ago');
+	});
+
+	// The row's width at desktop windows of roughly 1100, 1440 and 1920px, less the
+	// app's sidebar and padding. The viewport is wide so the desktop (lg) layout
+	// applies; the row is what varies.
+	describe.each([800, 1100, 1400, 1700])('in a %ipx-wide row', (width) => {
+		afterEach(async () => {
+			await page.viewport(1280, 900);
+		});
+
+		it('never lets recent calls run into the expiry rules', async () => {
+			await page.viewport(1800, 900);
+			const tile = makeTile({ expiresAt: inDays(6), maxQuota: 5, quotaRemaining: 3 });
+			renderRow(tile, { activity: BUSY, width });
+			fireEvent.click(chevron('Slack'));
+			const reveal = await screen.findByTestId('api-row-reveal');
+			const call = within(reveal).getByTestId('row-recent-call').getBoundingClientRect();
+			const rules = within(reveal)
+				.getByRole('region', { name: 'Expiry rules' })
+				.getBoundingClientRect();
+			const apart =
+				call.right <= rules.left + 0.5 || // side by side
+				call.bottom <= rules.top + 0.5; // stacked under the calls
+			expect(apart).toBe(true);
+			// The call's path keeps room to read, wherever the rules sit.
+			const path = within(reveal).getByText('/chat.postMessage').getBoundingClientRect();
+			expect(path.width).toBeGreaterThan(60);
+		});
 	});
 });

@@ -69,6 +69,7 @@ const CALL_COLUMNS = 'grid-cols-[26px_46px_minmax(0,max-content)_28px_46px_24px]
 /** Every column's body height: three 28px call lines, 2px apart. The chart
  * column and the access column fill the same, so all three end on one line. */
 const BODY_HEIGHT = 'h-[88px]';
+const BODY_MIN_HEIGHT = 'min-h-[88px]';
 
 interface ApiRowRevealProps {
 	agentId: string;
@@ -119,18 +120,22 @@ export function ApiRowReveal({
 					onOpenRules={onOpenRules}
 					className="lg:col-start-3"
 				/>
-				{/* Recent calls take the room left over; the expiry rules sit to
-				    their right in a fixed-width column, out under the controls'
-				    column too, so they line up from one API to the next. */}
-				<div className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-5 lg:col-span-2 lg:col-start-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
-					<RecentCallsSection
-						agentId={agentId}
-						tile={tile}
-						status={status}
-						activity={activity}
-						className="min-w-0"
-					/>
-					<ExpirySection tile={tile} className="min-w-0" />
+				{/* Recent calls and the expiry rules, under the controls' column
+				    too. Side by side once the pair has the room — calls get what's
+				    left of a fixed-width expiry column, so the rules line up from
+				    one API to the next; narrower, the rules stack under the calls
+				    rather than squeeze them. */}
+				<div className="@container min-w-0 lg:col-span-2 lg:col-start-4">
+					<div className="grid grid-cols-1 gap-x-6 gap-y-5 @[38rem]:grid-cols-[minmax(0,1fr)_14rem]">
+						<RecentCallsSection
+							agentId={agentId}
+							tile={tile}
+							status={status}
+							activity={activity}
+							className="min-w-0"
+						/>
+						<ExpirySection tile={tile} className="min-w-0" />
+					</div>
 				</div>
 			</div>
 			<footer className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-2.5 shadow-[inset_0_1px_0_var(--color-hairline)] lg:pl-[52px]">
@@ -190,12 +195,16 @@ function Section({
 	label,
 	aside,
 	className,
+	grow,
 	children,
 	...props
 }: {
 	label: string;
 	aside?: string | null;
 	className?: string;
+	/** The body is at least the shared height, not exactly it: for content
+	 * that wraps (the expiry rules) and must never be clipped or overflow. */
+	grow?: boolean;
 	children: ReactNode;
 	'aria-label': string;
 }) {
@@ -209,7 +218,9 @@ function Section({
 					</span>
 				)}
 			</SectionLabel>
-			<div className={cn('flex min-w-0 flex-col', BODY_HEIGHT)}>{children}</div>
+			<div className={cn('flex min-w-0 flex-col', grow ? BODY_MIN_HEIGHT : BODY_HEIGHT)}>
+				{children}
+			</div>
 		</section>
 	);
 }
@@ -226,7 +237,9 @@ interface ExpiryRule {
 function expiryRules(tile: ApiTileModel): ExpiryRule[] {
 	const rules: ExpiryRule[] = [];
 	if (tile.expiresAt) {
-		const full = bindingExpiryLabel({ expiresAt: tile.expiresAt, expired: tile.expired });
+		// The date's own verdict: a binding ended by its uses or idle limit
+		// still has a future end date, which must not read as passed.
+		const full = bindingExpiryLabel({ expiresAt: tile.expiresAt });
 		rules.push({
 			key: 'end-date',
 			name: 'End date',
@@ -238,7 +251,9 @@ function expiryRules(tile: ApiTileModel): ExpiryRule[] {
 			key: 'idle',
 			name: 'Idle limit',
 			detail: `Ends after ${idleLabel(tile.maxIdlePeriod)} unused${
-				tile.idleExpiresAt ? ` · next ${formatTimestamp(tile.idleExpiresAt)}` : ''
+				tile.idleExpiresAt
+					? ` · ${Date.parse(tile.idleExpiresAt) <= Date.now() ? 'ended' : 'next'} ${formatTimestamp(tile.idleExpiresAt)}`
+					: ''
 			}`,
 		});
 	}
@@ -260,7 +275,7 @@ function expiryRules(tile: ApiTileModel): ExpiryRule[] {
 function ExpirySection({ tile, className }: { tile: ApiTileModel; className?: string }) {
 	const rules = expiryRules(tile);
 	return (
-		<Section aria-label="Expiry rules" label="Expiry rules" className={className}>
+		<Section aria-label="Expiry rules" label="Expiry rules" className={className} grow>
 			{rules.length === 0 ? (
 				<p
 					data-testid="row-expiry-rules"
