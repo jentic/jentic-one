@@ -31,7 +31,9 @@ import {
 } from '@/shared/ui';
 import { ROUTE_PATHS } from '@/shared/app/routes';
 import { hasTrace } from '@/shared/lib';
-import { cn, timeAgo } from '@/shared/lib/utils';
+import { cn, formatTimestamp, timeAgo } from '@/shared/lib/utils';
+import { bindingExpiryLabel, bindingUsesLabel } from '@/shared/credentials/lib/bindingExpiry';
+import { idleLabel } from '@/shared/credentials/lib/idleLimit';
 import { ago } from '@/modules/agents/lib/ago';
 import {
 	useActionCatalog,
@@ -57,10 +59,12 @@ const RECENT_CALLS_SHOWN = 3;
 /** How many rule chips the summary names before "+N more". */
 const RULE_CHIPS_SHOWN = 2;
 
-/** A recent call: age | method | path | HTTP status | duration | trace. The
- * duration drops out first when the column is too narrow to hold it cleanly. */
-const CALL_COLUMNS =
-	'grid-cols-[26px_46px_minmax(0,1fr)_28px_24px] @[22rem]:grid-cols-[26px_46px_minmax(0,1fr)_28px_46px_24px]';
+/** The recent calls' shared columns: age | method | path | HTTP status |
+ * duration | trace. The path takes only the room it needs (and gives way when
+ * short of it), so the result and timing sit beside it, not at the far edge;
+ * the trace link follows them. Each call's row is a subgrid of it,
+ * so every row's figures line up. */
+const CALL_COLUMNS = 'grid-cols-[26px_46px_minmax(0,max-content)_28px_46px_24px]';
 
 /** Every column's body height: three 28px call lines, 2px apart. The chart
  * column and the access column fill the same, so all three end on one line. */
@@ -115,13 +119,18 @@ export function ApiRowReveal({
 					onOpenRules={onOpenRules}
 					className="lg:col-start-3"
 				/>
-				<RecentCallsSection
-					agentId={agentId}
-					tile={tile}
-					status={status}
-					activity={activity}
-					className="lg:col-start-4"
-				/>
+				{/* Recent calls take the room their rows need; the expiry rules
+				    sit to their right, out under the controls' column too. */}
+				<div className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-5 lg:col-span-2 lg:col-start-4 lg:grid-cols-[minmax(0,max-content)_minmax(0,1fr)]">
+					<RecentCallsSection
+						agentId={agentId}
+						tile={tile}
+						status={status}
+						activity={activity}
+						className="min-w-0"
+					/>
+					<ExpirySection tile={tile} className="min-w-0" />
+				</div>
 			</div>
 			<footer className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-2.5 shadow-[inset_0_1px_0_var(--color-hairline)] lg:pl-[52px]">
 				<p className="text-foreground-faint min-w-0 text-xs sm:truncate">
@@ -201,6 +210,75 @@ function Section({
 			</SectionLabel>
 			<div className={cn('flex min-w-0 flex-col', BODY_HEIGHT)}>{children}</div>
 		</section>
+	);
+}
+
+/** One expiry rule of the binding: its name, what it says, and when it bites. */
+interface ExpiryRule {
+	key: string;
+	name: string;
+	detail: string;
+}
+
+/** The limits that end this binding — end date, idle limit, use count — as
+ * rows; empty when nothing ends it. */
+function expiryRules(tile: ApiTileModel): ExpiryRule[] {
+	const rules: ExpiryRule[] = [];
+	if (tile.expiresAt) {
+		const full = bindingExpiryLabel({ expiresAt: tile.expiresAt, expired: tile.expired });
+		rules.push({
+			key: 'end-date',
+			name: 'End date',
+			detail: `${formatTimestamp(tile.expiresAt)}${full ? ` · ${full}` : ''}`,
+		});
+	}
+	if (tile.maxIdlePeriod) {
+		rules.push({
+			key: 'idle',
+			name: 'Idle limit',
+			detail: `Ends after ${idleLabel(tile.maxIdlePeriod)} unused${
+				tile.idleExpiresAt ? ` · next ${formatTimestamp(tile.idleExpiresAt)}` : ''
+			}`,
+		});
+	}
+	const uses = bindingUsesLabel(tile);
+	if (tile.maxQuota != null) {
+		rules.push({
+			key: 'uses',
+			name: 'Use limit',
+			detail:
+				uses ??
+				(tile.maxQuota === 1
+					? 'Single use · already used'
+					: `All ${tile.maxQuota} uses taken`),
+		});
+	}
+	return rules;
+}
+
+function ExpirySection({ tile, className }: { tile: ApiTileModel; className?: string }) {
+	const rules = expiryRules(tile);
+	return (
+		<Section aria-label="Expiry rules" label="Expiry rules" className={className}>
+			{rules.length === 0 ? (
+				<p
+					data-testid="row-expiry-rules"
+					className="text-foreground-faint text-xs leading-[18px]"
+				>
+					No expiry rules — this access doesn&rsquo;t end on its own.
+				</p>
+			) : (
+				<ul data-testid="row-expiry-rules" className="flex flex-col gap-1">
+					{rules.map((rule) => (
+						<li key={rule.key} className="text-foreground-sub text-xs leading-[18px]">
+							<b className="text-foreground-lighter font-semibold">{rule.name}</b>
+							<span className="text-foreground-faint"> · </span>
+							{rule.detail}
+						</li>
+					))}
+				</ul>
+			)}
+		</Section>
 	);
 }
 
@@ -337,11 +415,7 @@ function RecentCallsSection({
 		'No calls yet.'
 	);
 	return (
-		<Section
-			aria-label="Recent calls"
-			label="Recent calls"
-			className={cn('@container', className)}
-		>
+		<Section aria-label="Recent calls" label="Recent calls" className={className}>
 			{calls === undefined ? (
 				<Skeleton className="h-full w-full" />
 			) : calls === null ? (
@@ -351,7 +425,10 @@ function RecentCallsSection({
 			) : shown.length === 0 ? (
 				<p className="text-foreground-faint text-xs leading-[18px]">{quiet}</p>
 			) : (
-				<ol aria-label="Recent calls" className="flex flex-col gap-0.5">
+				<ol
+					aria-label="Recent calls"
+					className={cn('grid content-start gap-x-2 gap-y-0.5', CALL_COLUMNS)}
+				>
 					{shown.map((call) => (
 						<RecentCall key={call.id} agentId={agentId} call={call} />
 					))}
@@ -368,8 +445,7 @@ function RecentCall({ agentId, call }: { agentId: string; call: ActorExecutionEn
 		<li
 			data-testid="row-recent-call"
 			className={cn(
-				'text-foreground-sub grid h-7 items-center gap-x-2 text-xs',
-				CALL_COLUMNS,
+				'text-foreground-sub col-span-full grid h-7 grid-cols-subgrid items-center text-xs',
 			)}
 		>
 			<span className="text-foreground-faint text-right tabular-nums">
@@ -399,7 +475,7 @@ function RecentCall({ agentId, call }: { agentId: string; call: ActorExecutionEn
 					code
 				);
 			})()}
-			<span className="hidden text-right tabular-nums @[22rem]:inline">
+			<span className="text-right tabular-nums">
 				{formatDurationMs(call.durationMs) ?? '—'}
 			</span>
 			{traceId ? (

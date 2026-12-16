@@ -23,4 +23,4 @@ export const API_ROW_COLUMNS = 'grid-cols-[36px_minmax(0,1fr)_60px]';
 export const API_ROW_COLUMNS_LG = 'lg:grid-cols-[36px_repeat(3,minmax(0,1fr))_60px]';
 
 /** The third column's own split at lg+: the metric, then the status marker. */
-export const API_ROW_METRIC_STATUS_LG = 'lg:grid-cols-[minmax(0,1fr)_minmax(0,164px)]';
+export const API_ROW_METRIC_STATUS_LG = 'lg:grid-cols-[minmax(0,1fr)_minmax(0,220px)]';
