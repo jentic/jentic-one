@@ -180,9 +180,11 @@ export const ApiRow = memo(function ApiRow({
 	const idle = tile.suspended || status === 'expired' || !agentServing;
 	// When the binding ends, beside its rules: "Expires in 3 days", or how long
 	// ago an expired one did. Nothing for a binding that never expires.
-	const expiry = bindingExpiryLabel(tile);
-	const expiryShort = bindingExpiryShortLabel(tile);
-	const expiryCaution = status === 'expired' || bindingExpiresSoon(tile);
+	// A binding with no end reads "No expiry", in the same tone as an ended one.
+	const expiryKnown = bindingExpiryLabel(tile);
+	const expiry = expiryKnown ?? 'No expiry';
+	const expiryShort = bindingExpiryShortLabel(tile) ?? 'No expiry';
+	const expiryCaution = status === 'expired' || bindingExpiresSoon(tile) || expiryKnown === null;
 
 	// Reveal: pinned by the list, or previewed — a mouse at rest on the row,
 	// or keyboard focus anywhere in it. Pointer focus never reveals and blur
@@ -430,10 +432,12 @@ export const ApiRow = memo(function ApiRow({
 							onRetry={onRetryRules}
 						/>
 						{(summary || tile.suspended || expiry) && (
-							<div className="flex max-w-full min-w-0 items-center gap-1.5">
+							// Wraps rather than truncates: the rules summary and the end date
+							// are never cut, a narrow column just stacks them.
+							<div className="flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5">
 								{summary && (
 									<p
-										className="text-foreground-faint min-w-0 truncate text-[11.5px] leading-4"
+										className="text-foreground-faint min-w-0 text-[11.5px] leading-4"
 										data-testid="tile-rules-summary"
 									>
 										{summary}
