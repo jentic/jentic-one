@@ -159,7 +159,9 @@ operator selects it by name. Startup calls the selected backend's health check.
 The backend defines which conditions prevent it from serving. DB-only operator
 commands and migrations skip encryption startup.
 
-A `424 credential_undecryptable` means the stored value could not be decrypted
+A transient outage returns `503 encryption_unavailable`. For
+`503 encryption_access_denied`, an operator must restore key access. A
+`424 credential_undecryptable` means the stored value could not be decrypted
 with the configured keys. Keep the local key entries needed for existing
 values and retained backups.
 

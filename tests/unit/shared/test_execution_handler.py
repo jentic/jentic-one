@@ -12,6 +12,7 @@ session that has no real backing is fine for these pure-logic unit tests.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
 from collections.abc import Iterator
@@ -27,12 +28,14 @@ from jentic_one.shared.config import EncryptionConfig
 from jentic_one.shared.crypto import EncryptionContext, LocalEncryptionService
 from jentic_one.shared.crypto.contexts import cookie_context
 from jentic_one.shared.db.errors import DatabaseIntegrityError, DatabaseUnavailableError
+from jentic_one.shared.deadline import RequestDeadlineExpiredError
 from jentic_one.shared.http.injection import (
     clear_upstream_cookie_scopes,
     get_current_cookie_scope,
     record_upstream_set_cookie,
 )
 from jentic_one.shared.jobs.execution_handler import ExecutionHandler
+from jentic_one.shared.jobs.handlers import DispatchAbandonedError
 from jentic_one.shared.jobs.hold import INBOUND_COOKIE_PAYLOAD_KEY
 from jentic_one.shared.jobs.protocols import (
     ActorAuthority,
@@ -1697,3 +1700,137 @@ async def test_the_job_id_is_the_use_key_so_a_retry_is_never_charged_twice() -> 
     )
 
     assert injector.last_use_key == "job_charged_once"
+
+
+class _SlowInjector(_FakeInjector):
+    """Injection that outlasts the pre-dispatch budget (a slow token refresh, say)."""
+
+    def __init__(self, injection: InjectedAuth, delay_s: float) -> None:
+        super().__init__(injection)
+        self._delay_s = delay_s
+        self.calls = 0
+
+    async def inject(self, **kwargs: Any) -> InjectedAuth:
+        self.calls += 1
+        await asyncio.sleep(self._delay_s)
+        return await super().inject(**kwargs)
+
+
+class _SlowAuthorizer(_FakeAuthorizer):
+    async def authorize(self, request: QueuedExecutionRequest) -> QueuedExecutionVerdict:
+        await asyncio.sleep(0.1)
+        return await super().authorize(request)
+
+
+async def test_deadline_spent_during_injection_abandons_the_dispatch() -> None:
+    """Expiry after injection sends nothing and is reported as an abandoned dispatch."""
+    upstream = UpstreamExecResult(status_code=200, body=b"{}", content_type=None, duration_ms=1)
+    executor = _RecordingExecutor(upstream)
+    injector = _SlowInjector(InjectedAuth(headers={}, query_params={}, cookies={}), delay_s=0.1)
+    handler = ExecutionHandler(
+        executor=executor,
+        credential_injector=injector,
+        execution_authorizer=_FakeAuthorizer(),
+        actor_status=_FakeActorStatus(),
+        pre_dispatch_deadline_s=0.05,
+    )
+
+    with pytest.raises(DispatchAbandonedError):
+        await handler.execute(
+            "job-slow-inject",
+            SessionScope(_FakeSession()),
+            payload=_payload(),
+            created_by="usr_test",
+            actor_type="user",
+        )
+
+    assert injector.calls == 1
+    assert executor.last_request is None
+
+
+async def test_deadline_spent_before_injection_fails_retryably_without_injecting() -> None:
+    upstream = UpstreamExecResult(status_code=200, body=b"{}", content_type=None, duration_ms=1)
+    executor = _RecordingExecutor(upstream)
+    injector = _SlowInjector(InjectedAuth(headers={}, query_params={}, cookies={}), delay_s=0)
+    handler = ExecutionHandler(
+        executor=executor,
+        credential_injector=injector,
+        execution_authorizer=_SlowAuthorizer(),
+        actor_status=_FakeActorStatus(),
+        pre_dispatch_deadline_s=0.05,
+    )
+
+    with pytest.raises(RequestDeadlineExpiredError):
+        await handler.execute(
+            "job-slow-auth",
+            SessionScope(_FakeSession()),
+            payload=_payload(),
+            created_by="usr_test",
+            actor_type="user",
+        )
+
+    assert injector.calls == 0
+    assert executor.last_request is None
+
+
+async def test_deadline_spent_before_the_send_takes_no_binding_use() -> None:
+    """The budget is checked before the use is taken, so a run that gives up spends no quota."""
+    upstream = UpstreamExecResult(status_code=200, body=b"{}", content_type=None, duration_ms=1)
+    executor = _RecordingExecutor(upstream)
+    injector = _SlowInjector(
+        InjectedAuth(headers={}, query_params={}, cookies={}, credential_id="crd_quota"),
+        delay_s=0.1,
+    )
+    handler = ExecutionHandler(
+        executor=executor,
+        credential_injector=injector,
+        execution_authorizer=_FakeAuthorizer(),
+        actor_status=_FakeActorStatus(),
+        pre_dispatch_deadline_s=0.05,
+    )
+
+    with pytest.raises(DispatchAbandonedError):
+        await handler.execute(
+            "job-no-charge",
+            SessionScope(_FakeSession()),
+            payload=_payload(),
+            created_by="agt_abc123",
+            actor_type="agent",
+        )
+
+    assert injector.last_use_key is None
+    assert executor.last_request is None
+
+
+class _DeadlineOnTakeUseInjector(_FakeInjector):
+    """Injection succeeds; taking the use runs out of time (a busy admin DB, say)."""
+
+    async def take_use(self, *, use_key: str | None = None, **_: Any) -> None:
+        raise RequestDeadlineExpiredError("request deadline expired while waiting for the database")
+
+
+async def test_deadline_spent_taking_the_use_is_an_abandoned_dispatch() -> None:
+    """``credential.accessed`` is already recorded, so the worker must stamp the job abandoned."""
+    upstream = UpstreamExecResult(status_code=200, body=b"{}", content_type=None, duration_ms=1)
+    executor = _RecordingExecutor(upstream)
+    injector = _DeadlineOnTakeUseInjector(
+        InjectedAuth(headers={}, query_params={}, cookies={}, credential_id="crd_busy")
+    )
+    handler = ExecutionHandler(
+        executor=executor,
+        credential_injector=injector,
+        execution_authorizer=_FakeAuthorizer(),
+        actor_status=_FakeActorStatus(),
+        pre_dispatch_deadline_s=30.0,
+    )
+
+    with pytest.raises(DispatchAbandonedError):
+        await handler.execute(
+            "job-busy-take-use",
+            SessionScope(_FakeSession()),
+            payload=_payload(),
+            created_by="agt_abc123",
+            actor_type="agent",
+        )
+
+    assert executor.last_request is None

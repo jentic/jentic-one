@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
+import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -50,6 +52,11 @@ from jentic_one.shared.config import (
 )
 from jentic_one.shared.context import Context
 from jentic_one.shared.crypto.contexts import credential_client_secret_context
+from jentic_one.shared.deadline import (
+    EncryptionDeadlineError,
+    RequestDeadlineExpiredError,
+    bind_request_deadline,
+)
 from jentic_one.shared.models.credentials import CredentialType
 
 
@@ -1059,3 +1066,85 @@ def test_extra_params_cannot_override_pkce_keys(pkce_key: str) -> None:
             redirect_uri="https://app.example.com/credentials/oauth/callback",
             authorize_extra_params={pkce_key: "override"},
         )
+
+
+@pytest.mark.asyncio()
+async def test_refresh_stalled_client_secret_decrypt_ends_at_the_deadline() -> None:
+    """A client-secret decrypt that never returns must not outlive the request deadline."""
+    provider = _make_provider()
+    ctx = Context(_make_config())
+    ctx._control_db = _mock_control_db()
+    encrypted_secret = await ctx.encryption.encrypt(
+        "my-client-secret", context=credential_client_secret_context("cred_123")
+    )
+
+    class FakeOCC:
+        token_url = "https://idp.example.com/token"
+        client_id = "client-abc"
+        encrypted_client_secret = encrypted_secret
+
+    async def stalled_decrypt(*_args: object, **_kwargs: object) -> str:
+        await asyncio.sleep(30)
+        return "never"
+
+    token_view = OAuthTokenView(
+        credential_id="cred_123",
+        provider="direct_oauth2",
+        expires_at=datetime.now(UTC),
+        decrypt=AsyncMock(return_value="rt"),
+    )
+
+    start = time.monotonic()
+    with (
+        patch(
+            "jentic_one.control.repos.OAuthClientCredentialRepository.get_by_credential",
+            new_callable=AsyncMock,
+            return_value=FakeOCC(),
+        ),
+        patch.object(ctx.encryption, "decrypt", stalled_decrypt),
+        idp_transport(post=httpx.Response(200, json={"access_token": "x"})) as sent,
+        bind_request_deadline(0.05),
+        pytest.raises(EncryptionDeadlineError),
+    ):
+        await provider.refresh(ctx, token=token_view)
+
+    assert time.monotonic() - start < 2.0
+    assert sent == []
+
+
+@pytest.mark.asyncio()
+async def test_refresh_sends_nothing_when_the_deadline_ran_out_before_the_vendor_call() -> None:
+    provider = _make_provider()
+    ctx = Context(_make_config())
+    ctx._control_db = _mock_control_db()
+    encrypted_secret = await ctx.encryption.encrypt(
+        "my-client-secret", context=credential_client_secret_context("cred_123")
+    )
+
+    class FakeOCC:
+        token_url = "https://idp.example.com/token"
+        client_id = "client-abc"
+        encrypted_client_secret = encrypted_secret
+
+    async def slow_refresh_token() -> str:
+        await asyncio.sleep(0.1)  # not bounded itself: the deadline passes meanwhile
+        return "rt"
+
+    token_view = OAuthTokenView(
+        credential_id="cred_123",
+        provider="direct_oauth2",
+        expires_at=datetime.now(UTC),
+        decrypt=slow_refresh_token,
+    )
+    with (
+        patch(
+            "jentic_one.control.repos.OAuthClientCredentialRepository.get_by_credential",
+            new_callable=AsyncMock,
+            return_value=FakeOCC(),
+        ),
+        idp_transport(post=httpx.Response(200, json={"access_token": "x"})) as sent,
+        bind_request_deadline(0.03),
+        pytest.raises(RequestDeadlineExpiredError),
+    ):
+        await provider.refresh(ctx, token=token_view)
+    assert sent == []

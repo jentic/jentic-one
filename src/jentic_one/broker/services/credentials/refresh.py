@@ -14,14 +14,15 @@ expiry.
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import structlog
 
-from jentic_one.broker.core.singleflight import SingleFlight
+from jentic_one.broker.core.singleflight import SingleFlight, SingleFlightWaitTimeoutError
 from jentic_one.broker.services.credentials.errors import (
     RefreshInvalidGrantError,
     RefreshTransientError,
@@ -48,6 +49,15 @@ from jentic_one.shared.crypto.contexts import (
     oauth_refresh_token_context,
 )
 from jentic_one.shared.crypto.oauth_tokens import prepare_oauth_token_write
+from jentic_one.shared.crypto.service import PreparedWrite, backend_name
+from jentic_one.shared.db.errors import DatabaseUnavailableError
+from jentic_one.shared.deadline import (
+    RequestDeadlineExpiredError,
+    deadline_expired,
+    ensure_not_expired,
+    remaining_budget,
+    within_encryption_deadline,
+)
 from jentic_one.shared.http.idp_client import IDP_DEADLINE_SECONDS
 from jentic_one.shared.redaction import redact_value
 
@@ -64,6 +74,8 @@ logger = structlog.get_logger(__name__)
 _REFRESH_FLIGHTS: SingleFlight[str] = SingleFlight(max_in_flight=1024)
 
 _DEFAULT_EXPIRY_SKEW_SECONDS = 60
+#: How many times a waiter takes over a refresh whose leader ran out of time.
+_MAX_LEADER_HANDOFFS = 3
 
 
 def _is_fresh(expires_at: datetime | None, skew: timedelta, now: datetime) -> bool:
@@ -97,9 +109,36 @@ class TokenRefresher:
             )
 
         flight_key = f"{id(self._ctx)}:{resolved.credential_id}"
-        return await _REFRESH_FLIGHTS.do(
-            flight_key,
-            lambda: self._refresh_with_lock(resolved, skew, caller),
+        # A caller that joins a refresh already in flight waits only as long as its own
+        # request has left, then leaves; the shared refresh is untouched. The caller that
+        # leads it is bounded step by step before the vendor send (reads, write key,
+        # expiry check) and, once the send is out, runs to the end so the rotated grant
+        # is always saved.
+        # A caller whose leader gave up on *its own* deadline (before the vendor send)
+        # still has time of its own, so it takes the refresh over instead of failing.
+        # Bounded: each retry needs a different leader whose deadline also expired.
+        for _ in range(_MAX_LEADER_HANDOFFS):
+            try:
+                return await _REFRESH_FLIGHTS.do(
+                    flight_key,
+                    lambda: self._refresh_with_lock(resolved, skew, caller),
+                    wait_budget=remaining_budget,
+                )
+            except SingleFlightWaitTimeoutError:
+                raise RequestDeadlineExpiredError(
+                    "request deadline expired while waiting for a token refresh"
+                ) from None
+            except RequestDeadlineExpiredError:
+                if deadline_expired():
+                    raise
+        raise RequestDeadlineExpiredError(
+            "request deadline expired while waiting for a token refresh"
+        )
+
+    async def _decrypt_access(self, credential_id: str, blob: str) -> str:
+        return await within_encryption_deadline(
+            self._ctx.encryption.decrypt(blob, context=oauth_access_token_context(credential_id)),
+            backend=backend_name(self._ctx.encryption),
         )
 
     def _get_expiry_skew(self, provider_name: str) -> timedelta:
@@ -173,12 +212,15 @@ class TokenRefresher:
         re-raised afterwards.
         """
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + IDP_DEADLINE_SECONDS
+        # The lock wait never outlasts the request that asked for the token.
+        lock_budget = remaining_budget(IDP_DEADLINE_SECONDS)
+        assert lock_budget is not None
+        deadline = loop.time() + min(IDP_DEADLINE_SECONDS, lock_budget)
         attempt = 0
 
         while True:
             cancelled: asyncio.CancelledError | None = None
-            async with self._ctx.control_db.transaction() as session:
+            async with self._refresh_transaction() as session:
                 if not advisory_lock or await OAuthTokenRepository.try_acquire_refresh_lock(
                     session, resolved.credential_id
                 ):
@@ -267,6 +309,10 @@ class TokenRefresher:
 
             remaining = deadline - loop.time()
             if remaining <= 0:
+                if deadline_expired():
+                    raise RequestDeadlineExpiredError(
+                        "request deadline expired while waiting for the refresh lock"
+                    )
                 raise RefreshTransientError(resolved.credential_id, "refresh_lock_timeout")
             delay = min(0.05 * (2**attempt), remaining)
             attempt += 1
@@ -275,6 +321,31 @@ class TokenRefresher:
         if cancelled is not None:
             raise cancelled
         return token
+
+    @asynccontextmanager
+    async def _refresh_transaction(self) -> AsyncIterator[Any]:
+        """``control_db.transaction()`` whose wait to open ends at the request deadline.
+
+        On SQLite this transaction *is* the refresh lock (``BEGIN IMMEDIATE`` takes
+        the write lock), so its wait is capped by what the request has left rather
+        than the full ``busy_timeout``; a wait that runs out with the deadline is a
+        :class:`RequestDeadlineExpiredError`. Only the opening is bounded: the body,
+        which may already have called the vendor, and the commit run to completion.
+        On PostgreSQL ``max_wait_s`` is ignored and the advisory-lock poll is bounded
+        by the caller's loop.
+        """
+        async with AsyncExitStack() as stack:
+            try:
+                session = await stack.enter_async_context(
+                    self._ctx.control_db.transaction(max_wait_s=remaining_budget())
+                )
+            except DatabaseUnavailableError as exc:
+                if deadline_expired():
+                    raise RequestDeadlineExpiredError(
+                        "request deadline expired while waiting for the refresh lock"
+                    ) from exc
+                raise
+            yield session
 
     async def _rotate_and_persist(
         self,
@@ -291,9 +362,7 @@ class TokenRefresher:
         # Acquire the write key before the vendor call: a backend failure here
         # must not follow an irreversible refresh-token rotation.
         async with AsyncExitStack() as stack:
-            prepared = await stack.enter_async_context(
-                prepare_oauth_token_write(self._ctx.encryption, resolved.credential_id)
-            )
+            prepared = await self._prepare_write_within_deadline(stack, resolved.credential_id)
             fresh_token = await self._do_refresh(resolved, caller)
             encrypted_access = prepared.seal(fresh_token.access_token, field=FIELD_ACCESS_TOKEN)
             encrypted_refresh = (
@@ -318,12 +387,23 @@ class TokenRefresher:
 
         return fresh_token.access_token
 
-    async def _decrypt_access(self, credential_id: str, blob: str) -> str:
-        return await self._ctx.encryption.decrypt(
-            blob, context=oauth_access_token_context(credential_id)
+    async def _prepare_write_within_deadline(
+        self, stack: AsyncExitStack[bool | None], credential_id: str
+    ) -> PreparedWrite:
+        """Acquire the write key, but not past the request's deadline.
+
+        Only the key preparation is bounded. Once the vendor has been called the
+        refresh runs to completion and seals locally (sealing does no I/O), so a
+        rotated refresh token is never lost to a timeout.
+        """
+        manager = prepare_oauth_token_write(self._ctx.encryption, credential_id)
+        return await within_encryption_deadline(
+            stack.enter_async_context(manager), backend=backend_name(self._ctx.encryption)
         )
 
     async def _do_refresh(self, resolved: ResolvedCredential, caller: str) -> _RefreshOutcome:
+        # Last stop before any provider work: an expired request sends nothing.
+        ensure_not_expired()
         try:
             provider = self._ctx.providers.get(resolved.provider)
         except UnknownProviderError as exc:
@@ -338,9 +418,14 @@ class TokenRefresher:
             ):
                 raise InvalidGrantError("No refresh token available")
             try:
-                plaintext = await self._ctx.encryption.decrypt(
-                    resolved.encrypted_refresh_token,
-                    context=oauth_refresh_token_context(resolved.credential_id),
+                # Bounded here so every provider's refresh path honours the
+                # request deadline before anything reaches the vendor.
+                plaintext = await within_encryption_deadline(
+                    self._ctx.encryption.decrypt(
+                        resolved.encrypted_refresh_token,
+                        context=oauth_refresh_token_context(resolved.credential_id),
+                    ),
+                    backend=backend_name(self._ctx.encryption),
                 )
             except DecryptionError as exc:
                 raise RefreshUndecryptableError(resolved.credential_id) from exc

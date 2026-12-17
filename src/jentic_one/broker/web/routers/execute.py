@@ -44,12 +44,19 @@ from jentic_one.broker.core.directives import (
     request_override_not_allowed_directive,
     switch_toolkit_directive,
 )
+from jentic_one.broker.core.encryption_errors import (
+    encryption_access_denied_error,
+    encryption_unavailable_error,
+    map_predispatch_error,
+)
 from jentic_one.broker.core.errors import (
     ApprovalHoldUnavailableError,
     ApprovalPendingLimitError,
     AsyncCookieEncryptionUnavailableError,
     BrokerError,
     CredentialBindingExpiredError,
+    CredentialEncryptionAccessDeniedError,
+    CredentialEncryptionUnavailableError,
     IdempotencyConflictError,
     IdempotencyInProgressError,
     PayloadTooLargeError,
@@ -123,6 +130,7 @@ from jentic_one.broker.services.execution.streaming_persistence import (
 )
 from jentic_one.broker.services.idempotency import (
     IdempotencyClaimLease,
+    IdempotencyOutcome,
     IdempotencyState,
     SharedStateIdempotencyStore,
     StoredResponse,
@@ -155,6 +163,21 @@ from jentic_one.shared.broker.protocols import (
 from jentic_one.shared.config import UpstreamClientConfig
 from jentic_one.shared.context import Context
 from jentic_one.shared.crypto.contexts import cookie_context, held_payload_context
+from jentic_one.shared.crypto.errors import (
+    EncryptionAccessDeniedError,
+    EncryptionBackendError,
+    EncryptionUnavailableError,
+)
+from jentic_one.shared.crypto.service import backend_name
+from jentic_one.shared.db.bounded import transaction_within_deadline
+from jentic_one.shared.deadline import (
+    RequestDeadlineExpiredError,
+    bind_request_deadline,
+    ensure_not_expired,
+    restart_request_deadline,
+    within_deadline,
+    within_encryption_deadline,
+)
 from jentic_one.shared.discovery.errors import DiscoveryError, OperationNotFoundError
 from jentic_one.shared.events import (
     emit_event_best_effort,
@@ -199,9 +222,10 @@ from jentic_one.shared.tracing import (
 )
 from jentic_one.shared.url import has_host_server_variable
 from jentic_one.shared.url_validation import validate_upstream_url_async
-from jentic_one.shared.web.background_tasks import get_background_tasks
+from jentic_one.shared.web.background_tasks import BackgroundTaskRegistry, get_background_tasks
 from jentic_one.shared.web.deps import get_ctx
 from jentic_one.shared.web.errors import (
+    encryption_backend_error_handler,
     request_validation_error_handler,
     state_backend_capacity_error_handler,
     unhandled_exception_handler,
@@ -262,6 +286,7 @@ def _unmapped_failure_recorder(
 _FIXED_STATUS_BY_HANDLER: dict[object, int] = {
     handle_validation: 422,
     request_validation_error_handler: 422,
+    encryption_backend_error_handler: 503,
     state_backend_capacity_error_handler: 503,
     handle_database_unavailable: 503,
     unhandled_exception_handler: 500,
@@ -364,6 +389,9 @@ async def _read_request_body(request: Request, method: str, ctx: Context) -> byt
     max_bytes = _resolve_body_cap(request.headers.get("content-type"), cfg)
     body = await _read_capped_body(request, max_bytes)
     request.state.jentic_body = body
+    # The client's upload time is not pre-dispatch work: start the request
+    # deadline afresh once the body is in, so a slow upload is never a 504.
+    restart_request_deadline()
     return body
 
 
@@ -655,6 +683,41 @@ async def _handle(
     runner: UpstreamRunner,
     idempotency: SharedStateIdempotencyStore | None,
 ) -> Response:
+    """Bind the request deadline, then run the web-edge adapter — see module docstring.
+
+    An encryption backend failure or an expired deadline that escapes a more specific
+    mapping is turned into its broker problem here, so every pre-dispatch path answers
+    with the same status, type and agent directive.
+    """
+    deadline_s = ctx.config.broker.resilience.request_deadline_s
+    with bind_request_deadline(deadline_s):
+        try:
+            return await _handle_within_deadline(
+                request,
+                method,
+                ctx,
+                identity,
+                credential_deriver,
+                agent_rule_evaluator,
+                runner,
+                idempotency,
+            )
+        except (EncryptionBackendError, RequestDeadlineExpiredError) as exc:
+            raise map_predispatch_error(
+                exc, deadline_s=deadline_s, instance=request.url.path
+            ) from None
+
+
+async def _handle_within_deadline(
+    request: Request,
+    method: str,
+    ctx: Context,
+    identity: Identity,
+    credential_deriver: CredentialDeriverProtocol,
+    agent_rule_evaluator: AgentRuleEvaluatorProtocol,
+    runner: UpstreamRunner,
+    idempotency: SharedStateIdempotencyStore | None,
+) -> Response:
     """Thin web-edge adapter — see module docstring."""
     if request.headers.get("upgrade"):
         raise UpgradeNotSupportedError(
@@ -677,7 +740,7 @@ async def _handle(
             pre_send=True,
         )
 
-    upstream_url = await _check_egress(raw_url, ctx)
+    upstream_url = await within_deadline(_check_egress(raw_url, ctx))
 
     resolver: RegistryResolverProtocol = request.app.state.broker_registry_resolver
 
@@ -686,9 +749,9 @@ async def _handle(
     # lookup — never an uncaught 500 mid-discovery.
     pins = parse_revisions(_revision_header(request))
 
-    with stage(ServerTimingStage.DISCOVER):
-        resolved = await discover(resolver, method=method, url=upstream_url)
+    async def _discover_all() -> Response | tuple[ResolveResult, dict[str, str] | None]:
         pinned_revisions: dict[str, str] | None = None
+        resolved = await discover(resolver, method=method, url=upstream_url)
         if resolved is None and pins:
             # No live revision serves this URL; a pinned (e.g. never-promoted draft)
             # revision still may.
@@ -730,6 +793,15 @@ async def _handle(
                         revision_id
                     )
                 }
+        return resolved, pinned_revisions
+
+    with stage(ServerTimingStage.DISCOVER):
+        # Discovery, pin resolution and the unregistered-URL hook all read from
+        # dependencies that can stall; none may outlive the request deadline.
+        discovered = await within_deadline(_discover_all())
+    if isinstance(discovered, Response):
+        return discovered
+    resolved, pinned_revisions = discovered
 
     if urlsplit(upstream_url).scheme == "http" and not resolved.plaintext_http_allowed:
         raise UpstreamUrlNotAllowedError(
@@ -753,28 +825,30 @@ async def _handle(
     # toolkit-derivation path was deleted in Phase 6b.
     with stage(ServerTimingStage.RULES):
         try:
-            authorization = await authorize_execution(
-                ctx=ctx,
-                identity=identity,
-                api=resolved.api,
-                operation_id=resolved.operation.id,
-                method=method,
-                path=rule_request_path(
-                    resolved.operation.relative_path,
-                    upstream_url,
+            authorization = await within_deadline(
+                authorize_execution(
+                    ctx=ctx,
+                    identity=identity,
+                    api=resolved.api,
                     operation_id=resolved.operation.id,
-                ),
-                upstream_url=upstream_url,
-                instance=request.url.path,
-                credential_deriver=credential_deriver,
-                agent_rule_evaluator=agent_rule_evaluator,
-                credential_name=request.headers.get("jentic-credential-name"),
-                credential_id=request.headers.get("jentic-credential-id"),
-                request_server_variables=ctx_req.server_variables,
-                server_variables_unresolved=ctx_req.server_variables_unresolved,
-                trace_id=ctx_req.trace_id,
-                operation_path=resolved.operation.path,
-                spec_operation_id=resolved.operation.operation_id,
+                    method=method,
+                    path=rule_request_path(
+                        resolved.operation.relative_path,
+                        upstream_url,
+                        operation_id=resolved.operation.id,
+                    ),
+                    upstream_url=upstream_url,
+                    instance=request.url.path,
+                    credential_deriver=credential_deriver,
+                    agent_rule_evaluator=agent_rule_evaluator,
+                    credential_name=request.headers.get("jentic-credential-name"),
+                    credential_id=request.headers.get("jentic-credential-id"),
+                    request_server_variables=ctx_req.server_variables,
+                    server_variables_unresolved=ctx_req.server_variables_unresolved,
+                    trace_id=ctx_req.trace_id,
+                    operation_path=resolved.operation.path,
+                    spec_operation_id=resolved.operation.operation_id,
+                )
             )
         except CredentialBindingExpiredError as exc:
             # The agent's binding has ended: hold the call so its owner can
@@ -876,7 +950,14 @@ async def _handle(
                 server_variables=ctx_req.server_variables,
             )
             with stage(ServerTimingStage.IDEMPOTENCY):
-                outcome_idem = await idempotency.begin(identity.sub, idem_key, fp)
+                outcome_idem = await _begin_idempotency_within_deadline(
+                    idempotency,
+                    identity.sub,
+                    idem_key,
+                    fp,
+                    background_tasks=get_background_tasks(request.app),
+                    release_timeout_s=ctx.config.broker.streaming_persist_timeout_s,
+                )
             if outcome_idem.state is IdempotencyState.CONFLICT:
                 raise IdempotencyConflictError(
                     detail="Idempotency-Key reused with a different request.",
@@ -960,6 +1041,62 @@ async def _handle(
         reset_current_cookie_scope(cookie_scope_token)
 
 
+async def _release_late_claim(
+    claim: asyncio.Future[IdempotencyOutcome],
+    store: SharedStateIdempotencyStore,
+    caller: str,
+    key: str,
+    fingerprint: str,
+) -> None:
+    """Give back an idempotency claim that landed after its request timed out."""
+    try:
+        outcome = await claim
+    except Exception:
+        return  # the claim write failed: there is nothing to release
+    if outcome.state is IdempotencyState.FRESH:
+        await store.release(caller, key, fingerprint, claim_id=outcome.claim_id)
+
+
+async def _begin_idempotency_within_deadline(
+    store: SharedStateIdempotencyStore,
+    caller: str,
+    key: str,
+    fingerprint: str,
+    *,
+    background_tasks: BackgroundTaskRegistry | None,
+    release_timeout_s: float,
+) -> IdempotencyOutcome:
+    """Claim the idempotency key, but not past the request deadline.
+
+    The claim write cannot be undone by cancelling it, so it runs shielded. If
+    the deadline passes first the caller gets the deadline error, and a claim
+    that lands afterwards is released by a supervised background task, as it is
+    when the request is cancelled (e.g. the client disconnects): nothing
+    was sent, so a retry must be able to claim the key at once instead of
+    waiting out the pending TTL.
+    """
+    claim = asyncio.ensure_future(store.begin(caller, key, fingerprint))
+    try:
+        return await within_deadline(asyncio.shield(claim))
+    except (RequestDeadlineExpiredError, asyncio.CancelledError):
+        # Cancellation (a client disconnect, a server shutdown) leaves the shielded
+        # write running just as the deadline does, so both hand it to cleanup. The
+        # exception is re-raised, so a cancellation carries on.
+        spawned = background_tasks is not None and background_tasks.spawn(
+            _release_late_claim(claim, store, caller, key, fingerprint),
+            kind="idempotency_late_claim_release",
+            timeout_s=release_timeout_s,
+        )
+        if not spawned:
+            logger.warning("idempotency_late_claim_not_released", reason="no_background_registry")
+        raise
+
+
+def _ensure_predispatch_budget(ctx: Context) -> None:
+    """Refuse to dispatch once the request deadline has passed (nothing has been sent)."""
+    ensure_not_expired()
+
+
 async def _execute_buffered(
     request: Request,
     ctx_req: ExecuteRequestContext,
@@ -1005,7 +1142,13 @@ async def _execute_buffered(
     ctx_req.credential_id = injection.credential_id
     ctx_req.credential_name = injection.credential_name
     if injection.server_variables or ctx_req.server_variable_defaults:
-        await _check_egress(ctx_req.upstream_url, ctx)
+        # Resolves the credential's host (DNS): bounded like every pre-dispatch wait.
+        await within_deadline(_check_egress(ctx_req.upstream_url, ctx))
+    # The request deadline is the cutoff for everything before dispatch. The upstream
+    # call then gets the runner's own full budget, so slow credentials cannot shrink it.
+    # Checked before the use is taken, so a refused call never spends quota; taking
+    # the use is itself deadline-bound and rolls back if the time runs out.
+    _ensure_predispatch_budget(ctx)
     await _take_use(ctx_req, ctx, identity, injection)
 
     broker = _resolve_broker(request, runner)
@@ -1084,7 +1227,9 @@ async def _handle_streaming(
     ctx_req.credential_id = injection.credential_id
     ctx_req.credential_name = injection.credential_name
     if injection.server_variables or ctx_req.server_variable_defaults:
-        await _check_egress(ctx_req.upstream_url, ctx)
+        # Resolves the credential's host (DNS): bounded like every pre-dispatch wait.
+        await within_deadline(_check_egress(ctx_req.upstream_url, ctx))
+    _ensure_predispatch_budget(ctx)
     await _take_use(ctx_req, ctx, identity, injection)
 
     execution_id = mint_execution_id()
@@ -1379,6 +1524,7 @@ async def _captured_cookie(
     encryption fails, the request is refused (503) rather than queued without
     the caller's cookies. When the target URL is already resolved, foreign or
     unscoped cookie pairs are filtered at the web edge before encryption.
+
     ``execution_id`` must be the id persisted on the job row: the worker reads
     the cookie back under that id.
     """
@@ -1399,9 +1545,15 @@ async def _captured_cookie(
         if cookie is None:
             return None
     try:
-        return await ctx.encryption.encrypt(
-            cookie, context=cookie_context(execution_id=execution_id)
-        )
+        return await _encrypt_within_deadline(ctx, cookie, execution_id=execution_id)
+    except EncryptionUnavailableError as exc:
+        logger.error("async_execution_cookie_not_kept", reason="encryption_unavailable")
+        raise _cookie_encryption_unavailable(request, exc) from None
+    except EncryptionAccessDeniedError as exc:
+        logger.error("async_execution_cookie_not_kept", reason="encryption_access_denied")
+        raise _cookie_encryption_access_denied(request, exc) from None
+    except RequestDeadlineExpiredError:
+        raise
     except Exception as exc:
         logger.error("async_execution_cookie_not_kept", reason="encryption_failed")
         raise AsyncCookieEncryptionUnavailableError(
@@ -1410,6 +1562,43 @@ async def _captured_cookie(
             instance=request.url.path,
             pre_send=True,
         ) from exc
+
+
+async def _encrypt_within_deadline(ctx: Context, cookie: str, *, execution_id: str) -> str:
+    """Encrypt *cookie*, giving up when the request's deadline has no time left."""
+    return await within_encryption_deadline(
+        ctx.encryption.encrypt(cookie, context=cookie_context(execution_id=execution_id)),
+        backend=backend_name(ctx.encryption),
+    )
+
+
+def _cookie_encryption_unavailable(
+    request: Request, exc: EncryptionUnavailableError
+) -> CredentialEncryptionUnavailableError:
+    """The retryable 503 for a temporary outage while keeping a queued call's cookie."""
+    return encryption_unavailable_error(
+        exc,
+        detail=(
+            f"The encryption backend '{exc.backend}' is temporarily unavailable, so this "
+            "call's Cookie header could not be kept at rest and the call was not queued"
+        ),
+        instance=request.url.path,
+    )
+
+
+def _cookie_encryption_access_denied(
+    request: Request, exc: EncryptionAccessDeniedError
+) -> CredentialEncryptionAccessDeniedError:
+    """The 503 for a denied key request while keeping a queued call's cookie."""
+    return encryption_access_denied_error(
+        exc,
+        detail=(
+            f"The encryption backend '{exc.backend}' refused to protect this call's Cookie "
+            "header, so the call was not queued"
+        ),
+        parameters={"backend": exc.backend},
+        instance=request.url.path,
+    )
 
 
 def _review_url(ctx: Context, request: Request, approval_id: str) -> str:
@@ -1549,12 +1738,20 @@ async def _hold_call(
         auth_method=auth_method,
     )
     payload: dict[str, object] = {
-        ENCRYPTED_PAYLOAD_KEY: await ctx.encryption.encrypt(
-            json.dumps(raw_payload), context=held_payload_context(execution_id=execution_id)
+        ENCRYPTED_PAYLOAD_KEY: await within_encryption_deadline(
+            ctx.encryption.encrypt(
+                json.dumps(raw_payload), context=held_payload_context(execution_id=execution_id)
+            ),
+            backend=backend_name(ctx.encryption),
         )
     }
+    # Nothing is filed for a request whose caller has already timed out.
+    ensure_not_expired()
 
-    async with stage(ServerTimingStage.PERSIST), ctx.admin_db.transaction() as session:
+    async with (
+        stage(ServerTimingStage.PERSIST),
+        transaction_within_deadline(ctx.admin_db) as session,
+    ):
         try:
             hold = await file_hold(
                 session,
@@ -1755,7 +1952,10 @@ async def _handle_async(
         auth_method=auth_method,
     )
 
-    async with stage(ServerTimingStage.PERSIST), ctx.admin_db.transaction() as session:
+    async with (
+        stage(ServerTimingStage.PERSIST),
+        transaction_within_deadline(ctx.admin_db) as session,
+    ):
         job_id = await enqueue_job(
             session,
             JobKind.EXECUTION,

@@ -52,7 +52,12 @@ from jentic_one.shared.crypto.contexts import (
     app_registration_client_secret_context,
     credential_client_secret_context,
 )
-from jentic_one.shared.crypto.service import EncryptionContext
+from jentic_one.shared.crypto.service import EncryptionContext, backend_name
+from jentic_one.shared.deadline import (
+    ensure_not_expired,
+    within_deadline,
+    within_encryption_deadline,
+)
 
 # Re-exported for existing importers of these error types through
 # ``providers.direct_oauth2`` (they now live on the shared OAuth2 base).
@@ -291,6 +296,9 @@ class DirectOAuth2Provider(OAuth2Provider):
         )
         refresh_token_value = await token.decrypt()
 
+        # Last stop before the vendor: key and secret reads above may have used
+        # up the request's budget, and nothing has been sent yet.
+        ensure_not_expired()
         token_data = await self._refresh_token(
             token_url=token_url,
             egress=resolved_control_egress(ctx.config),
@@ -335,10 +343,15 @@ class DirectOAuth2Provider(OAuth2Provider):
         # Read the rows in one short session and close it before decrypting: the
         # encryption backend can be slow, and on PostgreSQL a session left open
         # across it holds a transaction open the whole time.
-        client_id, token_url, encrypted_secret, secret_context = await self._load_client_material(
-            ctx, credential_id=credential_id
+        client_id, token_url, encrypted_secret, secret_context = await within_deadline(
+            self._load_client_material(ctx, credential_id=credential_id)
         )
-        client_secret = await ctx.encryption.decrypt(encrypted_secret, context=secret_context)
+        # Bounded by the request deadline: a backend that stalls must not hold the
+        # refresh (and its lock) past it. No-op when no deadline is bound.
+        client_secret = await within_encryption_deadline(
+            ctx.encryption.decrypt(encrypted_secret, context=secret_context),
+            backend=backend_name(ctx.encryption),
+        )
         return client_id, token_url, client_secret
 
     async def _load_client_material(

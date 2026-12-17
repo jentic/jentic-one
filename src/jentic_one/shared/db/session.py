@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import math
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar
@@ -256,8 +258,21 @@ class DatabaseSession:
                 await sess.close()
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncGenerator[AsyncSession, None]:
+    async def transaction(
+        self, *, max_wait_s: float | None = None
+    ) -> AsyncGenerator[AsyncSession, None]:
         """Yield a session inside a transaction that commits on clean exit.
+
+        ``max_wait_s`` caps how long opening the transaction may wait for the
+        SQLite write lock, for a caller with its own deadline. It lowers
+        ``busy_timeout`` for the ``BEGIN IMMEDIATE`` only, because cancelling the
+        await does not interrupt the driver thread blocked in SQLite's busy
+        handler: the rollback and cleanup queue behind it, so only the pragma
+        makes the wait end on time. A busy database then raises
+        :class:`DatabaseUnavailableError` like any other lock timeout. The
+        configured ``busy_timeout`` is restored once the lock is held. Ignored on
+        PostgreSQL, where waiting for a connection is cancellable (bound it with
+        the caller's own timeout).
 
         On IntegrityError (in the body or at commit): rolls back and raises
         DatabaseIntegrityError.
@@ -291,7 +306,10 @@ class DatabaseSession:
                     # timeout surfaces here as OperationalError and is mapped to
                     # DatabaseUnavailableError (and retried via run_in_transaction).
                     conn = await sess.connection()
-                    await conn.exec_driver_sql("BEGIN IMMEDIATE")
+                    if max_wait_s is None:
+                        await conn.exec_driver_sql("BEGIN IMMEDIATE")
+                    else:
+                        await self._begin_immediate_within(conn, max_wait_s)
                 yield sess
             except IntegrityError as exc:
                 await sess.rollback()
@@ -366,6 +384,26 @@ class DatabaseSession:
                     if _is_data_error(exc):
                         raise DatabaseDataError(str(exc)) from exc
                     raise
+
+    async def _begin_immediate_within(self, conn: AsyncConnection, max_wait_s: float) -> None:
+        """``BEGIN IMMEDIATE`` that waits at most *max_wait_s* for the write lock.
+
+        The lowered ``busy_timeout`` is put back as soon as the lock is held, or
+        when the attempt fails. A cancelled attempt (the caller's own timeout)
+        leaves the connection invalid and SQLAlchemy discards it, so there is
+        nothing to restore and the failed restore is ignored; the original
+        exception is what propagates.
+        """
+        configured = self._config.busy_timeout_ms
+        wait_ms = min(configured, max(1, math.ceil(max_wait_s * 1000)))
+        await conn.exec_driver_sql(f"PRAGMA busy_timeout={wait_ms}")
+        try:
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await conn.exec_driver_sql(f"PRAGMA busy_timeout={configured}")
+            raise
+        await conn.exec_driver_sql(f"PRAGMA busy_timeout={configured}")
 
     @asynccontextmanager
     async def advisory_lock(self, key: int) -> AsyncGenerator[None, None]:

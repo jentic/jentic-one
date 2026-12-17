@@ -61,6 +61,7 @@ from jentic_one.shared.broker.protocols import (
     RuleVerdict,
 )
 from jentic_one.shared.context import Context
+from jentic_one.shared.db.bounded import transaction_within_deadline
 from jentic_one.shared.events import emit_event_best_effort, valid_trace_id_or_none
 from jentic_one.shared.iso_duration import format_iso_duration
 from jentic_one.shared.metrics import get_meter
@@ -310,7 +311,7 @@ async def _emit_credential_binding_unserved(
     api_id = "/".join(part for part in (api.vendor, api.name) if part) or api.vendor
     summary = f"No credential serves API '{api_id}' — provision one to enable binding."
     try:
-        async with ctx.admin_db.transaction() as session:
+        async with transaction_within_deadline(ctx.admin_db) as session:
             await emit_event_best_effort(
                 session,
                 type=EventType.CREDENTIAL_BINDING_UNSERVED,
@@ -561,7 +562,7 @@ async def _emit_pbac_denied(
 ) -> None:
     """Record actor/API denial evidence without concrete request material."""
     try:
-        async with ctx.admin_db.transaction() as session:
+        async with transaction_within_deadline(ctx.admin_db) as session:
             await emit_event_best_effort(
                 session,
                 type=EventType.PBAC_DENIED,
