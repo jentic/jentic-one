@@ -497,13 +497,12 @@ class RevisionService:
                     revision_id, revision.state, [ApiRevisionState.ARCHIVED], "delete"
                 )
 
-            # The row can vanish between the read above and this DELETE (an
-            # identical re-import replaces an archived revision and gives its
-            # count back), so the decrement follows what was actually deleted.
+            # A concurrent re-import can remove the archived revision after the read.
+            # Decrement once only if this delete by ID removed the row.
             deleted = await ApiRevisionRepository.delete(session, revision_uuid)
             if not deleted:
                 raise RevisionNotFoundError(revision_id, vendor, name, version)
-            await ApiRepository.apply_counts(session, api.id, revision_count_delta=-deleted)
+            await ApiRepository.apply_counts(session, api.id, revision_count_delta=-1)
 
         await record_audit_best_effort(
             self._ctx,

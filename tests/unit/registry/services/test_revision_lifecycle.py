@@ -463,6 +463,41 @@ async def test_delete_archived_succeeds() -> None:
 
 
 @pytest.mark.asyncio
+async def test_delete_archived_already_removed_skips_count_update() -> None:
+    ctx = _make_ctx()
+    api = _make_api()
+    revision = _make_revision(state="archived", api_id=api.id)
+
+    with (
+        patch(
+            "jentic_one.registry.services.revision_service.ApiRepository.get_by_identifier",
+            new_callable=AsyncMock,
+            return_value=api,
+        ),
+        patch(
+            "jentic_one.registry.services.revision_service.ApiRevisionRepository.get_for_api",
+            new_callable=AsyncMock,
+            return_value=revision,
+        ),
+        patch(
+            "jentic_one.registry.services.revision_service.ApiRevisionRepository.delete",
+            new_callable=AsyncMock,
+            return_value=0,
+        ) as mock_delete,
+        patch(
+            "jentic_one.registry.services.revision_service.ApiRepository.apply_counts",
+            new_callable=AsyncMock,
+        ) as mock_counts,
+    ):
+        svc = RevisionService(ctx)
+        with pytest.raises(RevisionNotFoundError):
+            await svc.delete("acme", "widget", "1.0", str(revision.id), identity=_IDENTITY)
+
+        mock_delete.assert_awaited_once()
+        mock_counts.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_delete_draft_raises_409() -> None:
     ctx = _make_ctx()
     api = _make_api()
