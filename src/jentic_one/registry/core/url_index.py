@@ -303,20 +303,24 @@ def expand_path_template(path_template: str, path_params: Mapping[str, str]) -> 
     explicitly instead of matching a half-substituted path.
     """
     normalized = normalize_path_template(path_template)
-    names = path_param_group_names(normalized)
+    owners: dict[str, str] = {}
+    names: dict[str, str] | None = None
     parts = PATH_PARAM_RE.split(normalized)
     out: list[str] = []
     for i, part in enumerate(parts):
         if i % 2 == 0:
             out.append(part)
             continue
-        name, _is_catch_all = _split_param_token(part)
-        group = names.get(name)
-        if group is None:
-            # Not a path parameter (a ``{~svN}`` server-variable token), so no
-            # captured value can name it — the same "cannot rebuild this path"
-            # answer as a group whose value is missing.
+        if part.startswith(_SV_TOKEN_PREFIX):
             return None
+        name, _is_catch_all = _split_param_token(part)
+        if names is None:
+            group = _safe_param_name(name)
+            if owners.setdefault(group, name) != name:
+                # Earlier groups keep their names. Only collisions require suffix allocation.
+                names = path_param_group_names(normalized)
+        if names is not None:
+            group = names[name]
         value = path_params.get(group)
         if value is None:
             return None
@@ -777,6 +781,9 @@ def _entry_for_bindings(
     used: list[ServerVariableSpec],
     bindings: Mapping[str, _Binding],
     operation_path: str,
+    normalized_operation: str,
+    param_groups: Mapping[str, str],
+    param_catch_all: Mapping[str, bool],
 ) -> URLIndexEntry:
     tokenized = server_url
     captured: list[ServerVariableSpec] = []
@@ -798,16 +805,18 @@ def _entry_for_bindings(
     host_display, host_regex = _render_server_template(
         parsed.host, captured, bindings, in_host=True, param_groups={}, param_catch_all={}
     )
-    # The operation's own parameters are named first, so a server base-path
-    # placeholder that sanitizes onto one of them takes the suffixed group and
-    # the operation keeps the names ``expand_path_template`` resolves.
+    # Undeclared base-path placeholders share captures with the operation.
+    # Allocate them last, after normalization has resolved any dot segments.
+    if any(not token.startswith(_SV_TOKEN_PREFIX) for token in PATH_PARAM_RE.findall(parsed.path)):
+        param_groups = path_param_group_names(normalized_operation, full_path)
+        param_catch_all = path_param_catch_all(normalized_operation, full_path)
     path_display, path_regex = _render_server_template(
         full_path,
         captured,
         bindings,
         in_host=False,
-        param_groups=path_param_group_names(normalize_path_template(operation_path), full_path),
-        param_catch_all=path_param_catch_all(normalize_path_template(operation_path), full_path),
+        param_groups=param_groups,
+        param_catch_all=param_catch_all,
     )
     return URLIndexEntry(
         host_pattern=host_display,
@@ -855,8 +864,22 @@ def build_server_index_entries(
                 for combo in itertools.product(*option_lists)
             ]
 
+    normalized_operation = normalize_path_template(operation_path)
+    param_groups = path_param_group_names(normalized_operation)
+    param_catch_all = path_param_catch_all(normalized_operation)
     try:
-        entries = [_entry_for_bindings(server_url, used, c, operation_path) for c in combos]
+        entries = [
+            _entry_for_bindings(
+                server_url,
+                used,
+                c,
+                operation_path,
+                normalized_operation,
+                param_groups,
+                param_catch_all,
+            )
+            for c in combos
+        ]
     except ValueError:
         # A variable in an unparseable position (e.g. the port) uses the
         # default-expanded URL. The row pins every expanded variable to its

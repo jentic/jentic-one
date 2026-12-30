@@ -1,6 +1,7 @@
 """Unit tests for the URL-index helper library."""
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -570,3 +571,59 @@ def test_group_collision_after_prefix() -> None:
         expand_path_template("/x/{1a}/{p_1a}", {"p_1a": "first", "p_1a__2": "second"})
         == "/x/first/second"
     )
+
+
+def test_server_bindings_analyze_operation_once() -> None:
+    regions = [f"r{i}" for i in range(31)]
+    operation = "/users/{user-id}/{+rest}"
+    with (
+        patch.object(
+            url_index, "normalize_path_template", wraps=normalize_path_template
+        ) as normalize,
+        patch.object(url_index, "path_param_group_names", wraps=path_param_group_names) as groups,
+        patch.object(
+            url_index, "path_param_catch_all", wraps=url_index.path_param_catch_all
+        ) as catch,
+    ):
+        expansion = build_server_index_entries(
+            "https://{region}.example.com/v1", {"region": {"enum": regions}}, operation
+        )
+
+    assert sum(call.args == (operation,) for call in normalize.call_args_list) == 1
+    groups.assert_called_once()
+    catch.assert_called_once()
+    assert not expansion.capped
+    assert [entry.host_pattern for entry in expansion.entries] == [
+        f"{region}.example.com" for region in [*regions, "{region}"]
+    ]
+    for entry in expansion.entries:
+        assert entry.param_names == ["user-id", "rest"]
+        match = entry.path_regex.fullmatch("/v1/users/42/a/b")
+        assert match and match.groupdict() == {"user_id": "42", "rest": "a/b"}
+
+
+@pytest.mark.parametrize(
+    ("template", "params", "expected", "calls"),
+    [
+        (
+            "/{user-id}/{+rest}/{user-id}",
+            {"user_id": "a%2Fb", "rest": "c/d"},
+            "/a%2Fb/c/d/a%2Fb",
+            0,
+        ),
+        ("/{id}/{missing}", {"id": "1"}, None, 0),
+        ("/{user-id}/{user_id}", {"user_id": "a", "user_id__2": "b"}, "/a/b", 1),
+        (
+            "/{x_y__2}/{x-y}/{x_y}/{x-y}/{x_y}",
+            {"x_y__2": "a", "x_y": "b", "x_y__3": "c"},
+            "/a/b/c/b/c",
+            1,
+        ),
+    ],
+)
+def test_expand_allocates_groups_only_on_collision(
+    template: str, params: dict[str, str], expected: str | None, calls: int
+) -> None:
+    with patch.object(url_index, "path_param_group_names", wraps=path_param_group_names) as groups:
+        assert expand_path_template(template, params) == expected
+    assert groups.call_count == calls
