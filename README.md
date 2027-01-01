@@ -72,6 +72,22 @@ docker compose up -d --wait
 
 Run these on the machine where your agent runs. For MCP setup, see [Setting up your MCP client](docs/guides/mcp-http-endpoint.md#setting-up-your-mcp-client).
 
+For Jentic's hosted remote MCP endpoint (`https://api.jentic.com/mcp`),
+[Agent Foundation (a13n)](https://a13n.dev/integrations/#jentic) includes a built-in preset
+authenticating with the `x-jentic-api-key` header:
+
+```yaml
+schema_version: "2"
+kind: mcp_server
+id: mcp-jentic
+name: Jentic
+transport:
+  url: https://api.jentic.com/mcp
+  headers:
+    x-jentic-api-key:
+      env: JENTIC_X_JENTIC_API_KEY
+```
+
 ### Install the CLIs
 
 ```bash
